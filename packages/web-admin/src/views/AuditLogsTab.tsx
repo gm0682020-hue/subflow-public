@@ -1,0 +1,477 @@
+import { useEffect, useState } from 'preact/hooks';
+import {
+  adminApi,
+  type AdminUiCopy,
+  type BackupDiagnosticsPayload,
+  type DatabaseAnalyticsPayload,
+  type SystemLogEntry,
+} from '../api/client.js';
+import { Field, fmtNum, fmtTime } from '../components/Field.js';
+import { HelpTip } from '../components/HelpTip.js';
+
+function formatBytes(bytes: number | null | undefined, locale?: string): string {
+  if (!bytes || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${fmtNum(bytes, locale)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function CompactJsonCell(props: { raw: string }) {
+  const txt = props.raw || '{}';
+  if (txt.length <= 52) {
+    return <span class="ltr-code audit-payload">{txt}</span>;
+  }
+  return (
+    <details>
+      <summary class="ltr-code audit-summary">{txt.slice(0, 52)}…</summary>
+      <div class="ltr-code audit-payload">{txt}</div>
+    </details>
+  );
+}
+
+export function AuditLogsTab(props: {
+  uiCopy: AdminUiCopy;
+  initialSubtab?: 'system' | 'audit' | 'database';
+  auditActionFilter: string;
+  auditLogs: Array<{
+    id: number;
+    adminUserId: number | null;
+    action: string;
+    targetType: string | null;
+    targetId: string | null;
+    ipAddress: string | null;
+    payloadJson: string;
+    createdAt: number;
+  }>;
+  systemLogs: SystemLogEntry[];
+  systemCounts: { info: number; warn: number; error: number };
+  sysLevel: 'all' | 'info' | 'warn' | 'error';
+  sysQuery: string;
+  database: DatabaseAnalyticsPayload | null;
+  backups: BackupDiagnosticsPayload | null;
+  busyKey: string | null;
+  onChangeAuditFilter: (v: string) => void;
+  onReloadAudit: () => Promise<void>;
+  onChangeSysFilter: (level: 'all' | 'info' | 'warn' | 'error', q: string) => void;
+  onReloadSystem: () => Promise<void>;
+  onReloadDatabase: () => Promise<void>;
+  setFeedback: (msg: string, isErr?: boolean) => void;
+}) {
+  const { uiCopy } = props;
+  const loc = uiCopy.locale;
+  const [subtab, setSubtab] = useState<'system' | 'audit' | 'database'>(props.initialSubtab ?? 'system');
+  const [showAllSys, setShowAllSys] = useState(false);
+  const [showAllAudit, setShowAllAudit] = useState(false);
+  const [backupBusy, setBackupBusy] = useState(false);
+  const sysSlice = showAllSys ? props.systemLogs : props.systemLogs.slice(0, 30);
+  const auditSlice = showAllAudit ? props.auditLogs : props.auditLogs.slice(0, 30);
+
+  useEffect(() => {
+    if (props.initialSubtab) {
+      setSubtab(props.initialSubtab);
+    }
+  }, [props.initialSubtab]);
+
+  const handleRunBackup = async (mode: 'verify' | 'archive') => {
+    setBackupBusy(true);
+    try {
+      const r = await adminApi.runBackup(mode);
+      props.setFeedback(
+        `${uiCopy.statusFeedback.actionOk} (${r.integrity}, ${formatBytes(r.sizeBytes, loc)})`,
+      );
+      await props.onReloadDatabase();
+    } catch (err) {
+      props.setFeedback(err instanceof Error ? err.message : 'Error', true);
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  return (
+    <div class="stack-md">
+      <div class="page-intro">
+        <div class="stack-xs">
+          <strong>{uiCopy.tabs.audit}</strong>
+          <p class="muted">{uiCopy.tooltips.auditIntro}</p>
+        </div>
+      </div>
+      <section class="card stack-sm">
+      <div class="subtabs">
+        <button
+          type="button"
+          class={`btn ${subtab === 'system' ? 'btn-primary' : ''}`}
+          onClick={() => setSubtab('system')}
+        >
+          {uiCopy.audit.subtabSystemLogs}{' '}
+          <span class="num">
+            ({fmtNum(props.systemCounts.error, loc)} / {fmtNum(props.systemCounts.warn, loc)})
+          </span>
+        </button>
+        <button
+          type="button"
+          class={`btn ${subtab === 'audit' ? 'btn-primary' : ''}`}
+          onClick={() => setSubtab('audit')}
+        >
+          {uiCopy.audit.subtabAdminAudit}
+        </button>
+        <button
+          type="button"
+          class={`btn ${subtab === 'database' ? 'btn-primary' : ''}`}
+          onClick={() => setSubtab('database')}
+        >
+          {uiCopy.audit.subtabDatabase}
+        </button>
+      </div>
+
+      {subtab === 'system' && (
+        <>
+          <div class="row-between">
+            <div class="tabs">
+              {(['all', 'error', 'warn', 'info'] as const).map((lv) => {
+                const labelKey =
+                  lv === 'all'
+                    ? 'levelAll'
+                    : lv === 'error'
+                      ? 'levelError'
+                      : lv === 'warn'
+                        ? 'levelWarn'
+                        : 'levelInfo';
+                const cnt = lv === 'all' ? undefined : props.systemCounts[lv];
+                return (
+                  <button
+                    key={lv}
+                    type="button"
+                    class={`btn ${props.sysLevel === lv ? 'btn-primary' : ''}`}
+                    onClick={() => props.onChangeSysFilter(lv, props.sysQuery)}
+                  >
+                    {uiCopy.audit[labelKey]}
+                    {typeof cnt === 'number' && <span class="num"> ({fmtNum(cnt, loc)})</span>}
+                  </button>
+                );
+              })}
+            </div>
+            <div class="row-inline">
+              <Field label={uiCopy.audit.filterActionLabel} tip={uiCopy.tooltips.sysLogLevel}>
+                <input
+                  class="input search-input"
+                  placeholder={uiCopy.audit.searchPlaceholder}
+                  value={props.sysQuery}
+                  onInput={(e) =>
+                    props.onChangeSysFilter(props.sysLevel, (e.target as HTMLInputElement).value)
+                  }
+                />
+              </Field>
+              <button
+                type="button"
+                class="btn btn-primary"
+                disabled={props.busyKey !== null}
+                onClick={() => void props.onReloadSystem()}
+              >
+                {props.busyKey === 'sys-logs' ? uiCopy.statusFeedback.loading : uiCopy.audit.refreshLogs}
+              </button>
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table class="table">
+              <thead>
+                <tr>
+                  <th class="nowrap-col">{uiCopy.audit.time}</th>
+                  <th class="nowrap-col">{uiCopy.audit.levelLabel}</th>
+                  <th class="nowrap-col">{uiCopy.audit.eventLabel}</th>
+                  <th>{uiCopy.monitoring.colMessage}</th>
+                  <th>{uiCopy.audit.metaLabel}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {sysSlice.map((log) => (
+                  <tr key={log.id}>
+                    <td class="num nowrap-col">{fmtTime(log.createdAt, loc)}</td>
+                    <td class="nowrap-col">
+                      <span
+                        class={`badge ${
+                          log.level === 'error'
+                            ? 'badge-err'
+                            : log.level === 'warn'
+                              ? 'badge-warn'
+                              : 'badge-ok'
+                        }`}
+                      >
+                        {log.level}
+                      </span>
+                    </td>
+                    <td class="ltr-code nowrap-col">{log.module}</td>
+                    <td>{log.message}</td>
+                    <td>
+                      <CompactJsonCell raw={log.metaJson} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {props.systemLogs.length > 30 && (
+            <div class="row-inline">
+              <button
+                type="button"
+                class="btn btn-sm"
+                onClick={() => setShowAllSys((prev) => !prev)}
+              >
+                {showAllSys ? uiCopy.audit.showLess : `${uiCopy.audit.showMore} (${fmtNum(props.systemLogs.length, loc)})`}
+              </button>
+            </div>
+          )}
+        </>
+      )}
+
+      {subtab === 'audit' && (
+        <>
+          <div class="row-between">
+            <Field label={uiCopy.audit.filterActionLabel} tip={uiCopy.tooltips.auditActionFilter}>
+              <input
+                class="input search-input"
+                placeholder={uiCopy.audit.actionFilterPlaceholder}
+                value={props.auditActionFilter}
+                onInput={(e) => props.onChangeAuditFilter((e.target as HTMLInputElement).value)}
+              />
+            </Field>
+            <button
+              type="button"
+              class="btn btn-primary"
+              disabled={props.busyKey !== null}
+              onClick={() => void props.onReloadAudit()}
+            >
+              {uiCopy.audit.filterBtn}
+            </button>
+          </div>
+          <div class="table-wrap">
+            <table class="table">
+              <thead>
+                <tr>
+                  <th class="nowrap-col">{uiCopy.audit.id}</th>
+                  <th class="nowrap-col">{uiCopy.audit.time}</th>
+                  <th class="nowrap-col">{uiCopy.audit.action}</th>
+                  <th class="nowrap-col">{uiCopy.audit.target}</th>
+                  <th class="nowrap-col">{uiCopy.audit.ip}</th>
+                  <th>{uiCopy.audit.payload}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {auditSlice.map((log) => (
+                  <tr key={log.id}>
+                    <td class="num nowrap-col">#{log.id}</td>
+                    <td class="num nowrap-col">{fmtTime(log.createdAt, loc)}</td>
+                    <td class="ltr-code nowrap-col">{log.action}</td>
+                    <td class="ltr-code nowrap-col">
+                      {log.targetType ?? ''}:{log.targetId ?? ''}
+                    </td>
+                    <td class="ltr-code nowrap-col">{log.ipAddress ?? '—'}</td>
+                    <td>
+                      <CompactJsonCell raw={log.payloadJson} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {props.auditLogs.length > 30 && (
+            <div class="row-inline">
+              <button
+                type="button"
+                class="btn btn-sm"
+                onClick={() => setShowAllAudit((prev) => !prev)}
+              >
+                {showAllAudit ? uiCopy.audit.showLess : `${uiCopy.audit.showMore} (${fmtNum(props.auditLogs.length, loc)})`}
+              </button>
+            </div>
+          )}
+        </>
+      )}
+      {subtab === 'database' && (
+        <div class="stack-md">
+          <div class="row-between">
+            <span class="row-inline">
+              <strong>{uiCopy.metrics.databaseAnalyticsTitle}</strong>
+              <HelpTip text={uiCopy.tooltips.databaseHelp} />
+            </span>
+            <button
+              type="button"
+              class="btn btn-sm"
+              disabled={backupBusy || props.busyKey !== null}
+              onClick={() => void props.onReloadDatabase()}
+            >
+              {uiCopy.common.refresh}
+            </button>
+          </div>
+          <p class="muted">{uiCopy.audit.databaseSummaryTip}</p>
+
+          <div class="grid grid-2">
+            {props.database && (
+              <div class="card stack-sm">
+                <span class="row-inline">
+                  <strong>{uiCopy.metrics.databaseAnalyticsTitle}</strong>
+                  <HelpTip text={uiCopy.tooltips.databaseHelp} />
+                </span>
+                <div class="kpi-strip">
+                  <div class="kpi">
+                    <span class="muted">{uiCopy.metrics.dbSizeLabel}</span>
+                    <strong>{formatBytes(props.database.dbFileBytes, loc)}</strong>
+                  </div>
+                  <div class="kpi">
+                    <span class="muted">{uiCopy.metrics.walSizeLabel}</span>
+                    <strong>{formatBytes(props.database.walFileBytes, loc)}</strong>
+                  </div>
+                  <div class="kpi">
+                    <span class="muted">{uiCopy.metrics.dbPagesLabel}</span>
+                    <strong>{`${fmtNum(props.database.pageCount, loc)} × ${props.database.pageSize}`}</strong>
+                  </div>
+                  <div class="kpi">
+                    <span class="muted">{uiCopy.metrics.dbTablesCountLabel}</span>
+                    <strong>{fmtNum(props.database.totalTables, loc)}</strong>
+                  </div>
+                  <div class="kpi">
+                    <span class="muted">{uiCopy.metrics.dbTotalRowsLabel}</span>
+                    <strong>{fmtNum(props.database.totalRows, loc)}</strong>
+                  </div>
+                </div>
+                <div class="table-scroll">
+                  <table class="table">
+                    <thead>
+                      <tr>
+                        <th>{uiCopy.metrics.colTableName}</th>
+                        <th>{uiCopy.metrics.colRowCount}</th>
+                        <th>{uiCopy.metrics.colIndexes}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {props.database.tables.map((t) => (
+                        <tr key={t.name}>
+                          <td>
+                            <bdi dir="ltr" class="mono">
+                              {t.name}
+                            </bdi>
+                          </td>
+                          <td class="num">{fmtNum(t.rowCount, loc)}</td>
+                          <td class="num">{fmtNum(t.indexCount, loc)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {props.backups && (
+              <div class="card stack-sm">
+                <div class="stack-xs">
+                  <span class="row-inline">
+                    <strong>{uiCopy.metrics.backupInspectorTitle}</strong>
+                    <HelpTip text={uiCopy.tooltips.backupHelp} />
+                  </span>
+                  <div class="row-wrap">
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      disabled={backupBusy}
+                      onClick={() => void handleRunBackup('verify')}
+                    >
+                      {uiCopy.metrics.backupBtn}
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      disabled={backupBusy}
+                      onClick={() => void handleRunBackup('archive')}
+                    >
+                      {uiCopy.metrics.backupArchiveBtn}
+                    </button>
+                    <a
+                      class="btn btn-sm btn-primary"
+                      href="/api/admin/system/backup/download"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      {uiCopy.metrics.backupDownloadBtn}
+                    </a>
+                  </div>
+                </div>
+
+                <div class="kpi-strip">
+                  <div class="kpi">
+                    <span class="muted">{uiCopy.metrics.backupFilesCountLabel}</span>
+                    <strong>{fmtNum(props.backups.totalFiles, loc)}</strong>
+                  </div>
+                  <div class="kpi">
+                    <span class="muted">{uiCopy.metrics.backupTotalSizeLabel}</span>
+                    <strong>{formatBytes(props.backups.totalBackupBytes, loc)}</strong>
+                  </div>
+                </div>
+
+                {props.backups.backupDir && (
+                  <div class="muted">
+                    <span>{`${uiCopy.metrics.backupDirLabel}: `}</span>
+                    <bdi dir="ltr" class="mono">
+                      {(props.backups.scannedDirs?.length
+                        ? props.backups.scannedDirs
+                        : [props.backups.backupDir]
+                      ).join(' , ')}
+                    </bdi>
+                  </div>
+                )}
+
+                <div class="card stack-xs">
+                  <strong>{uiCopy.metrics.backupHowBuiltTitle}</strong>
+                  <span class="muted">{uiCopy.metrics.backupHowScheduled}</span>
+                  <span class="muted">{uiCopy.metrics.backupHowPreDeploy}</span>
+                  <span class="muted">{uiCopy.metrics.backupHowManual}</span>
+                </div>
+
+                {props.backups.permissionWarnings && props.backups.permissionWarnings.length > 0 && (
+                  <div class="alert-banner">
+                    <span>{`${uiCopy.metrics.permissionWarningLabel}: `}</span>
+                    <bdi dir="ltr" class="mono">{props.backups.permissionWarnings.join(', ')}</bdi>
+                  </div>
+                )}
+
+                {props.backups.files.length > 0 ? (
+                  <div class="table-scroll">
+                    <table class="table">
+                      <thead>
+                        <tr>
+                          <th>{uiCopy.metrics.colFileName}</th>
+                          <th>{uiCopy.metrics.colCategory}</th>
+                          <th>{uiCopy.metrics.dbSizeLabel}</th>
+                          <th>{uiCopy.audit.time}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {props.backups.files.map((f) => (
+                          <tr key={f.name}>
+                            <td>
+                              <bdi dir="ltr" class="mono">
+                                {f.name}
+                              </bdi>
+                            </td>
+                            <td>
+                              <span class="badge">{f.category}</span>
+                            </td>
+                            <td class="num">{formatBytes(f.sizeBytes, loc)}</td>
+                            <td>{fmtTime(f.modifiedAtMs, loc)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div class="empty-box">{uiCopy.metrics.emptyBackups}</div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+      </section>
+    </div>
+  );
+}

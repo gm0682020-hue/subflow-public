@@ -1,0 +1,248 @@
+# ساب‌فلو (SubFlow)
+
+> **زبان / Language:** **🇮🇷 فارسی** | [**🇬🇧 English Documentation (README.md)**](./README.md)
+
+[![مستندات انگلیسی](https://img.shields.io/badge/Docs-English%20(README.md)-0f766e)](./README.md)
+[![اوبونتو ۲۲، ۲۴ و ۲۶](https://img.shields.io/badge/Ubuntu-22.04%20%7C%2024.04%20%7C%2026.04-E95420?logo=ubuntu&logoColor=white)](#نصب-فوری-تک‌دستوری)
+[![Node.js >= 22](https://img.shields.io/badge/Node.js-%3E%3D22.0.0-339933?logo=node.js&logoColor=white)](#مشخصات-فنی-و-پیش‌نیازها)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178C6?logo=typescript&logoColor=white)](#مشخصات-فنی-و-پیش‌نیازها)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![Security Policy](https://img.shields.io/badge/Security-Policy-0f766e)](./SECURITY.md)
+
+سامانه یکپارچه و امن‌سازی‌شده **ربات تلگرام**، **مینی‌اپ بدون نشت اطلاعات (Zero-Leak Mini App)** و **پنل مدیریت وب راست‌به‌چپ** برای راه‌اندازی گام‌به‌گام از صفر (`ستاپ اولیه` در تنظیمات)، مدیریت چند سرویس/API هم‌زمان (`MH-Sanaei 3x-ui`، `SolidLayer`، `PasarGuard` و **موتور API دلخواه REST HTTP**) با فرم‌های هوشمند مختص قابلیت‌های هر پنل، حسابداری اتمیک کیف‌پول، تایید کانال‌محور رسید، تله‌متری زنده سرورها و مصرف حافظه بهینه برای سرورهای سبک (`1 GB RAM`).
+
+---
+
+## نصب فوری تک‌دستوری
+
+کافی است دستور زیر را کپی کرده و روی سرور تمیز **اوبونتو ۲۲.۰۴**، **۲۴.۰۴** یا **۲۶.۰۴** (با دسترسی `root` یا `sudo`) اجرا کنید:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/gm0682020-hue/subflow-public/main/scripts/install.sh | sudo bash
+```
+
+این اسکریپت ۸ مرحله‌ای همه کارهای فنی زیر را خودکار انجام می‌دهد و فقط اطلاعات ضروری را به ترتیب از شما می‌پرسد:
+- **[۱/۸ و ۲/۸] آماده‌سازی سیستم و Node.js 22 LTS**: انتظار امن برای آزاد شدن قفل `apt` / `unattended-upgrades` روی سرورهای تازه، نصب پیش‌نیازها (`git`، `sqlite3`، `openssl`، `nginx`، `ufw`، ابزارهای کامپایل)، نصب Node 22، و ساخت هوشمند `1 GB` Swap در سرورهای با رم زیر `1.5 GB`.
+- **[۳/۸ و ۴/۸] دریافت سورس و ویزارد شفاف ترمینالی (`tools/configure`)**: انتخاب نام برند و پیشوند کاربری، دامنه‌ها (`root`، `app.`، `panel.`)، توکن ربات تلگرام (با تست زنده `getMe`)، آیدی ادمین‌ها و کانال‌های بایگانی/هشدار (با تست `getChat`)، رمز ورود پنل وب (حداقل ۱۲ کاراکتر یا تولید خودکار)، و پنل اولیه اختیاری (یا واگذاری به تب تنظیمات وب).
+- **[۵/۸ و ۶/۸] بیلد سه ورک‌اسپیس و راه‌اندازی SQLite WAL**: ساخت فایل‌های سرور و رابط وب، تزریق دقیق هش‌های CSP (`emit-csp-hashes.mjs`)، بکاپ آنلاین از دیتابیس قبلی (در ارتقا) و اجرای مایگریشن‌ها.
+- **[۷/۸ و ۸/۸] تنظیم خودکار Nginx + گواهی TLS + Systemd + Webhook**: تولید کانفیگ دامنه‌های شما در `/etc/nginx/conf.d/`، مدیریت گواهی TLS (انتخاب گواهی Cloudflare Origin / صدور خودکار گواهی Origin داخلی / Certbot)، همگام‌سازی IPهای کلادفلر، فایروال UFW، راه‌اندازی سرویس و تایمرهای بکاپ/واچ‌داگ، بررسی `/internal/health`، ثبت وب‌هوک تلگرام و نمایش آدرس نهایی پنل و مینی‌اپ.
+
+---
+
+## راهنمای جامع نصب و راه‌اندازی
+
+### ۱. گزینه‌ها و سناریوهای اسکریپت نصب (`scripts/install.sh`)
+
+```bash
+# نصب غیرتعاملی روی VPS و واگذاری تنظیم توکن و دامنه‌ها به صفحه امن وب (/setup?token=...)
+curl -fsSL https://raw.githubusercontent.com/gm0682020-hue/subflow-public/main/scripts/install.sh \
+  | sudo bash -s -- --setup-web
+
+# پیش‌نمایش تمام مراحل نصب بدون تغییر در فایل‌ها یا بسته‌های سیستم
+curl -fsSL https://raw.githubusercontent.com/gm0682020-hue/subflow-public/main/scripts/install.sh \
+  | sudo bash -s -- --dry-run
+
+# ارتقای امن نصب فعلی (بکاپ‌گیری قبل از آپدیت، بیلد مجدد، مایگریشن دیتابیس و ری‌استارت سرویس)
+sudo /opt/subflow/scripts/install.sh --upgrade
+
+# نصب محلی روی دسکتاپ لینوکس یا مک (بدون نیاز به root و systemd)
+curl -fsSL https://raw.githubusercontent.com/gm0682020-hue/subflow-public/main/scripts/install.sh \
+  | bash -s -- --mode local
+
+# باز کردن موقت صفحه راه‌اندازی (/setup) برای تغییر یا چرخش کلیدهای سرور پیکربندی‌شده
+sudo /opt/subflow/scripts/install.sh --unlock-setup
+
+# اجرای ابزار عیب‌یابی جامع (بررسی env، سلامت SQLite، هش CSP، وضعیت تلگرام و سرویس‌دهنده‌ها)
+sudo /opt/subflow/scripts/install.sh --doctor
+
+# حذف تمیز سرویس‌ها و تایمرهای systemd (با حفظ کامل دیتابیس، رسیدها، بکاپ‌ها و .env)
+sudo /opt/subflow/scripts/install.sh --uninstall
+```
+
+### ۲. جدول پشتیبانی سیستم‌عامل‌ها
+
+| سیستم‌عامل | دستور اجرا | توضیحات |
+| :--- | :--- | :--- |
+| **Ubuntu 22.04 / 24.04 / 26.04 (VPS)** | `curl -fsSL https://raw.githubusercontent.com/gm0682020-hue/subflow-public/main/scripts/install.sh \| sudo bash` | نصب در `/opt/subflow`، ساخت کاربر محدود `subflow`، تنظیم `/etc/subflow/.env` و تایمرهای بکاپ و واچ‌داگ |
+| **Debian 12+ / macOS (محلی)** | `./scripts/install.sh --mode local` | نصب و بیلد در پوشه پروژه با تنظیم `./.env` بدون دستکاری سرویس‌های سیستم |
+| **Windows 10 / 11 (PowerShell)** | `.\scripts\install.ps1` | بررسی و نصب خودکار Node.js >= 22 از طریق `winget`، بیلد و اجرای مایگریشن و تست سلامت |
+
+### ۳. پیش‌نیازهای پیش از نصب
+
+1. **ساخت ربات تلگرام در [`@BotFather`](https://t.me/BotFather)**: با دستور `/newbot` ربات بسازید و توکن (`TELEGRAM_BOT_TOKEN`) را ذخیره کنید.
+2. **آماده‌سازی دامنه (در صورت اتصال عمومی)**: دامنه‌های `app.example.com` (مینی‌اپ) و `panel.example.com` (پنل مدیریت) را روی کلادفلر یا IP سرور تنظیم کنید.
+3. **اطلاعات پنل‌های بالادست (اختیاری در لحظه نصب)**: می‌توانید همان ابتدا در ویزارد نصب اطلاعات `SolidLayer`، `PasarGuard` یا `MH-Sanaei (3x-ui)` را وارد کنید یا بعداً به‌صورت زنده از برگه **پنل‌ها و سلامت** اضافه و تست نمایید (مستندات گام‌به‌گام در [`docs/INSTALL.md`](./docs/INSTALL.md)).
+
+### ۴. اتوماسیون کلادفلر و تونل اختیاری (`provision.sh`)
+
+اسکریپت نصب به‌طور پیش‌فرض Nginx، گواهی TLS و وب‌هوک تلگرام را آماده می‌کند. در صورت تمایل به ثبت خودکار رکوردهای DNS کلادفلر، قوانین کش، یا راه‌اندازی Cloudflare Tunnel بدون IP عمومی می‌توانید از ابزار زیر استفاده کنید:
+
+```bash
+cd /opt/subflow
+
+# ویزارد اختیاری DNS کلادفلر، Full (Strict) و Cloudflare Tunnel
+./scripts/provision.sh
+```
+
+> راهنمای کامل قوانین فایروال (`ufw` / `iptables`) و تونل کلادفلر بدون نیاز به IP عمومی در [`docs/NETWORKING.md`](./docs/NETWORKING.md) موجود است.
+
+### ۵. نصب دستی گام‌به‌گام (بدون اسکریپت)
+
+```bash
+git clone https://github.com/gm0682020-hue/subflow-public.git /opt/subflow
+cd /opt/subflow
+npm ci
+NODE_OPTIONS="--max-old-space-size=640" npm run build
+node infra/scripts/emit-csp-hashes.mjs --write
+cp .env.example .env && chmod 600 .env
+npm run configure          # ویزارد ساخت کلیدهای ۶۴ کاراکتری و تست اتصال (یا برای حالت /setup خالی بگذارید)
+npm run db:migrate
+npm start
+```
+
+---
+
+## قابلیت‌های کلیدی
+
+- **ستاپ اولیه گام‌به‌گام مستقیم از داخل تنظیمات**: چک‌لیست زنده ۶ مرحله‌ای آماده‌سازی فروشگاه (هویت برند، پیشوند کاربری، اتصال پنل‌ها/APIها، کاتالوگ، کارت بانکی، کانال‌ها و تست رایگان) و امکان تغییر زنده نام برند و پیشوند اشتراک بدون نیاز به ویرایش دستی `.env`.
+- **موتور انعطاف‌پذیر چند‌پنله و چند-API (`3x-ui`، `SolidLayer`، `PasarGuard` و `Custom REST HTTP`)**:
+  - فرم هوشمند اختصاصی برای هر نوع پنل: تنها فیلدها و قابلیت‌های واقعی همان هسته نمایش داده می‌شوند (برای SolidLayer/PasarGuard صرفاً کلید API؛ برای `3x-ui` انتخاب بین Token یا Username/Password + اینباند و Flow اختیاری؛ برای `Custom HTTP` احراز هویت پویا، تعریف اندپوینت‌های عملیاتی، بدنه JSON و Dot-Path Extractor).
+  - امکان تعریف **چند سرویس API مستقل از روی یک پنل مشترک** («ساخت API جدید از روی این پنل» با کپی امن اعتبارنامه رمزنگاری‌شده در سرور) به‌همراه **تست زنده مستقیم اندپوینت‌ها** (`Live Endpoint Tester`).
+  - **پشتیبانی کامل از OpenAPI v3 پنل صناعی (`3x-ui`)**: کشف خودکار آدرس پایه ساب‌اسکریپشن از `/panel/api/setting/all`، لیست Inboundها از `/panel/api/inbounds/options`، مشاهده IP/HWID و مصرف، ری‌استارت هسته Xray و بکاپ به ربات تلگرام.
+- **معماری یکپارچه ربات + مینی‌اپ جمع‌وجور + پنل وب دوزبانه (فارسی/انگلیسی)**: یک هسته تراکنشی مشترک روی TypeScript که همزمان ربات تلگرام (`grammY`)، مینی‌اپ بدون نشت با صفحه خانه خلاصه و نمایش قیمت شروع محصولات (`web-miniapp`) و داشبورد مدیریتی راست‌به‌چپ / چپ‌به‌راست (`web-admin`) را تغذیه می‌کند.
+- **یکپارچگی مالی اتمیک و سامانه اطمینان تحویل (`AssuranceService`)**: استفاده از تراکنش‌های `BEGIN IMMEDIATE` در SQLite WAL، دفتر کل تغییرناپذیر کیف‌پول، چرخش هوشمند استخر کارت‌های بانکی، تایید/رد رسید در کانال خصوصی ادمین و بازیابی خودکار سفارش‌های ناموفق.
+- **مینی‌اپ فوق‌سریع با سیاست صفر-نشت (Zero-Leak Stealth)**: فایل‌های استاتیک HTML/JS/CSS پیش از احراز هویت هیچ نام تجاری، کلمه فارسی، نام سرویس‌دهنده یا CDN خارجی ندارند؛ تمام متون و کاتالوگ صرفاً پس از تایید امضای HMAC-SHA256 تلگرام ارسال می‌شوند و توسط `scan-secrets-and-bundles.sh` و CSP سخت‌گیرانه محافظت می‌شوند.
+
+---
+
+## معماری سیستم و مثال‌های عملی
+
+### ۱. توپولوژی لبه (Edge) و جریان ترافیک
+
+```mermaid
+flowchart TD
+  TGUser["کاربر تلگرام (ربات و مینی‌اپ)"] -->|"Webhook / WebApp"| CF["لبه Cloudflare (SSL Strict، کش و محدودیت نرخ)"]
+  AdminOp["مرورگر مدیر"] -->|"HTTPS Admin / Setup"| CF
+
+  CF -->|"سرور ۴۴۳ یا تونل cloudflared"| Nginx["Nginx Reverse Proxy (Brotli/Gzip، Keepalive، CSP سخت‌گیرانه)"]
+  Nginx -->|"باندل استاتیک (/)"| MiniApp["web-miniapp (مینی‌اپ بدون نشت)"]
+  Nginx -->|"باندل استاتیک (/)"| AdminUI["web-admin (پوسته امن ورود ادمین)"]
+  Nginx -->|"/api/* /wh/* /setup"| Server["@subflow/server (Node.js 22 + Hono + grammY)"]
+
+  Server -->|"در صورت تنظیم‌نشدن یا --unlock-setup"| SetupMode["حالت راه‌اندازی (/setup + /api/setup/*)"]
+  Server -->|"تراکنش‌های اتمیک WAL"| SQLite[("SQLite WAL + Drizzle ORM")]
+  Server -->|"مدار حفاظتی + رمزنگاری AES-256-GCM"| Registry["ProviderRegistry"]
+
+  Registry --> SL["SolidLayer API"]
+  Registry --> PG["PasarGuard API"]
+  Registry --> SX["MH-Sanaei 3x-ui API"]
+```
+
+### ۲. مثال عملی الف — بوت ۱-RTT مینی‌اپ بدون نشت و خرید اتمیک از کیف‌پول
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant U as کاربر تلگرام
+  participant N as لبه Nginx
+  participant API as سرور SubFlow
+  participant DB as دیتابیس SQLite (BEGIN IMMEDIATE)
+  participant P as پنل بالادست (3x-ui / PasarGuard / SolidLayer)
+
+  U->>N: GET https://app.example.com/
+  N-->>U: پوسته سبک Preact (صفر بایت متن فارسی یا نام سرویس‌دهنده؛ هش دقیق CSP)
+  U->>API: POST /api/miniapp/auth { initData, catalogEtag }
+  API->>API: اعتبارسنجی HMAC-SHA256 WebAppData (حداکثر ۳۰۰ ثانیه)
+  API-->>U: { token, copy, catalog, config } در یک درخواست (1-RTT)
+  U->>API: POST /api/miniapp/orders/wallet { productId, variantId, idempotencyKey }
+  API->>DB: BEGIN IMMEDIATE، بررسی موجودی، کسر اتمیک و ثبت سفارش (paid_provisioning)
+  DB-->>API: تراکنش نهایی شد (جلوگیری از خرید همزمان تکراری)
+  API->>P: ساخت اشتراک با شناسه یکتای sf_<userId>_<orderId>
+  P-->>API: دریافت لینک اشتراک + حجم و تاریخ انقضا
+  API->>DB: تکمیل سفارش و ذخیره اشتراک در دیتابیس
+  API-->>U: نمایش لینک + QR کد + ارسال خودکار در تلگرام
+```
+
+### ۳. مثال عملی ب — بازیابی هوشمند و ایمن با `AssuranceService`
+
+فرض کنید کاربر `#104` اشتراک ۳۰ گیگابایتی (`سفارش #88`) می‌خرد؛ کیف‌پول اتمیک کسر می‌شود اما پنل بالادست اکانت `sf_104_88` را ساخته و پیش از رسیدن پاسخ HTTPS، ارتباط قطع می‌شود:
+۱. سفارش `#88` با وضعیت `paid_provisioning` / `paid_provisioning_failed` ذخیره می‌شود تا نه پول کاربر بسوزد و نه وجه بی‌دلیل بازگردد.
+۲. هنگام اجرای `AssuranceService` (خودکار در پس‌زمینه یا دستی از پیشخوان مدیریت):
+   - ابتدا سلامت (`healthCheck`) همان پنل مقصد بررسی می‌شود تا پنل ازکارافتاده دوباره فشار نگیرد.
+   - سپس پیش از هر ساخت جدید، وجود کلاینت با شناسه قطعی `sf_104_88` روی پنل استعلام (`getSubscriptionStatus`) می‌شود.
+   - اگر اکانت **قبلاً روی پنل ساخته شده باشد**، `AssuranceService` از ساخت اکانت تکراری خودداری کرده، لینک موجود را در دیتابیس ثبت و همراه QR کد به تلگرام کاربر ارسال می‌کند.
+   - اگر پنل `404` برگرداند و در حال حاضر سالم باشد، ساخت اکانت با شناسه یکسان تکرار و بلافاصله تحویل می‌شود.
+
+### ۴. مثال عملی ج — نگاشت یکپارچه پنل‌ها (`VpnProviderAdapter`) و ۳x-ui صناعی
+
+| سرویس‌دهنده | کلید اتصال در محصول | رفتار هنگام تمدید | امکانات اختصاصی پنل |
+| :--- | :--- | :--- | :--- |
+| **`solidlayer`** | `services: number[]` | ساخت کانفیگ جایگزین (حفظ تاریخچه `superseded_by`) | آمار نماینده، بازصدور لینک (`revokeSubscriptionLink`) |
+| **`pasargad`** | `group_ids: number[]` | افزایش حجم و روز روی همان لینک اشتراک | وضعیت اولیه (`active` / `on_hold`)، سقف `hwid_limit`، سیاست ریست و مهلت مازاد |
+| **`sanaei` (`3x-ui`)** | `inbound_ids: number[]` | ریست مصرف + `POST /panel/api/clients/update/{email}` با حفظ `subId` | کشف خودکار `subURI` از `/setting/all`، لیست و پاک‌سازی IPها، مسدود/حذف دستگاه‌های HWID، `usageHistory`، ری‌استارت هسته Xray، ارسال بکاپ به ربات پنل، `limit_ip`، `limit_hwid`، `group`، `flow` و `auto_reset_days` |
+
+### ۵. ساختار پوشه‌های پروژه
+
+| مسیر | مسئولیت |
+| :--- | :--- |
+| [`packages/server/`](./packages/server/) | هسته Hono، ربات grammY، اسکیمای SQLite WAL، آداپتورهای پنل (`solidlayer`، `pasargad`، `sanaei`)، `AssuranceService` و روتر `/setup` |
+| [`packages/web-miniapp/`](./packages/web-miniapp/) | مینی‌اپ بدون نشت تلگرام با Preact و فونت WOFF2 بومی |
+| [`packages/web-admin/`](./packages/web-admin/) | پنل مدیریت وب راست‌به‌چپ با چارت‌های SVG، آنالیتیکس P&L، پایش پنل‌ها و مدیریت دیتابیس/بکاپ |
+| [`tools/configure/`](./tools/configure/) | ویزارد پیکربندی ترمینال با تست زنده ربات تلگرام، پنل‌ها (از جمله ۳x-ui) و سرورهای MCP |
+| [`tools/provision/`](./tools/provision/) | ویزارد تنظیم DNS، SSL، Cache Rules و Cloudflare Tunnel (`cloudflared`) |
+| [`tools/doctor/`](./tools/doctor/) | ابزار عیب‌یابی غیرتهاجمی محیط، مجوزها، دیتابیس و اتصال پنل‌ها |
+| [`scripts/`](./scripts/) | اسکریپت نصب جامع (`install.sh` / `install.ps1`) و اسکریپت‌های کمکی راه‌اندازی و عیب‌یابی |
+| [`infra/`](./infra/) | قالب‌های Nginx با CSP سخت‌گیرانه، سرویس‌ها و تایمرهای systemd، بکاپ آنلاین SQLite و اسکنر نشت باندل |
+| [`docs/`](./docs/) | مستندات دوزبانه: نصب ([FA](./docs/INSTALL.fa.md) / [EN](./docs/INSTALL.md))، شبکه ([FA](./docs/NETWORKING.fa.md) / [EN](./docs/NETWORKING.md)) و راهنمای پنل ([FA](./docs/ADMIN_GUIDE.fa.md) / [EN](./docs/ADMIN_GUIDE.md)) |
+
+---
+
+## معماری امنیتی و پایگاه‌داده
+
+- **تراکنش‌های `BEGIN IMMEDIATE` روی SQLite WAL**: حذف کامل خطاهای Race Condition در کسر کیف‌پول، ثبت سفارش، استفاده از کد تخفیف و تایید رسید. جدول `audit_logs` دارای Triggerهای SQL تغییرناپذیر است.
+- **مقابله با SSRF و جعل IP**: تابع `isSafeProviderHttpUrl` آدرس‌های شبکه داخلی (RFC 1918)، `127.0.0.0/8`، متادیتای ابری (`169.254.0.0/16`)، IPv6 ULA و دامنه‌های `.local` / `.internal` را مسدود می‌کند.
+- **سخت‌سازی وب‌هوک و پنل مدیریت**: مسیر مخفی وب‌هوک + هدر `X-Telegram-Bot-Api-Secret-Token` در زمان ثابت؛ رمزنگاری `scrypt` + احراز هویت دو مرحله‌ای TOTP (RFC 6238)، کوکی `HttpOnly; SameSite=Strict`، اعتبارسنجی `Origin` و `X-CSRF-Token`.
+- **اجرای هم‌زمان روی یک سرور با `3x-ui` و `PasarGuard` + آپدیت از داخل پنل**: انتخاب خودکار پورت آزاد (`3000..3099`)، جلوگیری از تداخل `default_server` و `real_ip_header` در Nginx، حفظ سایت‌های از پیش موجود دامنه اصلی و پورت‌های `2053`/`2096`/`8000`/`8443`، پشتیبانی اختیاری از `ALLOW_LOCAL_PANEL_LOOPBACK=true` و نمایش نسخه (`v1.0.0`) و دکمه ارتقای امن `systemd` در تب «۱. ستاپ اولیه».
+
+---
+
+## مشخصات فنی و پیش‌نیازها
+
+| لایه | فناوری | سقف منابع هدف |
+| :--- | :--- | :--- |
+| **هسته سرور** | Node.js `>= 22.0.0` (تک‌پردازش) | مصرف رم زیر `200 MB` (`MemoryMax=450M`) |
+| **وب و ربات** | Hono `4.7+` + `grammy` `1.48+` + `undici` `8.14+` | بوت ۱-RTT در مینی‌اپ |
+| **دیتابیس** | SQLite WAL (`better-sqlite3` `11.8+` + `drizzle-orm` `0.40+`) | قفل نوشتن اتمیک `BEGIN IMMEDIATE` |
+| **فرانت‌اند** | Preact `10.26+` + Vite `6.2+` + فشرده‌سازی `.br` / `.gz` | فونت بومی WOFF2 زیر `40 KB` |
+| **امنیت و اعتبارسنجی** | Zod `3.24+` + `scrypt` + AES-256-GCM + TOTP | صفر نشت کلید در باندل و لاگ |
+
+---
+
+## عیب‌یابی، بیلد و رفع مشکلات رایج
+
+```bash
+# اجرای بررسی تایپ TypeScript در تمام ورک‌اسپیس‌ها
+npm run typecheck
+
+# بیلد کامل، بررسی هش‌های CSP و اسکن نشت باندل و سکرت‌ها
+npm run build
+node infra/scripts/emit-csp-hashes.mjs --check
+bash infra/scripts/scan-secrets-and-bundles.sh
+
+# بررسی جامع سلامت نصب زنده
+./scripts/doctor.sh
+```
+
+| نشانه | علت احتمالی | راه‌حل |
+| :--- | :--- | :--- |
+| لاگ سرویس آدرس `/setup?token=...` چاپ کرده است | مقادیر الزامی `.env` هنوز تنظیم نشده‌اند | از طریق تونل SSH (`ssh -L 3000:127.0.0.1:3000 root@<IP>`) صفحه setup را باز کنید یا `./scripts/configure.sh` بزنید |
+| آدرس `/setup` خطای `404` می‌دهد | تنظیمات قفل شده‌اند (رفتار امنیتی عادی) | در صورت نیاز عمدی به تغییر، `./scripts/install.sh --unlock-setup` بزنید |
+| ورود پنل مدیریت خطای `403 INVALID_ORIGIN` می‌دهد | عدم تطابق `PANEL_DOMAIN` یا دسترسی بدون HTTPS در حالت `production` | مقدار دقیق `PANEL_DOMAIN` را در `.env` چک و روی HTTPS بررسی کنید |
+| اسکن `scan-secrets-and-bundles.sh` خطای CSP می‌دهد | پس از بیلد جدید، هش `<style>` مینی‌اپ تغییر کرده است | دستور `node infra/scripts/emit-csp-hashes.mjs --write` را اجرا و کانفیگ Nginx را همگام کنید |
+
+---
+
+<p align="center">
+  <strong>سازنده و توسعه‌دهنده: mamad pour (<a href="https://github.com/gm0682020-hue">@gm0682020-hue</a>)</strong><br />
+  <a href="https://t.me/A_leff">💬 ارسال پیام مستقیم به سازنده در تلگرام (@A_leff)</a>
+</p>

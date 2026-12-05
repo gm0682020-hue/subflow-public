@@ -1,0 +1,917 @@
+import { useEffect, useRef, useState } from 'preact/hooks';
+import {
+  miniappApi,
+  MiniAppApiError,
+  type BootstrapPayload,
+  type CatalogProduct,
+  type PricedSelection,
+} from '../api/client.js';
+import { Button, Card, formatFaNumber } from '../components/Primitives.js';
+import type { OsKey, PendingSelection, SecondaryTab } from './SecondaryViews.js';
+
+type Tab = 'home' | 'buy' | SecondaryTab;
+type SecondaryModule = typeof import('./SecondaryViews.js');
+
+function buildTgLink(handle: string): string | null {
+  const clean = handle.trim().replace(/^@/, '');
+  if (!clean) return null;
+  return /^\d+$/.test(clean) ? `tg://user?id=${clean}` : `https://t.me/${clean}`;
+}
+
+function computeMinCatalogPrice(items: CatalogProduct[]): number | null {
+  const pool = items.some((p) => p.available !== false)
+    ? items.filter((p) => p.available !== false)
+    : items;
+  const variantPrices: number[] = [];
+  const customPrices: number[] = [];
+  for (const prod of pool) {
+    if (prod.pricingMode !== 'custom_builder') {
+      for (const v of prod.variants) {
+        if (v.priceToman > 0) variantPrices.push(v.priceToman);
+      }
+    }
+    if (prod.pricingMode !== 'fixed_variants') {
+      const minCustom =
+        prod.customBasePriceToman +
+        prod.minDays * prod.customPricePerDayToman +
+        prod.minGb * prod.customPricePerGbToman;
+      if (minCustom > 0) customPrices.push(minCustom);
+    }
+  }
+  const source = variantPrices.length > 0 ? variantPrices : customPrices;
+  return source.length > 0 ? Math.min(...source) : null;
+}
+
+export function App(props: { initialData: BootstrapPayload }) {
+  const [data, setData] = useState<BootstrapPayload>(props.initialData);
+  const [tab, setTab] = useState<Tab>('home');
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const inFlightActionRef = useRef(false);
+  const walletCheckoutKeyRef = useRef<{ sig: string; key: string } | null>(null);
+
+  const [secMod, setSecMod] = useState<SecondaryModule | null>(null);
+
+  const [selectedPlan, setSelectedPlan] = useState<PendingSelection | null>(null);
+  const [payMode, setPayMode] = useState<'choose' | 'card'>('choose');
+  const [renewSubId, setRenewSubId] = useState<number | null>(null);
+  const [renewWarning, setRenewWarning] = useState<string | null>(null);
+  const [renewAck, setRenewAck] = useState(false);
+
+  const [customProduct, setCustomProduct] = useState<CatalogProduct | null>(null);
+  const [customDays, setCustomDays] = useState<number>(30);
+  const [customGb, setCustomGb] = useState<number>(50);
+  const [liveQuote, setLiveQuote] = useState<PricedSelection | null>(null);
+  const [quoteBusy, setQuoteBusy] = useState(false);
+  const [shortfallTopup, setShortfallTopup] = useState<number | undefined>(undefined);
+  const [usernameMode, setUsernameMode] = useState<'random' | 'custom'>('random');
+  const [customUsernameInput, setCustomUsernameInput] = useState('');
+  const [usernameStatus, setUsernameStatus] = useState<{
+    checkedValue: string;
+    available: boolean;
+    message: string;
+  } | null>(null);
+  const [usernameBusy, setUsernameBusy] = useState(false);
+  const [promoInput, setPromoInput] = useState('');
+  const [promoBusy, setPromoBusy] = useState(false);
+  const [appliedPromo, setAppliedPromo] = useState<{
+    code: string;
+    originalAmountToman: number;
+    discountToman: number;
+    finalAmountToman: number;
+  } | null>(null);
+
+  const [subs, setSubs] = useState<
+    Awaited<ReturnType<typeof miniappApi.getSubscriptions>>['subscriptions']
+  >([]);
+  const [walletTxs, setWalletTxs] = useState<
+    Awaited<ReturnType<typeof miniappApi.getWallet>>['transactions']
+  >([]);
+  const [appsData, setAppsData] = useState<
+    Awaited<ReturnType<typeof miniappApi.getApps>>['apps'] | null
+  >(null);
+  const [guidesData, setGuidesData] = useState<
+    Awaited<ReturnType<typeof miniappApi.getGuides>>['guides'] | null
+  >(null);
+
+  const { copy, user, catalog, config } = data;
+  const loc = copy.locale;
+
+  const ensureSecondary = async (): Promise<SecondaryModule> => {
+    if (secMod) return secMod;
+    const loaded = await import('./SecondaryViews.js');
+    setSecMod(() => loaded);
+    return loaded;
+  };
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void ensureSecondary().catch(() => {});
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  const refreshBootstrap = async () => {
+    const next = await miniappApi.bootstrap();
+    setData(next);
+  };
+
+  const resetCheckoutStates = () => {
+    setPayMode('choose');
+    setSelectedPlan(null);
+    setCustomProduct(null);
+    setLiveQuote(null);
+    setRenewAck(false);
+    setRenewWarning(null);
+    setUsernameMode('random');
+    setCustomUsernameInput('');
+    setUsernameStatus(null);
+    setPromoInput('');
+    setAppliedPromo(null);
+    walletCheckoutKeyRef.current = null;
+  };
+
+  const resetUsernameDraft = () => {
+    setUsernameMode('random');
+    setCustomUsernameInput('');
+    setUsernameStatus(null);
+    setPromoInput('');
+    setAppliedPromo(null);
+    walletCheckoutKeyRef.current = null;
+  };
+
+  const verifyDesiredUsernameIfCustom = async (
+    productId: number,
+  ): Promise<{ ok: boolean; desiredUsername?: string }> => {
+    if (tab !== 'buy' || usernameMode !== 'custom') {
+      return { ok: true };
+    }
+    const trimmed = customUsernameInput.trim();
+    if (!trimmed) {
+      const msg = copy.username.unavailableDefault;
+      setUsernameStatus({ checkedValue: '', available: false, message: msg });
+      setErrorMsg(msg);
+      return { ok: false };
+    }
+    if (usernameStatus && usernameStatus.available && usernameStatus.checkedValue === trimmed) {
+      return { ok: true, desiredUsername: trimmed };
+    }
+    setUsernameBusy(true);
+    try {
+      const chk = await miniappApi.checkUsername(productId, trimmed);
+      const norm = chk.normalized ?? trimmed;
+      if (chk.available) {
+        setCustomUsernameInput(norm);
+        setUsernameStatus({
+          checkedValue: norm,
+          available: true,
+          message: copy.username.availableMsg,
+        });
+        return { ok: true, desiredUsername: norm };
+      }
+      const msg = chk.reason ?? copy.username.unavailableDefault;
+      setUsernameStatus({ checkedValue: trimmed, available: false, message: msg });
+      setErrorMsg(msg);
+      return { ok: false };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : copy.username.unavailableDefault;
+      setUsernameStatus({ checkedValue: trimmed, available: false, message: msg });
+      setErrorMsg(msg);
+      return { ok: false };
+    } finally {
+      setUsernameBusy(false);
+    }
+  };
+
+  const handleCheckUsernameClick = async () => {
+    if (!selectedPlan) return;
+    setErrorMsg(null);
+    const trimmed = customUsernameInput.trim();
+    setUsernameBusy(true);
+    try {
+      const chk = await miniappApi.checkUsername(selectedPlan.productId, trimmed);
+      const norm = chk.normalized ?? trimmed;
+      if (chk.available) {
+        setCustomUsernameInput(norm);
+        setUsernameStatus({
+          checkedValue: norm,
+          available: true,
+          message: copy.username.availableMsg,
+        });
+      } else {
+        setUsernameStatus({
+          checkedValue: trimmed,
+          available: false,
+          message: chk.reason ?? copy.username.unavailableDefault,
+        });
+      }
+    } catch (err) {
+      setUsernameStatus({
+        checkedValue: trimmed,
+        available: false,
+        message: err instanceof Error ? err.message : copy.username.unavailableDefault,
+      });
+    } finally {
+      setUsernameBusy(false);
+    }
+  };
+
+  const handleRandomUsernameClick = async () => {
+    if (!selectedPlan) return;
+    setErrorMsg(null);
+    setUsernameBusy(true);
+    try {
+      const res = await miniappApi.randomUsername(selectedPlan.productId);
+      setUsernameMode('custom');
+      setCustomUsernameInput(res.username);
+      setUsernameStatus({
+        checkedValue: res.username,
+        available: true,
+        message: copy.username.availableMsg,
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : copy.username.unavailableDefault);
+    } finally {
+      setUsernameBusy(false);
+    }
+  };
+
+  const navigate = async (nextTab: Tab, topupPrefill?: number) => {
+    setErrorMsg(null);
+    setStatusMsg(null);
+    resetCheckoutStates();
+    if (nextTab !== 'renew') {
+      setRenewSubId(null);
+    }
+    setShortfallTopup(nextTab === 'wallet' ? topupPrefill : undefined);
+    setTab(nextTab);
+
+    if (nextTab !== 'home' && nextTab !== 'buy') {
+      void ensureSecondary();
+    }
+
+    try {
+      if (nextTab === 'subs' || nextTab === 'renew') {
+        const [res] = await Promise.all([miniappApi.getSubscriptions(), ensureSecondary()]);
+        setSubs(res.subscriptions);
+      } else if (nextTab === 'wallet') {
+        const [res] = await Promise.all([miniappApi.getWallet(), ensureSecondary()]);
+        setWalletTxs(res.transactions);
+      } else if (nextTab === 'apps' && !appsData) {
+        const [res] = await Promise.all([miniappApi.getApps(), ensureSecondary()]);
+        setAppsData(res.apps);
+      } else if (nextTab === 'guides' && !guidesData) {
+        const [res] = await Promise.all([miniappApi.getGuides(), ensureSecondary()]);
+        setGuidesData(res.guides);
+      } else if (nextTab === 'trial') {
+        await ensureSecondary();
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Error');
+    }
+  };
+
+  const selectSubscriptionForRenew = async (subId: number) => {
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      const preview = await miniappApi.renewPreview(subId);
+      setRenewSubId(subId);
+      setRenewWarning(preview.requiresWarningAcknowledgement ? preview.warningMessage : null);
+      setRenewAck(!preview.requiresWarningAcknowledgement);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const fetchCustomQuote = async (productId: number, days: number, gb: number) => {
+    setQuoteBusy(true);
+    setErrorMsg(null);
+    try {
+      const res = await miniappApi.quote({ productId, days, gb });
+      setLiveQuote(res.quote);
+    } catch (err) {
+      setLiveQuote(null);
+      setErrorMsg(err instanceof Error ? err.message : 'Error');
+    } finally {
+      setQuoteBusy(false);
+    }
+  };
+
+  const openCustomBuilder = async (prod: CatalogProduct) => {
+    const initDays = Math.min(prod.maxDays, Math.max(prod.minDays, 30));
+    const alignedDays =
+      prod.minDays +
+      Math.round((initDays - prod.minDays) / prod.daysStep) * prod.daysStep;
+    const initGb = Math.min(prod.maxGb, Math.max(prod.minGb, 50));
+    const alignedGb =
+      prod.minGb +
+      Math.round((initGb - prod.minGb) / prod.gbStep) * prod.gbStep;
+
+    setCustomProduct(prod);
+    setCustomDays(alignedDays);
+    setCustomGb(alignedGb);
+    setLiveQuote(null);
+    setErrorMsg(null);
+    await Promise.all([ensureSecondary(), fetchCustomQuote(prod.id, alignedDays, alignedGb)]);
+  };
+
+  const handleWalletPay = async () => {
+    if (!selectedPlan || inFlightActionRef.current || busy) return;
+    inFlightActionRef.current = true;
+    setBusy(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const orderType: 'purchase' | 'renew' = tab === 'renew' ? 'renew' : 'purchase';
+      const uCheck =
+        orderType === 'purchase' && selectedPlan.allowCustomUsername !== false
+          ? await verifyDesiredUsernameIfCustom(selectedPlan.productId)
+          : { ok: true, desiredUsername: undefined };
+      if (!uCheck.ok) return;
+
+      const payableAmount = appliedPromo ? appliedPromo.finalAmountToman : selectedPlan.amountToman;
+      const checkoutSig = [
+        orderType,
+        selectedPlan.productId,
+        selectedPlan.variantId ?? '',
+        selectedPlan.days,
+        selectedPlan.gb,
+        appliedPromo?.code ?? '',
+        payableAmount,
+        uCheck.desiredUsername ?? '',
+        orderType === 'renew' ? (renewSubId ?? '') : '',
+      ].join(':');
+      if (!walletCheckoutKeyRef.current || walletCheckoutKeyRef.current.sig !== checkoutSig) {
+        walletCheckoutKeyRef.current = { sig: checkoutSig, key: crypto.randomUUID() };
+      }
+
+      await miniappApi.payWithWallet({
+        orderType,
+        variantId: selectedPlan.variantId,
+        productId: selectedPlan.variantId ? undefined : selectedPlan.productId,
+        days: selectedPlan.variantId ? undefined : selectedPlan.days,
+        gb: selectedPlan.variantId ? undefined : selectedPlan.gb,
+        desiredUsername: uCheck.desiredUsername,
+        promoCode: appliedPromo?.code,
+        expectedAmountToman: payableAmount,
+        targetSubscriptionId: orderType === 'renew' ? (renewSubId ?? undefined) : undefined,
+        renewalWarningAcknowledged: orderType === 'renew' ? renewAck : undefined,
+        idempotencyKey: walletCheckoutKeyRef.current.key,
+      });
+      walletCheckoutKeyRef.current = null;
+      await refreshBootstrap();
+      await navigate('subs');
+    } catch (err) {
+      if (err instanceof MiniAppApiError && err.code === 'PRICE_CHANGED') {
+        walletCheckoutKeyRef.current = null;
+        const refreshed = await miniappApi
+          .quote({
+            variantId: selectedPlan.variantId,
+            productId: selectedPlan.variantId ? undefined : selectedPlan.productId,
+            days: selectedPlan.variantId ? undefined : selectedPlan.days,
+            gb: selectedPlan.variantId ? undefined : selectedPlan.gb,
+          })
+          .catch(() => null);
+        if (refreshed) {
+          setSelectedPlan({ ...selectedPlan, amountToman: refreshed.quote.amountToman });
+        }
+      }
+      if (err instanceof MiniAppApiError && err.code === 'USERNAME_TAKEN') {
+        walletCheckoutKeyRef.current = null;
+        setUsernameStatus({
+          checkedValue: customUsernameInput.trim(),
+          available: false,
+          message: err.message,
+        });
+      }
+      setErrorMsg(err instanceof Error ? err.message : copy.username.unavailableDefault);
+    } finally {
+      inFlightActionRef.current = false;
+      setBusy(false);
+    }
+  };
+
+  const handlePreparedReceiptSubmit = async (form: FormData) => {
+    if (inFlightActionRef.current || busy) return;
+    inFlightActionRef.current = true;
+    setBusy(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      if (form.get('purpose') === 'order_payment' && selectedPlan) {
+        const orderType = tab === 'renew' ? 'renew' : 'purchase';
+        form.set('orderType', orderType);
+        if (selectedPlan.variantId) {
+          form.set('variantId', String(selectedPlan.variantId));
+        } else {
+          form.set('productId', String(selectedPlan.productId));
+          form.set('days', String(selectedPlan.days));
+          form.set('gb', String(selectedPlan.gb));
+        }
+        const payableAmount = appliedPromo ? appliedPromo.finalAmountToman : selectedPlan.amountToman;
+        form.set('expectedAmountToman', String(payableAmount));
+        if (appliedPromo?.code) {
+          form.set('promoCode', appliedPromo.code);
+        }
+        if (
+          orderType === 'purchase' &&
+          selectedPlan.allowCustomUsername !== false &&
+          usernameMode === 'custom' &&
+          customUsernameInput.trim()
+        ) {
+          form.set('desiredUsername', customUsernameInput.trim());
+        }
+        if (orderType === 'renew' && renewSubId) {
+          form.set('targetSubscriptionId', String(renewSubId));
+          form.set('renewalWarningAcknowledged', renewAck ? 'true' : 'false');
+        }
+      }
+      await miniappApi.submitReceipt(form);
+      await refreshBootstrap();
+      resetCheckoutStates();
+      setStatusMsg(copy.labels.receiptSubmitted);
+    } catch (err) {
+      if (err instanceof MiniAppApiError && err.code === 'USERNAME_TAKEN') {
+        setPayMode('choose');
+        setUsernameStatus({
+          checkedValue: customUsernameInput.trim(),
+          available: false,
+          message: err.message,
+        });
+      }
+      setErrorMsg(err instanceof Error ? err.message : copy.username.unavailableDefault);
+    } finally {
+      inFlightActionRef.current = false;
+      setBusy(false);
+    }
+  };
+
+  const handleTrialClaim = async (productId?: number) => {
+    if (inFlightActionRef.current || busy) return;
+    inFlightActionRef.current = true;
+    setBusy(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const res = await miniappApi.claimTrial(productId);
+      if (res.outcome === 'completed') {
+        setStatusMsg(copy.labels.trialSuccess);
+        await refreshBootstrap();
+        await navigate('subs');
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : copy.labels.trialAlreadyClaimed);
+    } finally {
+      inFlightActionRef.current = false;
+      setBusy(false);
+    }
+  };
+
+  const handleSendAppToTelegram = async (os: OsKey) => {
+    setBusy(true);
+    try {
+      await miniappApi.sendAppToTelegram(os);
+      setStatusMsg('✓');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const supportUrl = buildTgLink(config.supportTelegram);
+  const coopUrl = buildTgLink(config.cooperationTelegram);
+  const renewBlockedByAck = tab === 'renew' && Boolean(renewWarning) && !renewAck;
+  const minCatalogPrice = computeMinCatalogPrice(catalog);
+
+  const userDisplay = user.firstName?.trim() || (user.username ? `@${user.username}` : '');
+
+  return (
+    <main class="shell">
+      <header class="topbar">
+        <h1 class="brand-title">{copy.brandTitle}</h1>
+        {tab !== 'home' ? (
+          <Button small onClick={() => navigate('home')}>
+            {copy.actions.back}
+          </Button>
+        ) : (
+          <span class="num muted">
+            {formatFaNumber(user.walletBalance, loc)} {copy.labels.toman}
+          </span>
+        )}
+      </header>
+
+      {errorMsg && <div class="badge badge-err banner">{errorMsg}</div>}
+      {statusMsg && <div class="badge badge-ok banner">{statusMsg}</div>}
+
+      {tab === 'home' && (
+        <>
+          {data.openTicket && (
+            <Card>
+              <div class="row-between">
+                <span class="badge badge-warn">{copy.labels.pendingApproval}</span>
+                <span class="muted num">
+                  #<bdi dir="ltr">{data.openTicket.id}</bdi> •{' '}
+                  {formatFaNumber(data.openTicket.amountToman, loc)} {copy.labels.toman}
+                </span>
+              </div>
+              {data.openTicket.cardNumberSnapshot && (
+                <div class="row-between muted num item-divider">
+                  <span>{copy.labels.cardNumber}</span>
+                  <bdi dir="ltr">{data.openTicket.cardNumberSnapshot}</bdi>
+                </div>
+              )}
+            </Card>
+          )}
+
+          <div class="hero-card">
+            <div class="stack-sm">
+              <strong>
+                {userDisplay ? `${copy.labels.greetingPrefix} ${userDisplay}` : copy.brandTitle}
+              </strong>
+              <span class="muted">{copy.labels.heroSubtitle}</span>
+            </div>
+            <div class="stat-grid">
+              <div class="stat-box">
+                <span class="muted">{copy.labels.balance}</span>
+                <strong class="num">
+                  {formatFaNumber(user.walletBalance, loc)} {copy.labels.toman}
+                </strong>
+              </div>
+              <div class="stat-box">
+                <span class="muted">{copy.labels.activeSubsLabel}</span>
+                <strong class="num">
+                  {formatFaNumber(data.activeSubscriptionCount ?? 0, loc)}
+                </strong>
+              </div>
+            </div>
+            <div class="cta-group">
+              <Button primary onClick={() => navigate('buy')}>
+                {copy.actions.buySubscription}
+              </Button>
+              {minCatalogPrice !== null && (
+                <span class="cta-price-note num">
+                  {copy.labels.startingFromPrefix} {formatFaNumber(minCatalogPrice, loc)}{' '}
+                  {copy.labels.toman}
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <Button onClick={() => navigate('renew')}>{copy.actions.renewSubscription}</Button>
+            <Button onClick={() => navigate('wallet')}>{copy.actions.wallet}</Button>
+            <Button onClick={() => navigate('subs')}>
+              {copy.actions.mySubscriptions}
+              {typeof data.activeSubscriptionCount === 'number' && data.activeSubscriptionCount > 0
+                ? ` (${formatFaNumber(data.activeSubscriptionCount, loc)})`
+                : ''}
+            </Button>
+            <Button onClick={() => navigate('trial')}>{copy.actions.freeTrial}</Button>
+            <Button onClick={() => navigate('guides')}>{copy.actions.connectionGuide}</Button>
+            <Button onClick={() => navigate('apps')}>{copy.actions.applications}</Button>
+          </div>
+
+          <div class="grid-3">
+            {supportUrl ? (
+              <a class="btn" href={supportUrl} target="_blank" rel="noreferrer">
+                {copy.actions.support}
+              </a>
+            ) : (
+              <Button onClick={() => setStatusMsg(copy.texts.supportMessage)}>
+                {copy.actions.support}
+              </Button>
+            )}
+            {coopUrl ? (
+              <a class="btn" href={coopUrl} target="_blank" rel="noreferrer">
+                {copy.actions.cooperation}
+              </a>
+            ) : (
+              <Button onClick={() => setStatusMsg(copy.texts.cooperationMessage)}>
+                {copy.actions.cooperation}
+              </Button>
+            )}
+            <Button onClick={() => navigate('referral')}>{copy.actions.referral}</Button>
+          </div>
+        </>
+      )}
+
+      {secMod && tab !== 'home' && tab !== 'buy' && (
+        <secMod.SecondaryViews
+          tab={tab}
+          data={data}
+          busy={busy}
+          subs={subs}
+          walletTxs={walletTxs}
+          appsData={appsData}
+          guidesData={guidesData}
+          renewSubId={renewSubId}
+          renewWarning={renewWarning}
+          renewAck={renewAck}
+          initialTopupAmount={shortfallTopup}
+          setRenewAck={setRenewAck}
+          onSelectSubscriptionForRenew={selectSubscriptionForRenew}
+          onStartRenewForSub={async (subId) => {
+            await navigate('renew');
+            await selectSubscriptionForRenew(subId);
+          }}
+          onSubmitTopupForm={handlePreparedReceiptSubmit}
+          onClaimTrial={handleTrialClaim}
+          onSendAppToTelegram={handleSendAppToTelegram}
+        />
+      )}
+
+      {(tab === 'buy' || tab === 'renew') && (
+        <>
+          {(tab === 'buy' || renewSubId !== null) && !selectedPlan && !customProduct && (
+            <>
+              {catalog.map((prod) => {
+                const isProviderDisabled = prod.available === false;
+                return (
+                <Card key={prod.id}>
+                  <div class="row-between">
+                    <strong>{prod.name}</strong>
+                    {isProviderDisabled && <span class="badge badge-err">{copy.labels.providerStopped}</span>}
+                  </div>
+                  {prod.description && <span class="muted">{prod.description}</span>}
+
+                  {!isProviderDisabled && prod.pricingMode !== 'fixed_variants' && (
+                    <Button primary onClick={() => openCustomBuilder(prod)}>
+                      {copy.actions.customPackageMode}
+                    </Button>
+                  )}
+
+                  {!isProviderDisabled && prod.pricingMode !== 'custom_builder' && (
+                    <div class="grid-2">
+                      {prod.variants.map((v) => (
+                        <button
+                          key={v.id}
+                          type="button"
+                          class="variant-tile"
+                          onClick={() => {
+                            resetUsernameDraft();
+                            setSelectedPlan({
+                              title: `${prod.name} — ${formatFaNumber(v.trafficGb, loc)} ${copy.labels.gb} ${formatFaNumber(v.durationDays, loc)} ${copy.labels.days}`,
+                              productId: prod.id,
+                              variantId: v.id,
+                              days: v.durationDays,
+                              gb: v.trafficGb,
+                              amountToman: v.priceToman,
+                              allowCustomUsername: prod.allowCustomUsername !== false,
+                            });
+                            setPayMode('choose');
+                          }}
+                        >
+                          <strong class="num">
+                            {formatFaNumber(v.trafficGb, loc)} {copy.labels.gb} •{' '}
+                            {formatFaNumber(v.durationDays, loc)} {copy.labels.days}
+                          </strong>
+                          <span class="muted num">
+                            {formatFaNumber(v.priceToman, loc)} {copy.labels.toman}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </Card>
+                );
+              })}
+            </>
+          )}
+
+          {customProduct && !selectedPlan && secMod && (
+            <secMod.CustomPackageBuilder
+              product={customProduct}
+              copy={copy}
+              customDays={customDays}
+              customGb={customGb}
+              liveQuote={liveQuote}
+              quoteBusy={quoteBusy}
+              renewBlockedByAck={renewBlockedByAck}
+              onChangeDays={(next) => {
+                setCustomDays(next);
+                if (Number.isInteger(next)) {
+                  void fetchCustomQuote(customProduct.id, next, customGb);
+                }
+              }}
+              onChangeGb={(next) => {
+                setCustomGb(next);
+                if (Number.isInteger(next)) {
+                  void fetchCustomQuote(customProduct.id, customDays, next);
+                }
+              }}
+              onConfirm={() => {
+                if (!liveQuote) return;
+                resetUsernameDraft();
+                setSelectedPlan({
+                  title: `${customProduct.name} (${liveQuote.gb} ${copy.labels.gb} / ${liveQuote.days} ${copy.labels.days})`,
+                  productId: customProduct.id,
+                  days: liveQuote.days,
+                  gb: liveQuote.gb,
+                  amountToman: liveQuote.amountToman,
+                  allowCustomUsername: customProduct.allowCustomUsername !== false,
+                });
+                setCustomProduct(null);
+                setPayMode('choose');
+              }}
+              onBack={() => setCustomProduct(null)}
+            />
+          )}
+
+          {selectedPlan && payMode === 'choose' && (
+            <Card>
+              <strong>{selectedPlan.title}</strong>
+              <div class="row-between">
+                <span class="muted">{copy.labels.amountToPay}</span>
+                <strong class="num">
+                  {formatFaNumber(selectedPlan.amountToman, loc)} {copy.labels.toman}
+                </strong>
+              </div>
+              <div class="row-between">
+                <span class="muted">{copy.labels.balance}</span>
+                <span class="num">
+                  {formatFaNumber(user.walletBalance, loc)} {copy.labels.toman}
+                </span>
+              </div>
+
+              {tab === 'buy' && selectedPlan.allowCustomUsername !== false && (
+                <div class="item-divider stack-sm">
+                  <span class="muted">{copy.username.sectionTitle}</span>
+                  <div class="grid-2">
+                    <Button
+                      small
+                      primary={usernameMode === 'random'}
+                      onClick={() => {
+                        setUsernameMode('random');
+                        setErrorMsg(null);
+                      }}
+                    >
+                      {copy.username.randomModeLabel}
+                    </Button>
+                    <Button
+                      small
+                      primary={usernameMode === 'custom'}
+                      onClick={() => {
+                        setUsernameMode('custom');
+                        setErrorMsg(null);
+                      }}
+                    >
+                      {copy.username.customModeLabel}
+                    </Button>
+                  </div>
+                  {usernameMode === 'custom' && (
+                    <div class="stack-sm">
+                      <label class="field">
+                        <span>{copy.username.inputLabel}</span>
+                        <input
+                          class="input"
+                          dir="ltr"
+                          value={customUsernameInput}
+                          placeholder={copy.username.inputPlaceholder}
+                          onInput={(e) => {
+                            setCustomUsernameInput((e.target as HTMLInputElement).value);
+                            setUsernameStatus(null);
+                          }}
+                        />
+                      </label>
+                      <span class="muted">{copy.username.formatHint}</span>
+                      <div class="grid-2">
+                        <Button
+                          small
+                          disabled={usernameBusy || !customUsernameInput.trim()}
+                          onClick={handleCheckUsernameClick}
+                        >
+                          {usernameBusy ? copy.username.checking : copy.username.checkBtn}
+                        </Button>
+                        <Button small disabled={usernameBusy} onClick={handleRandomUsernameClick}>
+                          {copy.username.randomBtn}
+                        </Button>
+                      </div>
+                      {usernameStatus && (
+                        <div class={`badge ${usernameStatus.available ? 'badge-ok' : 'badge-err'}`}>
+                          {usernameStatus.message}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div class="item-divider stack-sm">
+                <span class="muted">{copy.labels.promoTitle}</span>
+                {appliedPromo ? (
+                  <div class="row-between">
+                    <span class="badge badge-ok num">
+                      {appliedPromo.code}: -{formatFaNumber(appliedPromo.discountToman, loc)}{' '}
+                      {copy.labels.toman}
+                    </span>
+                    <Button
+                      small
+                      onClick={() => {
+                        setAppliedPromo(null);
+                        setPromoInput('');
+                      }}
+                    >
+                      {copy.labels.promoRemove}
+                    </Button>
+                  </div>
+                ) : (
+                  <div class="grid-2">
+                    <input
+                      class="input ltr-code"
+                      dir="ltr"
+                      placeholder={copy.labels.promoPlaceholder}
+                      value={promoInput}
+                      onInput={(e) => setPromoInput((e.target as HTMLInputElement).value)}
+                    />
+                    <Button
+                      small
+                      disabled={promoBusy || !promoInput.trim()}
+                      onClick={async () => {
+                        setPromoBusy(true);
+                        setErrorMsg(null);
+                        try {
+                          const res = await miniappApi.validatePromo({
+                            code: promoInput.trim(),
+                            variantId: selectedPlan.variantId,
+                            productId: selectedPlan.variantId ? undefined : selectedPlan.productId,
+                            days: selectedPlan.variantId ? undefined : selectedPlan.days,
+                            gb: selectedPlan.variantId ? undefined : selectedPlan.gb,
+                          });
+                          setAppliedPromo(res);
+                        } catch (err) {
+                          setErrorMsg(
+                            err instanceof Error ? err.message : copy.labels.promoTitle,
+                          );
+                        } finally {
+                          setPromoBusy(false);
+                        }
+                      }}
+                    >
+                      {copy.labels.promoApply}
+                    </Button>
+                  </div>
+                )}
+              </div>
+
+              {(() => {
+                const payableAmount = appliedPromo
+                  ? appliedPromo.finalAmountToman
+                  : selectedPlan.amountToman;
+                return user.walletBalance >= payableAmount ? (
+                  <Button
+                    primary
+                    disabled={busy || usernameBusy || renewBlockedByAck}
+                    onClick={handleWalletPay}
+                  >
+                    {copy.actions.payFromWallet} ({formatFaNumber(payableAmount, loc)}{' '}
+                    {copy.labels.toman})
+                  </Button>
+                ) : (
+                  <Button
+                    primary
+                    disabled={busy || usernameBusy || renewBlockedByAck}
+                    onClick={async () => {
+                      if (tab === 'buy' && selectedPlan.allowCustomUsername !== false) {
+                        const chk = await verifyDesiredUsernameIfCustom(selectedPlan.productId);
+                        if (!chk.ok) return;
+                      }
+                      await ensureSecondary();
+                      setPayMode('card');
+                    }}
+                  >
+                    {copy.actions.payUnified} ({formatFaNumber(payableAmount, loc)}{' '}
+                    {copy.labels.toman})
+                  </Button>
+                );
+              })()}
+              <Button small onClick={() => setSelectedPlan(null)}>
+                {copy.actions.back}
+              </Button>
+            </Card>
+          )}
+
+          {selectedPlan && payMode === 'card' && secMod && (
+            <>
+              <secMod.CardReceiptForm
+                purpose="order_payment"
+                copy={copy}
+                config={config}
+                amountToman={appliedPromo ? appliedPromo.finalAmountToman : selectedPlan.amountToman}
+                disabled={busy || renewBlockedByAck}
+                onSubmitPrepared={handlePreparedReceiptSubmit}
+              />
+              <Button small disabled={busy} onClick={() => setPayMode('choose')}>
+                {copy.actions.back}
+              </Button>
+            </>
+          )}
+        </>
+      )}
+    </main>
+  );
+}

@@ -1,0 +1,956 @@
+import { useEffect, useState } from 'preact/hooks';
+import {
+  adminApi,
+  applyDocumentLocale,
+  isEnglishLocale,
+  type AdminCampaign,
+  type AdminMetricsState,
+  type AdminProduct,
+  type AdminPromoCode,
+  type AdminReceiptRow,
+  type AdminUiCopy,
+  type AdminUserListItem,
+  type BackupDiagnosticsPayload,
+  type BankCardEntry,
+  type ComprehensiveAnalytics,
+  type DatabaseAnalyticsPayload,
+  type SetupChecklistPayload,
+  type SystemLogEntry,
+  type SystemUpdateStatus,
+  type TelegramAdminEntry,
+} from '../api/client.js';
+import { Field, fmtNum } from '../components/Field.js';
+import { HelpTip } from '../components/HelpTip.js';
+import { AuditLogsTab } from './AuditLogsTab.js';
+import { CatalogTab } from './CatalogTab.js';
+import { DocsTab } from './DocsTab.js';
+import { MarketingTab } from './MarketingTab.js';
+import { OrdersTab } from './OrdersTab.js';
+import { OverviewTab } from './OverviewTab.js';
+import { PanelsTab } from './PanelsTab.js';
+import { ReceiptsTab } from './ReceiptsTab.js';
+import { SettingsTab, type SettingsSubtab } from './SettingsTab.js';
+import { SubscriptionsTab } from './SubscriptionsTab.js';
+import { TransactionsTab } from './TransactionsTab.js';
+import { UsersTab, type AdminUserDetailPayload, type UserFilterType } from './UsersTab.js';
+
+type Tab =
+  | 'overview'
+  | 'orders'
+  | 'receipts'
+  | 'transactions'
+  | 'catalog'
+  | 'users'
+  | 'subscriptions'
+  | 'panels'
+  | 'marketing'
+  | 'settings'
+  | 'security'
+  | 'audit'
+  | 'docs';
+
+interface NavGroupSpec {
+  groupKey: keyof AdminUiCopy['navGroups'];
+  items: Tab[];
+}
+
+const NAV_GROUPS: NavGroupSpec[] = [
+  { groupKey: 'overview', items: ['overview', 'orders', 'receipts', 'transactions'] },
+  { groupKey: 'catalogUsers', items: ['catalog', 'users', 'subscriptions'] },
+  { groupKey: 'infraGrowth', items: ['panels', 'marketing'] },
+  { groupKey: 'system', items: ['settings', 'security', 'audit', 'docs'] },
+];
+
+export function AdminApp(props: {
+  initialAdmin: { id: number; username: string; totpEnabled: boolean };
+  appVersion?: string;
+  uiCopy: AdminUiCopy;
+  onRefreshUiCopy: () => Promise<AdminUiCopy | void>;
+  onLogout: () => void;
+}) {
+  const { uiCopy } = props;
+  const loc = uiCopy.locale;
+  const [adminState, setAdminState] = useState(props.initialAdmin);
+  const [tab, setTab] = useState<Tab>('overview');
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [setupChecklist, setSetupChecklist] = useState<SetupChecklistPayload | null>(null);
+  const [updateStatus, setUpdateStatus] = useState<SystemUpdateStatus | null>(null);
+  const [settingsInitialSubtab, setSettingsInitialSubtab] = useState<SettingsSubtab>('setup');
+  const [quickCreateProviderKey, setQuickCreateProviderKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    applyDocumentLocale(uiCopy.locale);
+  }, [uiCopy.locale]);
+
+  useEffect(() => {
+    void adminApi
+      .getSystemUpdates(false)
+      .then((res) => setUpdateStatus(res.updates))
+      .catch(() => {});
+  }, []);
+
+  // Overview & Analytics state
+  const [excludeAdminRevenue, setExcludeAdminRevenue] = useState(true);
+  const [pnlWindow, setPnlWindow] = useState<'today' | '7d' | '30d' | 'all'>('30d');
+  const [metricsData, setMetricsData] = useState<AdminMetricsState | null>(null);
+  const [failedOrdersPreview, setFailedOrdersPreview] = useState<
+    Awaited<ReturnType<typeof adminApi.getMetrics>>['failedOrders']
+  >([]);
+  const [failedArchiveCount, setFailedArchiveCount] = useState(0);
+  const [analyticsData, setAnalyticsData] = useState<ComprehensiveAnalytics | null>(null);
+  const [databaseData, setDatabaseData] = useState<DatabaseAnalyticsPayload | null>(null);
+  const [backupsData, setBackupsData] = useState<BackupDiagnosticsPayload | null>(null);
+  const [auditInitialSubtab, setAuditInitialSubtab] = useState<'system' | 'audit' | 'database'>('system');
+  const [providersInfo, setProvidersInfo] = useState<Awaited<ReturnType<typeof adminApi.getProviders>> | null>(null);
+
+  // Orders & Receipts state
+  const [externalOrderId, setExternalOrderId] = useState<number | null>(null);
+  const [receiptFilter, setReceiptFilter] = useState('pending');
+  const [receiptSearch, setReceiptSearch] = useState('');
+  const [receiptCounts, setReceiptCounts] = useState({ pending: 0, approved: 0, rejected: 0, all: 0 });
+  const [receipts, setReceipts] = useState<AdminReceiptRow[]>([]);
+
+  // Catalog state
+  const [products, setProducts] = useState<AdminProduct[]>([]);
+
+  // Users & Subscriptions state
+  const [userQuery, setUserQuery] = useState('');
+  const [userFilter, setUserFilter] = useState<UserFilterType>('all');
+  const [userMinBalance, setUserMinBalance] = useState('');
+  const [userMinSpent, setUserMinSpent] = useState('');
+  const [userProviderFilter, setUserProviderFilter] = useState('');
+  const [userSortBy, setUserSortBy] = useState<'createdAt' | 'walletBalance' | 'spent' | 'ordersCount'>('createdAt');
+  const [userSortDir, setUserSortDir] = useState<'asc' | 'desc'>('desc');
+  const [usersList, setUsersList] = useState<AdminUserListItem[]>([]);
+  const [usersTotalMatched, setUsersTotalMatched] = useState<number>(0);
+  const [userSummary, setUserSummary] = useState<Awaited<ReturnType<typeof adminApi.searchUsers>>['summary'] | null>(
+    null,
+  );
+  const [selectedUser, setSelectedUser] = useState<AdminUserDetailPayload | null>(null);
+  const [subsUserIdFilter, setSubsUserIdFilter] = useState<number | null>(null);
+
+  // Marketing state
+  const [promosList, setPromosList] = useState<AdminPromoCode[]>([]);
+  const [campaignsList, setCampaignsList] = useState<AdminCampaign[]>([]);
+  const [campaignTargets, setCampaignTargets] = useState({ all: 0, active_subs: 0, no_orders: 0 });
+
+  // Settings & Telegram Admins state
+  const [settingsObj, setSettingsObj] = useState<Record<string, unknown> | null>(null);
+  const [cardsList, setCardsList] = useState<BankCardEntry[]>([]);
+  const [telegramAdmins, setTelegramAdmins] = useState<TelegramAdminEntry[]>([]);
+
+  // Security (TOTP + Change Password + Sessions) state
+  const [sessionsList, setSessionsList] = useState<Awaited<ReturnType<typeof adminApi.getSessions>>['sessions']>([]);
+  const [totpSetup, setTotpSetup] = useState<{ secretBase32: string; otpauthUri: string; qrSvg: string } | null>(null);
+  const [totpConfirmCode, setTotpConfirmCode] = useState('');
+  const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
+  const [disablePw, setDisablePw] = useState('');
+  const [disableCode, setDisableCode] = useState('');
+  const [curPwChange, setCurPwChange] = useState('');
+  const [newPwChange, setNewPwChange] = useState('');
+  const [confirmPwChange, setConfirmPwChange] = useState('');
+
+  // Audit & System Logs state
+  const [auditActionFilter, setAuditActionFilter] = useState('');
+  const [auditLogs, setAuditLogs] = useState<Awaited<ReturnType<typeof adminApi.getAuditLogs>>['logs']>([]);
+  const [systemLogs, setSystemLogs] = useState<SystemLogEntry[]>([]);
+  const [systemCounts, setSystemCounts] = useState({ info: 0, warn: 0, error: 0 });
+  const [sysLevel, setSysLevel] = useState<'all' | 'info' | 'warn' | 'error'>('all');
+  const [sysQuery, setSysQuery] = useState('');
+
+  const setFeedback = (text: string, isErr = false) => {
+    const stamp = new Date().toLocaleTimeString(loc, { hour: '2-digit', minute: '2-digit' });
+    if (isErr) {
+      setErr(`${text} (${stamp})`);
+      setMsg(null);
+    } else {
+      setMsg(`${text} (${stamp})`);
+      setErr(null);
+    }
+  };
+
+  const runAction = async (
+    key: string,
+    fn: () => Promise<string | void>,
+    defaultOk?: string,
+  ): Promise<void> => {
+    setBusyKey(key);
+    setErr(null);
+    setMsg(null);
+    try {
+      const resultMsg = await fn();
+      const text = resultMsg || defaultOk || uiCopy.statusFeedback.actionOk;
+      setFeedback(text, false);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : uiCopy.catalog.errorPrefix);
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const loadTab = async (t: Tab, opts?: { excludeAdmins?: boolean; window?: 'today' | '7d' | '30d' | 'all' }) => {
+    setErr(null);
+    const exAdm = opts?.excludeAdmins ?? excludeAdminRevenue;
+    const win = opts?.window ?? pnlWindow;
+    try {
+      if (t === 'overview') {
+        const [m, p, an, cl] = await Promise.all([
+          adminApi.getMetrics(exAdm),
+          adminApi.getProviders(),
+          adminApi.getComprehensiveAnalytics(win, exAdm).catch(() => null),
+          adminApi.getSetupChecklist().catch(() => null),
+        ]);
+        setMetricsData(m.metrics);
+        setFailedOrdersPreview(m.failedOrders);
+        setFailedArchiveCount(m.failedArchiveCount);
+        setProvidersInfo(p);
+        if (an) setAnalyticsData(an.analytics);
+        if (cl) setSetupChecklist(cl.checklist);
+      } else if (t === 'orders' || t === 'panels') {
+        const p = await adminApi.getProviders();
+        setProvidersInfo(p);
+      } else if (t === 'receipts') {
+        const r = await adminApi.getReceipts(receiptFilter, receiptSearch);
+        setReceipts(r.receipts);
+        if (r.counts) setReceiptCounts(r.counts);
+      } else if (t === 'catalog') {
+        const [c, p] = await Promise.all([adminApi.getCatalog(), adminApi.getProviders()]);
+        setProducts(c.products);
+        setProvidersInfo(p);
+      } else if (t === 'users') {
+        const [u, c, p] = await Promise.all([
+          adminApi.searchUsers(userQuery, userFilter, {
+            minBalance: userMinBalance,
+            minSpent: userMinSpent,
+            providerKey: userProviderFilter,
+            sortBy: userSortBy,
+            sortDir: userSortDir,
+            limit: 100,
+            offset: 0,
+          }),
+          adminApi.getCatalog(),
+          providersInfo ? Promise.resolve(providersInfo) : adminApi.getProviders(),
+        ]);
+        setUsersList(u.users);
+        setUsersTotalMatched(u.totalMatched ?? u.users.length);
+        setUserSummary(u.summary ?? null);
+        setProducts(c.products);
+        setProvidersInfo(p);
+      } else if (t === 'marketing') {
+        const [pr, cp, c] = await Promise.all([
+          adminApi.getPromos(),
+          adminApi.getCampaigns(),
+          adminApi.getCatalog(),
+        ]);
+        setPromosList(pr.promos);
+        setCampaignsList(cp.campaigns);
+        setCampaignTargets(cp.targetCounts);
+        setProducts(c.products);
+      } else if (t === 'settings') {
+        const [s, p, cd, ta, cl] = await Promise.all([
+          adminApi.getSettings(),
+          adminApi.getProviders(),
+          adminApi.getCards().catch(() => ({ cards: [] })),
+          adminApi.getTelegramAdmins().catch(() => ({ admins: [] })),
+          adminApi.getSetupChecklist().catch(() => null),
+        ]);
+        setSettingsObj(s.settings);
+        setProvidersInfo(p);
+        setCardsList(cd.cards);
+        setTelegramAdmins(ta.admins);
+        if (cl) setSetupChecklist(cl.checklist);
+      } else if (t === 'security') {
+        const [me, sessRes] = await Promise.all([
+          adminApi.me(),
+          adminApi.getSessions().catch(() => ({ sessions: [] })),
+        ]);
+        setAdminState(me.admin);
+        setSessionsList(sessRes.sessions);
+      } else if (t === 'audit') {
+        const [logsRes, sysRes, dbRes, bkRes] = await Promise.all([
+          adminApi.getAuditLogs(50, 0, auditActionFilter),
+          adminApi.getSystemLogs({ level: sysLevel, q: sysQuery, limit: 50 }),
+          adminApi.getDatabaseAnalytics().catch(() => null),
+          adminApi.getBackupDiagnostics().catch(() => null),
+        ]);
+        setAuditLogs(logsRes.logs);
+        setSystemLogs(sysRes.logs);
+        setSystemCounts(sysRes.counts);
+        if (dbRes) setDatabaseData(dbRes.database);
+        if (bkRes) setBackupsData(bkRes.backups);
+      }
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : uiCopy.catalog.errorPrefix);
+    }
+  };
+
+  useEffect(() => {
+    void loadTab(tab);
+  }, [tab, receiptFilter, userFilter, userProviderFilter, userSortBy, userSortDir, sysLevel]);
+
+  const selectTab = (next: Tab, subtab?: 'system' | 'audit' | 'database' | 'setup' | 'apis') => {
+    if (next === 'subscriptions') setSubsUserIdFilter(null);
+    if (next === 'audit') {
+      setAuditInitialSubtab(subtab === 'audit' || subtab === 'database' ? subtab : 'system');
+    }
+    if (next === 'settings' && (subtab === 'setup' || subtab === 'apis')) {
+      setSettingsInitialSubtab(subtab);
+    }
+    setTab(next);
+    setDrawerOpen(false);
+  };
+
+  const openUserModalById = async (uid: number) => {
+    try {
+      setTab('users');
+      setDrawerOpen(false);
+      const detail = await adminApi.getUserDetail(uid);
+      setSelectedUser(detail);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : uiCopy.catalog.errorPrefix);
+    }
+  };
+
+  const openOrderModalById = (oid: number) => {
+    setExternalOrderId(oid);
+    setTab('orders');
+    setDrawerOpen(false);
+  };
+
+  const pendingReceiptsBadge = metricsData?.pendingReceipts ?? receiptCounts.pending;
+  const failedOrdersBadge = failedOrdersPreview.length;
+
+  return (
+    <div class="app-shell">
+      {drawerOpen && (
+        <div class="drawer-backdrop" onClick={() => setDrawerOpen(false)} aria-hidden="true" />
+      )}
+
+      <aside class={`sidebar ${drawerOpen ? 'sidebar-open' : ''}`} aria-label={uiCopy.panelTitle}>
+        <div class="sidebar-brand">
+          <span>{uiCopy.panelTitle}</span>
+          <div class="row-wrap">
+            <bdi dir="ltr" class="badge mono">{adminState.username}</bdi>
+            <button
+              type="button"
+              class={`badge mono ${updateStatus?.updateAvailable ? 'badge-warn' : ''}`}
+              onClick={() => selectTab('settings', 'setup')}
+            >
+              {`v${updateStatus?.currentVersion || props.appVersion || '1.0.0'}${updateStatus?.updateAvailable ? ' ↑' : ''}`}
+            </button>
+          </div>
+        </div>
+
+        <nav class="stack-sm">
+          {NAV_GROUPS.map((grp) => (
+            <div key={grp.groupKey} class="nav-group">
+              <div class="nav-group-label">{uiCopy.navGroups[grp.groupKey]}</div>
+              {grp.items.map((itemKey) => {
+                const countBadge =
+                  itemKey === 'orders' && failedOrdersBadge > 0
+                    ? failedOrdersBadge
+                    : itemKey === 'receipts' && pendingReceiptsBadge > 0
+                      ? pendingReceiptsBadge
+                      : 0;
+                return (
+                  <button
+                    key={itemKey}
+                    type="button"
+                    class={`nav-item ${tab === itemKey ? 'nav-item-active' : ''}`}
+                    onClick={() => selectTab(itemKey)}
+                  >
+                    <span>{uiCopy.tabs[itemKey]}</span>
+                    {countBadge > 0 && <span class="nav-badge num">{fmtNum(countBadge, loc)}</span>}
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+        </nav>
+      </aside>
+
+      <div class="main-area">
+        <header class="topbar">
+          <div class="row-wrap">
+            <button
+              type="button"
+              class="btn btn-sm menu-trigger"
+              onClick={() => setDrawerOpen((prev) => !prev)}
+            >
+              {uiCopy.navGroups.menuToggle}
+            </button>
+            <strong class="topbar-title">{uiCopy.tabs[tab]}</strong>
+          </div>
+          <div class="row-wrap">
+            <button
+              type="button"
+              class="btn btn-sm"
+              disabled={busyKey !== null}
+              title={uiCopy.settings.adminLangLabel}
+              onClick={() =>
+                void runAction('lang-switch', async () => {
+                  const nextLocale = isEnglishLocale(uiCopy.locale) ? 'fa' : 'en';
+                  const res = await adminApi.updateSettings({ admin_locale: nextLocale });
+                  setSettingsObj(res.settings);
+                  const freshCopy = await props.onRefreshUiCopy();
+                  return freshCopy ? freshCopy.statusFeedback.actionOk : undefined;
+                })
+              }
+            >
+              <bdi class="mono">{uiCopy.settings.langSwitchBtn}</bdi>
+            </button>
+            <a
+              href="https://github.com/gm0682020-hue/subflow-public"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="btn btn-sm"
+              aria-label={uiCopy.settings.githubRepoLabel}
+              title={uiCopy.settings.githubRepoLabel}
+            >
+              <bdi dir="ltr" class="mono">GitHub ↗</bdi>
+            </a>
+            <button
+              type="button"
+              class="btn btn-sm"
+              disabled={busyKey !== null}
+              onClick={() => void loadTab(tab)}
+            >
+              {uiCopy.common.refresh}
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm"
+              onClick={async () => {
+                await adminApi.logout();
+                props.onLogout();
+              }}
+            >
+              {uiCopy.logout}
+            </button>
+          </div>
+        </header>
+
+        <main class="page-body">
+          {busyKey !== null && (
+            <div class="status-bar status-bar-busy">
+              <span>{uiCopy.statusFeedback.processing}</span>
+            </div>
+          )}
+          {err && <div class="status-bar status-bar-err">{err}</div>}
+          {msg && busyKey === null && <div class="status-bar status-bar-ok">{msg}</div>}
+
+          {tab === 'overview' && (
+            <OverviewTab
+              uiCopy={uiCopy}
+              metrics={metricsData}
+              analytics={analyticsData}
+              setupChecklist={setupChecklist}
+              providers={providersInfo?.providers ?? []}
+              health={providersInfo?.health ?? {}}
+              failedOrders={failedOrdersPreview}
+              failedArchiveCount={failedArchiveCount}
+              excludeAdmins={excludeAdminRevenue}
+              pnlWindow={pnlWindow}
+              onToggleExcludeAdmins={(next) => {
+                setExcludeAdminRevenue(next);
+                void loadTab('overview', { excludeAdmins: next });
+              }}
+              onChangeWindow={(win) => {
+                setPnlWindow(win);
+                void loadTab('overview', { window: win });
+              }}
+              onOpenUser={(uid) => void openUserModalById(uid)}
+              onOpenOrder={openOrderModalById}
+              onNavigateTab={(nextTab, subtab) => selectTab(nextTab, subtab)}
+              onReload={() => loadTab('overview')}
+              setFeedback={setFeedback}
+            />
+          )}
+
+          {tab === 'orders' && (
+            <OrdersTab
+              uiCopy={uiCopy}
+              providers={providersInfo?.providers ?? []}
+              externalOrderId={externalOrderId}
+              onClearExternalOrderId={() => setExternalOrderId(null)}
+              onOpenUser={(uid) => void openUserModalById(uid)}
+              setFeedback={setFeedback}
+            />
+          )}
+
+          {tab === 'receipts' && (
+            <ReceiptsTab
+              uiCopy={uiCopy}
+              receiptFilter={receiptFilter}
+              receiptSearch={receiptSearch}
+              receiptCounts={receiptCounts}
+              receipts={receipts}
+              busyKey={busyKey}
+              onChangeFilter={setReceiptFilter}
+              onChangeSearch={setReceiptSearch}
+              onRunSearch={() =>
+                runAction('rcpt-search', async () => {
+                  await loadTab('receipts');
+                })
+              }
+              onOpenUser={openUserModalById}
+              onRunAction={runAction}
+              onReload={() => loadTab('receipts')}
+            />
+          )}
+
+          {tab === 'transactions' && (
+            <TransactionsTab
+              uiCopy={uiCopy}
+              onOpenUser={(uid) => void openUserModalById(uid)}
+              onOpenOrder={openOrderModalById}
+              setFeedback={setFeedback}
+            />
+          )}
+
+          {tab === 'catalog' && (
+            <CatalogTab
+              uiCopy={uiCopy}
+              products={products}
+              providers={providersInfo?.providers ?? []}
+              providerOptions={providersInfo?.options ?? {}}
+              quickCreateProviderKey={quickCreateProviderKey}
+              onConsumeQuickCreate={() => setQuickCreateProviderKey(null)}
+              busyKey={busyKey}
+              onRunAction={runAction}
+              onReload={() => loadTab('catalog')}
+            />
+          )}
+
+          {tab === 'users' && (
+            <UsersTab
+              uiCopy={uiCopy}
+              userQuery={userQuery}
+              userFilter={userFilter}
+              usersList={usersList}
+              usersTotalMatched={usersTotalMatched}
+              userSummary={userSummary}
+              minBalance={userMinBalance}
+              minSpent={userMinSpent}
+              filterProviderKey={userProviderFilter}
+              sortBy={userSortBy}
+              sortDir={userSortDir}
+              providers={providersInfo?.providers ?? []}
+              selectedUser={selectedUser}
+              products={products}
+              busyKey={busyKey}
+              onChangeQuery={setUserQuery}
+              onChangeFilter={setUserFilter}
+              onChangeMinBalance={setUserMinBalance}
+              onChangeMinSpent={setUserMinSpent}
+              onChangeProviderFilter={setUserProviderFilter}
+              onChangeSort={(by, dir) => {
+                setUserSortBy(by);
+                setUserSortDir(dir);
+              }}
+              onSearch={() => runAction('users-search', () => loadTab('users'))}
+              onLoadMore={() =>
+                runAction('users-more', async () => {
+                  const u = await adminApi.searchUsers(userQuery, userFilter, {
+                    minBalance: userMinBalance,
+                    minSpent: userMinSpent,
+                    providerKey: userProviderFilter,
+                    sortBy: userSortBy,
+                    sortDir: userSortDir,
+                    limit: 100,
+                    offset: usersList.length,
+                  });
+                  setUsersList((prev) => [...prev, ...u.users]);
+                  setUsersTotalMatched(u.totalMatched ?? usersList.length + u.users.length);
+                })
+              }
+              onSelectUser={async (id) => {
+                setSelectedUser(await adminApi.getUserDetail(id));
+              }}
+              onCloseUserModal={() => setSelectedUser(null)}
+              onOpenUserConfigs={(uid) => {
+                setSubsUserIdFilter(uid);
+                selectTab('subscriptions');
+              }}
+              onRunAction={runAction}
+            />
+          )}
+
+          {tab === 'subscriptions' && (
+            <SubscriptionsTab
+              uiCopy={uiCopy}
+              initialUserId={subsUserIdFilter}
+              busyKey={busyKey}
+              onOpenUser={(uid) => void openUserModalById(uid)}
+              onRunAction={runAction}
+            />
+          )}
+
+          {tab === 'panels' && (
+            <PanelsTab
+              uiCopy={uiCopy}
+              providers={providersInfo?.providers ?? []}
+              health={providersInfo?.health ?? {}}
+              resellerStats={providersInfo?.resellerStats ?? {}}
+              extendedTelemetry={providersInfo?.extendedTelemetry ?? {}}
+              controls={providersInfo?.controls ?? {}}
+              onRefreshProviders={() => loadTab('panels')}
+              onQuickCreateService={(providerKey) => {
+                setQuickCreateProviderKey(providerKey);
+                selectTab('catalog');
+              }}
+              setFeedback={setFeedback}
+            />
+          )}
+
+          {tab === 'marketing' && (
+            <MarketingTab
+              uiCopy={uiCopy}
+              promos={promosList}
+              campaigns={campaignsList}
+              targetCounts={campaignTargets}
+              products={products}
+              busyKey={busyKey}
+              onRunAction={runAction}
+              onReload={() => loadTab('marketing')}
+            />
+          )}
+
+          {tab === 'settings' && settingsObj && (
+            <SettingsTab
+              uiCopy={uiCopy}
+              initialSubtab={settingsInitialSubtab}
+              setupChecklist={setupChecklist}
+              updateStatus={updateStatus}
+              settingsObj={settingsObj}
+              cardsList={cardsList}
+              telegramAdmins={telegramAdmins}
+              providers={providersInfo?.providers ?? []}
+              providerOptions={providersInfo?.options ?? {}}
+              health={providersInfo?.health ?? {}}
+              resellerStats={providersInfo?.resellerStats ?? {}}
+              extendedTelemetry={providersInfo?.extendedTelemetry ?? {}}
+              controls={providersInfo?.controls ?? {}}
+              busyKey={busyKey}
+              onChangeSettings={setSettingsObj}
+              onReloadCards={async () => {
+                const cd = await adminApi.getCards();
+                setCardsList(cd.cards);
+              }}
+              onReloadTelegramAdmins={async () => {
+                const ta = await adminApi.getTelegramAdmins();
+                setTelegramAdmins(ta.admins);
+              }}
+              onRefreshProviders={() => loadTab('settings')}
+              onRefreshSetup={async () => {
+                const [cl, up] = await Promise.all([
+                  adminApi.getSetupChecklist().catch(() => null),
+                  adminApi.getSystemUpdates(false).catch(() => null),
+                  props.onRefreshUiCopy(),
+                ]);
+                if (cl) setSetupChecklist(cl.checklist);
+                if (up) setUpdateStatus(up.updates);
+              }}
+              onRefreshUpdates={async (forceRefresh = false) => {
+                const up = await adminApi.getSystemUpdates(forceRefresh);
+                setUpdateStatus(up.updates);
+              }}
+              onTriggerUpdate={async () => {
+                const res = await adminApi.triggerSystemUpdate();
+                const up = await adminApi.getSystemUpdates(false).catch(() => null);
+                if (up) setUpdateStatus(up.updates);
+                return res.message;
+              }}
+              onNavigateTab={(nextTab) => selectTab(nextTab)}
+              onQuickCreateService={(providerKey) => {
+                setQuickCreateProviderKey(providerKey);
+                selectTab('catalog');
+              }}
+              setFeedback={setFeedback}
+              onRunAction={runAction}
+            />
+          )}
+
+          {tab === 'security' && (
+            <div class="stack-md">
+              <div class="page-intro">
+                <div class="stack-xs">
+                  <strong>{uiCopy.tabs.security}</strong>
+                  <p class="muted">{uiCopy.tooltips.securityIntro}</p>
+                </div>
+              </div>
+              <section class="card stack-sm">
+                <div class="row-between">
+                  <span class="row-inline">
+                    <strong>{uiCopy.security.totpTitle}</strong>
+                    <HelpTip text={uiCopy.tooltips.totpSecurity} />
+                  </span>
+                  <span class={`badge ${adminState.totpEnabled ? 'badge-ok' : 'badge-warn'}`}>
+                    {adminState.totpEnabled ? uiCopy.security.totpEnabled : uiCopy.security.totpDisabled}
+                  </span>
+                </div>
+
+                {!adminState.totpEnabled && (
+                  <div class="stack-sm">
+                    <div>
+                      <button
+                        type="button"
+                        class="btn btn-primary"
+                        disabled={busyKey !== null}
+                        onClick={() =>
+                          void runAction('totp-setup', async () => {
+                            const res = await adminApi.setupTotp();
+                            setTotpSetup(res);
+                            setRecoveryCodes(null);
+                          })
+                        }
+                      >
+                        {uiCopy.security.enableTotp}
+                      </button>
+                    </div>
+
+                    {totpSetup && (
+                      <div class="card stack-sm">
+                        <div class="totp-qr" dangerouslySetInnerHTML={{ __html: totpSetup.qrSvg }} />
+                        <bdi dir="ltr" class="ltr-code">
+                          {totpSetup.secretBase32}
+                        </bdi>
+                        <div class="row-wrap">
+                          <Field label={uiCopy.security.totpCodePlaceholder} tip={uiCopy.tooltips.totpCodeInput}>
+                            <input
+                              class="input num max-w-240"
+                              placeholder={uiCopy.security.totpCodePlaceholder}
+                              value={totpConfirmCode}
+                              onInput={(e) => setTotpConfirmCode((e.target as HTMLInputElement).value)}
+                            />
+                          </Field>
+                          <button
+                            type="button"
+                            class="btn btn-success"
+                            disabled={busyKey !== null}
+                            onClick={() =>
+                              void runAction('totp-enable', async () => {
+                                const res = await adminApi.enableTotp(totpConfirmCode);
+                                setRecoveryCodes(res.recoveryCodes);
+                                setTotpSetup(null);
+                                setTotpConfirmCode('');
+                                setAdminState({ ...adminState, totpEnabled: true });
+                              })
+                            }
+                          >
+                            {uiCopy.security.confirmTotp}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {recoveryCodes && (
+                  <div class="card">
+                    <strong>{uiCopy.security.recoveryCodesWarning}</strong>
+                    <pre class="ltr-code">{recoveryCodes.join('\n')}</pre>
+                  </div>
+                )}
+
+                {adminState.totpEnabled && (
+                  <div class="metrics-grid">
+                    <Field label={uiCopy.security.passwordPlaceholder} tip={uiCopy.tooltips.adminPasswordCurrent}>
+                      <input
+                        class="input"
+                        type="password"
+                        placeholder={uiCopy.security.passwordPlaceholder}
+                        value={disablePw}
+                        onInput={(e) => setDisablePw((e.target as HTMLInputElement).value)}
+                      />
+                    </Field>
+                    <Field label={uiCopy.security.totpCodePlaceholder} tip={uiCopy.tooltips.totpCodeInput}>
+                      <input
+                        class="input num"
+                        placeholder={uiCopy.security.totpCodePlaceholder}
+                        value={disableCode}
+                        onInput={(e) => setDisableCode((e.target as HTMLInputElement).value)}
+                      />
+                    </Field>
+                    <button
+                      type="button"
+                      class="btn btn-danger"
+                      disabled={busyKey !== null}
+                      onClick={() =>
+                        void runAction('totp-disable', async () => {
+                          await adminApi.disableTotp(disablePw, disableCode);
+                          props.onLogout();
+                        })
+                      }
+                    >
+                      {uiCopy.security.disableTotp}
+                    </button>
+                  </div>
+                )}
+              </section>
+
+              <section class="card stack-sm">
+                <strong>{uiCopy.security.changePasswordTitle}</strong>
+                <div class="metrics-grid">
+                  <Field label={uiCopy.security.currentPasswordLabel} tip={uiCopy.tooltips.adminPasswordCurrent}>
+                    <input
+                      class="input"
+                      type="password"
+                      value={curPwChange}
+                      onInput={(e) => setCurPwChange((e.target as HTMLInputElement).value)}
+                    />
+                  </Field>
+                  <Field label={uiCopy.security.newPasswordLabel}>
+                    <input
+                      class="input"
+                      type="password"
+                      value={newPwChange}
+                      onInput={(e) => setNewPwChange((e.target as HTMLInputElement).value)}
+                    />
+                  </Field>
+                  <Field label={uiCopy.security.confirmPasswordLabel}>
+                    <input
+                      class="input"
+                      type="password"
+                      value={confirmPwChange}
+                      onInput={(e) => setConfirmPwChange((e.target as HTMLInputElement).value)}
+                    />
+                  </Field>
+                </div>
+                <div class="row-wrap">
+                  <button
+                    type="button"
+                    class="btn btn-primary"
+                    disabled={busyKey !== null || !curPwChange || !newPwChange}
+                    onClick={() => {
+                      if (newPwChange !== confirmPwChange) {
+                        setFeedback(uiCopy.security.passwordMismatch, true);
+                        return;
+                      }
+                      void runAction(
+                        'change-pw',
+                        async () => {
+                          await adminApi.changePassword(curPwChange, newPwChange);
+                          props.onLogout();
+                        },
+                        uiCopy.security.passwordChangedOk,
+                      );
+                    }}
+                  >
+                    {uiCopy.security.changePasswordBtn}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-danger"
+                    disabled={busyKey !== null}
+                    onClick={() =>
+                      void runAction('logout-all', async () => {
+                        await adminApi.logoutAll();
+                        props.onLogout();
+                      })
+                    }
+                  >
+                    {uiCopy.security.logoutAll}
+                  </button>
+                </div>
+              </section>
+
+              <section class="card stack-sm">
+                <strong>{uiCopy.security.sessionsTitle}</strong>
+                <div class="table-scroll">
+                  <table class="table">
+                    <thead>
+                      <tr>
+                        <th>{uiCopy.audit.id}</th>
+                        <th>{uiCopy.audit.ip}</th>
+                        <th>Agent</th>
+                        <th>{uiCopy.subscriptions.colActions}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {sessionsList.map((s) => (
+                        <tr key={s.sessionId}>
+                          <td class="ltr-code">{s.sessionIdPrefix}</td>
+                          <td class="ltr-code">{s.ipAddress ?? '—'}</td>
+                          <td class="ltr-code">{s.userAgent ? s.userAgent.slice(0, 56) : '—'}</td>
+                          <td>
+                            {s.isCurrent ? (
+                              <span class="badge badge-ok">{uiCopy.security.currentSessionBadge}</span>
+                            ) : (
+                              <button
+                                type="button"
+                                class="btn btn-sm btn-danger"
+                                disabled={busyKey !== null}
+                                onClick={() =>
+                                  void runAction(`rev-sess-${s.sessionIdPrefix}`, async () => {
+                                    await adminApi.revokeSession(s.sessionId);
+                                    const res = await adminApi.getSessions();
+                                    setSessionsList(res.sessions);
+                                  })
+                                }
+                              >
+                                {uiCopy.security.revokeSessionBtn}
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                      {sessionsList.length === 0 && (
+                        <tr>
+                          <td colSpan={4} class="muted">
+                            {uiCopy.common.noData}
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            </div>
+          )}
+
+          {tab === 'audit' && (
+            <AuditLogsTab
+              uiCopy={uiCopy}
+              initialSubtab={auditInitialSubtab}
+              auditActionFilter={auditActionFilter}
+              auditLogs={auditLogs}
+              systemLogs={systemLogs}
+              systemCounts={systemCounts}
+              sysLevel={sysLevel}
+              sysQuery={sysQuery}
+              database={databaseData}
+              backups={backupsData}
+              busyKey={busyKey}
+              onChangeAuditFilter={setAuditActionFilter}
+              onReloadAudit={() =>
+                runAction('audit-logs', async () => {
+                  const logsRes = await adminApi.getAuditLogs(100, 0, auditActionFilter);
+                  setAuditLogs(logsRes.logs);
+                })
+              }
+              onChangeSysFilter={(lv, q) => {
+                setSysLevel(lv);
+                setSysQuery(q);
+              }}
+              onReloadSystem={() =>
+                runAction('sys-logs', async () => {
+                  const sysRes = await adminApi.getSystemLogs({ level: sysLevel, q: sysQuery, limit: 100 });
+                  setSystemLogs(sysRes.logs);
+                  setSystemCounts(sysRes.counts);
+                })
+              }
+              onReloadDatabase={() => loadTab('audit')}
+              setFeedback={setFeedback}
+            />
+          )}
+
+          {tab === 'docs' && <DocsTab uiCopy={uiCopy} />}
+        </main>
+      </div>
+    </div>
+  );
+}

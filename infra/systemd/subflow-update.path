@@ -1,0 +1,10 @@
+[Unit]
+Description=Watch SubFlow web-triggered update request file
+Documentation=https://github.com/gm0682020-hue/subflow-public
+
+[Path]
+PathModified=/var/lib/subflow/update-request.json
+Unit=subflow-update.service
+
+[Install]
+WantedBy=multi-user.target

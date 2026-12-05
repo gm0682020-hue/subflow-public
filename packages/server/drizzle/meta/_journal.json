@@ -1,0 +1,83 @@
+{
+  "version": "7",
+  "dialect": "sqlite",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "6",
+      "when": 1795878910891,
+      "tag": "0000_famous_swordsman",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1795947200000,
+      "tag": "0001_phase2_multi_provider",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1795965600000,
+      "tag": "0002_phase3_receipt_archive",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1795980000000,
+      "tag": "0003_phase4_cards_killswitch_monitor",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1796030000000,
+      "tag": "0004_phase5_logs_tg_admins_username",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1796045000000,
+      "tag": "0005_phase6_referral_per_service_trial",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1796060000000,
+      "tag": "0006_phase7_campaigns_and_promos",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1796080000000,
+      "tag": "0007_phase8_completeness_and_fixes",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1796120000000,
+      "tag": "0008_provisioning_assurance",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1796130000000,
+      "tag": "0009_assurance_constraints_and_fixes",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1796200000000,
+      "tag": "0010_phase9_panels_promos_analytics",
+      "breakpoints": true
+    }
+  ]
+}

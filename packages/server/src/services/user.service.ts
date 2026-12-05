@@ -1,0 +1,670 @@
+import { and, desc, eq, inArray, like, or, sql, type SQL } from 'drizzle-orm';
+import type { AppDatabase } from '../db/index.js';
+import {
+  auditLogs,
+  freeTrials,
+  orders,
+  receipts,
+  subscriptions,
+  telegramAdmins,
+  users,
+  walletTransactions,
+} from '../db/schema.js';
+
+export interface TelegramProfileInput {
+  id: number;
+  username?: string | null;
+  firstName?: string | null;
+  lastName?: string | null;
+}
+
+export type BotState =
+  | { flow: 'topup_amount' }
+  | {
+      flow: 'topup_receipt';
+      amountToman: number;
+      cardId?: number | null;
+      cardNumberSnapshot?: string | null;
+      cardHolderSnapshot?: string | null;
+    }
+  | {
+      flow: 'custom_days';
+      orderType: 'purchase' | 'renew';
+      productId: number;
+      targetSubscriptionId?: number;
+    }
+  | {
+      flow: 'custom_gb';
+      orderType: 'purchase' | 'renew';
+      productId: number;
+      days: number;
+      targetSubscriptionId?: number;
+    }
+  | {
+      flow: 'custom_username';
+      orderType: 'purchase';
+      productId: number;
+      variantId?: number;
+      days: number;
+      gb: number;
+      amountToman: number;
+      originalAmountToman?: number;
+      discountToman?: number;
+      promoCode?: string;
+      desiredUsername?: string;
+      awaitingText?: boolean;
+      awaitingPromoText?: boolean;
+    }
+  | {
+      flow: 'order_receipt';
+      orderType: 'purchase' | 'renew';
+      productId: number;
+      variantId?: number;
+      days: number;
+      gb: number;
+      desiredUsername?: string;
+      promoCode?: string;
+      targetSubscriptionId?: number;
+      amountToman: number;
+      originalAmountToman?: number;
+      discountToman?: number;
+      renewalWarningAcknowledged?: boolean;
+      cardId?: number | null;
+      cardNumberSnapshot?: string | null;
+      cardHolderSnapshot?: string | null;
+    }
+  | {
+      flow: 'admin_prompt';
+      action:
+        | 'add_tg_admin'
+        | 'search_user'
+        | 'search_subscription'
+        | 'wallet_adjust'
+        | 'ban_reason'
+        | 'direct_message_user'
+        | 'gift_custom_params'
+        | 'quick_promo_create'
+        | 'broadcast_quick'
+        | 'referral_percent_edit'
+        | 'reject_receipt'
+        | 'underpay_receipt'
+        | 'retry_order_username';
+      targetId?: number;
+      returnMsgId?: number;
+      meta?: string;
+    }
+  | null;
+
+export class UserService {
+  constructor(private readonly db: AppDatabase) {}
+
+  upsertTelegramUser(profile: TelegramProfileInput) {
+    const now = Date.now();
+    this.db
+      .insert(users)
+      .values({
+        id: profile.id,
+        username: profile.username ?? null,
+        firstName: profile.firstName ?? null,
+        lastName: profile.lastName ?? null,
+        walletBalance: 0,
+        isBanned: 0,
+        referralCode: `r${profile.id}`,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: users.id,
+        set: {
+          username: profile.username ?? null,
+          firstName: profile.firstName ?? null,
+          lastName: profile.lastName ?? null,
+          botBlockedAt: null,
+          referralCode: sql`COALESCE(${users.referralCode}, ${`r${profile.id}`})`,
+          updatedAt: now,
+        },
+      })
+      .run();
+
+    return this.getById(profile.id)!;
+  }
+
+  markBotBlocked(userId: number): void {
+    const now = Date.now();
+    this.db
+      .update(users)
+      .set({ botBlockedAt: now, updatedAt: now })
+      .where(eq(users.id, userId))
+      .run();
+  }
+
+  attributeReferral(
+    userId: number,
+    rawStartParam: string,
+  ): { attributed: boolean; referrerUserId: number | null } {
+    const clean = rawStartParam.trim().replace(/^ref_/i, '');
+    if (!clean) return { attributed: false, referrerUserId: null };
+
+    const user = this.getById(userId);
+    if (!user || user.referredByUserId !== null) {
+      return { attributed: false, referrerUserId: user?.referredByUserId ?? null };
+    }
+
+    // Lock attribution permanently once the user has any completed order or submitted/approved receipt
+    const hasOrder = this.db
+      .select({ id: orders.id })
+      .from(orders)
+      .where(and(eq(orders.userId, userId), eq(orders.status, 'completed')))
+      .get();
+    const hasReceipt = this.db
+      .select({ id: receipts.id })
+      .from(receipts)
+      .where(and(eq(receipts.userId, userId), inArray(receipts.status, ['pending', 'approved'])))
+      .get();
+    if (hasOrder || hasReceipt) {
+      return { attributed: false, referrerUserId: null };
+    }
+
+    const numericCandidate = clean.startsWith('r') && /^\d+$/.test(clean.slice(1))
+      ? Number(clean.slice(1))
+      : /^\d+$/.test(clean)
+        ? Number(clean)
+        : null;
+
+    const referrer =
+      numericCandidate !== null
+        ? this.getById(numericCandidate)
+        : this.db.select().from(users).where(eq(users.referralCode, clean)).get() ?? null;
+
+    if (!referrer || referrer.id === userId) {
+      return { attributed: false, referrerUserId: null };
+    }
+
+    const res = this.db
+      .update(users)
+      .set({
+        referredByUserId: referrer.id,
+        updatedAt: Date.now(),
+      })
+      .where(and(eq(users.id, userId), sql`${users.referredByUserId} IS NULL`))
+      .run();
+
+    return {
+      attributed: res.changes > 0,
+      referrerUserId: res.changes > 0 ? referrer.id : null,
+    };
+  }
+
+  getReferralStats(userId: number): {
+    referralCode: string;
+    invitedCount: number;
+    totalCommissionToman: number;
+    customCommissionPercent: number | null;
+    recentCommissions: Array<{ id: number; amountToman: number; note: string | null; createdAt: number }>;
+  } {
+    const user = this.getById(userId);
+    const referralCode = user?.referralCode || `r${userId}`;
+    const invitedRow = this.db
+      .select({ cnt: sql<number>`count(*)` })
+      .from(users)
+      .where(eq(users.referredByUserId, userId))
+      .get();
+    const commRow = this.db
+      .select({ total: sql<number>`COALESCE(SUM(${walletTransactions.amountToman}), 0)` })
+      .from(walletTransactions)
+      .where(
+        and(
+          eq(walletTransactions.userId, userId),
+          eq(walletTransactions.type, 'referral_commission'),
+        ),
+      )
+      .get();
+
+    const recentCommissions = this.db
+      .select({
+        id: walletTransactions.id,
+        amountToman: walletTransactions.amountToman,
+        note: walletTransactions.note,
+        createdAt: walletTransactions.createdAt,
+      })
+      .from(walletTransactions)
+      .where(
+        and(
+          eq(walletTransactions.userId, userId),
+          eq(walletTransactions.type, 'referral_commission'),
+        ),
+      )
+      .orderBy(desc(walletTransactions.createdAt), desc(walletTransactions.id))
+      .limit(10)
+      .all();
+
+    return {
+      referralCode,
+      invitedCount: Number(invitedRow?.cnt ?? 0),
+      totalCommissionToman: Number(commRow?.total ?? 0),
+      customCommissionPercent: user?.customCommissionPercent ?? null,
+      recentCommissions,
+    };
+  }
+
+  updateAdminNotes(
+    userId: number,
+    adminNotes: string | null,
+    adminUserId: number,
+    meta: { ipAddress?: string; userAgent?: string } = {},
+  ) {
+    const now = Date.now();
+    const updated = this.db
+      .update(users)
+      .set({ adminNotes: adminNotes?.trim() || null, updatedAt: now })
+      .where(eq(users.id, userId))
+      .returning()
+      .get();
+    if (updated) {
+      this.db
+        .insert(auditLogs)
+        .values({
+          adminUserId,
+          action: 'user.update_notes',
+          targetType: 'user',
+          targetId: String(userId),
+          ipAddress: meta.ipAddress ?? null,
+          userAgent: meta.userAgent ?? null,
+          afterJson: JSON.stringify({ adminNotes: updated.adminNotes }),
+          payloadJson: JSON.stringify({ hasNotes: Boolean(updated.adminNotes) }),
+          createdAt: now,
+        })
+        .run();
+    }
+    return updated ?? null;
+  }
+
+  setCustomCommissionPercent(
+    userId: number,
+    percent: number | null,
+    adminUserId: number,
+    meta: { ipAddress?: string; userAgent?: string } = {},
+  ) {
+    const now = Date.now();
+    const updated = this.db
+      .update(users)
+      .set({ customCommissionPercent: percent, updatedAt: now })
+      .where(eq(users.id, userId))
+      .returning()
+      .get();
+    if (updated) {
+      this.db
+        .insert(auditLogs)
+        .values({
+          adminUserId,
+          action: 'user.set_custom_commission',
+          targetType: 'user',
+          targetId: String(userId),
+          ipAddress: meta.ipAddress ?? null,
+          userAgent: meta.userAgent ?? null,
+          afterJson: JSON.stringify({ customCommissionPercent: percent }),
+          payloadJson: JSON.stringify({ customCommissionPercent: percent }),
+          createdAt: now,
+        })
+        .run();
+    }
+    return updated ?? null;
+  }
+
+  getById(userId: number) {
+    return this.db.select().from(users).where(eq(users.id, userId)).get() ?? null;
+  }
+
+  search(
+    query?: string,
+    limit = 50,
+    offset = 0,
+    filter: 'all' | 'banned' | 'has_subs' | 'bot_blocked' | 'has_pending_ticket' = 'all',
+  ) {
+    const clean = query?.trim().replace(/^@/, '');
+    const conds: SQL[] = [];
+    if (clean) {
+      const idNum = Number(clean);
+      const qCond = Number.isInteger(idNum)
+        ? or(
+            eq(users.id, idNum),
+            like(users.username, `%${clean}%`),
+            like(users.firstName, `%${clean}%`),
+            like(users.referralCode, `%${clean}%`),
+          )
+        : or(
+            like(users.username, `%${clean}%`),
+            like(users.firstName, `%${clean}%`),
+            like(users.referralCode, `%${clean}%`),
+          );
+      if (qCond) conds.push(qCond);
+    }
+    if (filter === 'banned') {
+      conds.push(eq(users.isBanned, 1));
+    } else if (filter === 'has_subs') {
+      conds.push(
+        sql`EXISTS (SELECT 1 FROM ${subscriptions} s WHERE s.user_id = ${users.id} AND s.superseded_by_subscription_id IS NULL)`,
+      );
+    } else if (filter === 'bot_blocked') {
+      conds.push(sql`${users.botBlockedAt} IS NOT NULL`);
+    } else if (filter === 'has_pending_ticket') {
+      conds.push(
+        sql`EXISTS (SELECT 1 FROM ${orders} o WHERE o.user_id = ${users.id} AND o.status = 'awaiting_receipt')`,
+      );
+    }
+
+    const base = this.db.select().from(users);
+    const filtered = conds.length > 0 ? base.where(and(...conds)) : base;
+    return filtered.orderBy(desc(users.createdAt)).limit(limit).offset(offset).all();
+  }
+
+  countAll(): number {
+    const row = this.db.select({ count: sql<number>`count(*)` }).from(users).get();
+    return row?.count ?? 0;
+  }
+
+  searchUsersAdvanced(
+    params: {
+      q?: string;
+      filter?: 'all' | 'banned' | 'has_subs' | 'active_subs' | 'tg_admins' | 'bot_blocked' | 'has_pending_ticket' | 'zero_orders';
+      minBalance?: number;
+      minSpent?: number;
+      providerKey?: string;
+      sortBy?: 'createdAt' | 'walletBalance' | 'spent' | 'ordersCount';
+      sortDir?: 'asc' | 'desc';
+      limit?: number;
+      offset?: number;
+    } = {},
+  ) {
+    const limit = Math.min(200, Math.max(1, params.limit ?? 60));
+    const offset = Math.max(0, params.offset ?? 0);
+    const clean = params.q?.trim().replace(/^@+/, '').toLowerCase() ?? '';
+    const minBalance =
+      typeof params.minBalance === 'number' && Number.isFinite(params.minBalance)
+        ? params.minBalance
+        : null;
+    const minSpent =
+      typeof params.minSpent === 'number' && Number.isFinite(params.minSpent)
+        ? params.minSpent
+        : null;
+
+    const allUsers = this.db.select().from(users).all();
+    const orderRows = this.db
+      .select({
+        userId: orders.userId,
+        orderType: orders.orderType,
+        status: orders.status,
+        paymentMethod: orders.paymentMethod,
+        providerKey: orders.providerKey,
+        amountToman: orders.amountToman,
+      })
+      .from(orders)
+      .all();
+    const subRows = this.db
+      .select({
+        userId: subscriptions.userId,
+        providerKey: subscriptions.providerKey,
+        cachedStatus: subscriptions.cachedStatus,
+        isTrial: subscriptions.isTrial,
+        superseded: subscriptions.supersededBySubscriptionId,
+      })
+      .from(subscriptions)
+      .all();
+    const trialRows = this.db
+      .select({ userId: freeTrials.userId, resetAt: freeTrials.resetAt })
+      .from(freeTrials)
+      .all();
+    const tgAdminRows = this.db
+      .select({
+        telegramUserId: telegramAdmins.telegramUserId,
+        username: telegramAdmins.username,
+        isActive: telegramAdmins.isActive,
+      })
+      .from(telegramAdmins)
+      .all();
+
+    const activeAdminIds = new Set<number>();
+    const activeAdminUnames = new Set<string>();
+    for (const a of tgAdminRows) {
+      if (a.isActive !== 1) continue;
+      if (a.telegramUserId) activeAdminIds.add(a.telegramUserId);
+      if (a.username) activeAdminUnames.add(a.username.trim().toLowerCase());
+    }
+
+    const orderAgg = new Map<
+      number,
+      { total: number; completed: number; spent: number; awaiting: number; providers: Set<string> }
+    >();
+    for (const o of orderRows) {
+      const cur = orderAgg.get(o.userId) ?? {
+        total: 0,
+        completed: 0,
+        spent: 0,
+        awaiting: 0,
+        providers: new Set<string>(),
+      };
+      cur.total += 1;
+      if (o.status === 'awaiting_receipt') cur.awaiting += 1;
+      if (
+        o.status === 'completed' &&
+        (o.orderType === 'purchase' || o.orderType === 'renew') &&
+        o.paymentMethod !== 'free'
+      ) {
+        cur.completed += 1;
+        cur.spent += o.amountToman;
+        cur.providers.add(o.providerKey);
+      }
+      orderAgg.set(o.userId, cur);
+    }
+
+    const subAgg = new Map<
+      number,
+      { total: number; active: number; providers: Set<string> }
+    >();
+    for (const s of subRows) {
+      if (s.superseded !== null) continue;
+      const cur = subAgg.get(s.userId) ?? { total: 0, active: 0, providers: new Set<string>() };
+      cur.total += 1;
+      cur.providers.add(s.providerKey);
+      if (s.cachedStatus === 'active' || s.cachedStatus === 'on_hold' || !s.cachedStatus) {
+        cur.active += 1;
+      }
+      subAgg.set(s.userId, cur);
+    }
+
+    const invitedCounts = new Map<number, number>();
+    for (const u of allUsers) {
+      if (u.referredByUserId) {
+        invitedCounts.set(u.referredByUserId, (invitedCounts.get(u.referredByUserId) ?? 0) + 1);
+      }
+    }
+
+    const activeTrialSet = new Set<number>();
+    for (const t of trialRows) {
+      if (t.resetAt === null) activeTrialSet.add(t.userId);
+    }
+
+    let summaryActiveSubUsers = 0;
+    let summaryPayingUsers = 0;
+    let summaryBanned = 0;
+    let summaryBlocked = 0;
+    let totalWalletLiabilityToman = 0;
+
+    const enriched = allUsers.map((u) => {
+      const oa = orderAgg.get(u.id);
+      const sa = subAgg.get(u.id);
+      const isTgAdmin =
+        activeAdminIds.has(u.id) ||
+        (u.username ? activeAdminUnames.has(u.username.trim().toLowerCase()) : false);
+      const providersUsed = Array.from(
+        new Set([...(oa?.providers ?? []), ...(sa?.providers ?? [])]),
+      );
+
+      if ((sa?.active ?? 0) > 0) summaryActiveSubUsers += 1;
+      if ((oa?.completed ?? 0) > 0) summaryPayingUsers += 1;
+      if (u.isBanned === 1) summaryBanned += 1;
+      if (u.botBlockedAt !== null) summaryBlocked += 1;
+      totalWalletLiabilityToman += u.walletBalance;
+
+      return {
+        ...u,
+        isTelegramAdmin: isTgAdmin,
+        ordersCount: oa?.total ?? 0,
+        completedOrdersCount: oa?.completed ?? 0,
+        totalSpentToman: oa?.spent ?? 0,
+        awaitingReceiptCount: oa?.awaiting ?? 0,
+        totalSubsCount: sa?.total ?? 0,
+        activeSubsCount: sa?.active ?? 0,
+        invitedCount: invitedCounts.get(u.id) ?? 0,
+        hasActiveTrial: activeTrialSet.has(u.id),
+        providersUsed,
+      };
+    });
+
+    const filtered = enriched.filter((u) => {
+      if (clean) {
+        const idStr = String(u.id);
+        const match =
+          idStr.includes(clean) ||
+          (u.username ?? '').toLowerCase().includes(clean) ||
+          (u.firstName ?? '').toLowerCase().includes(clean) ||
+          (u.lastName ?? '').toLowerCase().includes(clean) ||
+          (u.referralCode ?? '').toLowerCase().includes(clean);
+        if (!match) return false;
+      }
+      if (params.filter === 'banned' && u.isBanned !== 1) return false;
+      if (params.filter === 'has_subs' && u.totalSubsCount === 0) return false;
+      if (params.filter === 'active_subs' && u.activeSubsCount === 0) return false;
+      if (params.filter === 'tg_admins' && !u.isTelegramAdmin) return false;
+      if (params.filter === 'bot_blocked' && u.botBlockedAt === null) return false;
+      if (params.filter === 'has_pending_ticket' && u.awaitingReceiptCount === 0) return false;
+      if (params.filter === 'zero_orders' && u.completedOrdersCount > 0) return false;
+      if (minBalance !== null && u.walletBalance < minBalance) return false;
+      if (minSpent !== null && u.totalSpentToman < minSpent) return false;
+      if (params.providerKey && !u.providersUsed.includes(params.providerKey)) return false;
+      return true;
+    });
+
+    const sortBy = params.sortBy ?? 'createdAt';
+    const dir = params.sortDir === 'asc' ? 1 : -1;
+    filtered.sort((a, b) => {
+      const av =
+        sortBy === 'walletBalance'
+          ? a.walletBalance
+          : sortBy === 'spent'
+            ? a.totalSpentToman
+            : sortBy === 'ordersCount'
+              ? a.completedOrdersCount
+              : a.createdAt;
+      const bv =
+        sortBy === 'walletBalance'
+          ? b.walletBalance
+          : sortBy === 'spent'
+            ? b.totalSpentToman
+            : sortBy === 'ordersCount'
+              ? b.completedOrdersCount
+              : b.createdAt;
+      return av === bv ? b.id - a.id : (av - bv) * dir;
+    });
+
+    return {
+      users: filtered.slice(offset, offset + limit),
+      totalMatched: filtered.length,
+      summary: {
+        totalUsers: allUsers.length,
+        activeSubUsers: summaryActiveSubUsers,
+        payingUsers: summaryPayingUsers,
+        bannedUsers: summaryBanned,
+        botBlockedUsers: summaryBlocked,
+        totalWalletLiabilityToman,
+      },
+    };
+  }
+
+  setBanStatus(
+    userId: number,
+    isBanned: boolean,
+    reason: string | null,
+    adminUserId: number,
+    meta: { ipAddress?: string; userAgent?: string } = {},
+  ) {
+    const before = this.getById(userId);
+    const now = Date.now();
+    this.db
+      .update(users)
+      .set({
+        isBanned: isBanned ? 1 : 0,
+        banReason: isBanned ? reason : null,
+        updatedAt: now,
+      })
+      .where(eq(users.id, userId))
+      .run();
+
+    this.db
+      .insert(auditLogs)
+      .values({
+        adminUserId,
+        action: isBanned ? 'user.ban' : 'user.unban',
+        targetType: 'user',
+        targetId: String(userId),
+        ipAddress: meta.ipAddress ?? null,
+        userAgent: meta.userAgent ?? null,
+        beforeJson: before ? JSON.stringify({ isBanned: before.isBanned, banReason: before.banReason }) : null,
+        afterJson: JSON.stringify({ isBanned: isBanned ? 1 : 0, banReason: isBanned ? reason : null }),
+        payloadJson: JSON.stringify({ reason }),
+        createdAt: now,
+      })
+      .run();
+
+    return this.getById(userId);
+  }
+
+  getBotState(userId: number): BotState {
+    const row = this.db
+      .select({ botState: users.botState })
+      .from(users)
+      .where(eq(users.id, userId))
+      .get();
+    if (!row?.botState) return null;
+    try {
+      return JSON.parse(row.botState) as BotState;
+    } catch {
+      return null;
+    }
+  }
+
+  setBotState(userId: number, state: BotState): void {
+    const now = Date.now();
+    const stateJson = state ? JSON.stringify(state) : null;
+    if (stateJson !== null && Number.isInteger(userId) && userId > 0) {
+      this.db
+        .insert(users)
+        .values({
+          id: userId,
+          walletBalance: 0,
+          isBanned: 0,
+          referralCode: `r${userId}`,
+          botState: stateJson,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .onConflictDoUpdate({
+          target: users.id,
+          set: {
+            botState: stateJson,
+            updatedAt: now,
+          },
+        })
+        .run();
+      return;
+    }
+    this.db
+      .update(users)
+      .set({
+        botState: stateJson,
+        updatedAt: now,
+      })
+      .where(eq(users.id, userId))
+      .run();
+  }
+}

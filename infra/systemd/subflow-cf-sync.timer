@@ -1,0 +1,9 @@
+[Unit]
+Description=Weekly Cloudflare IP Allowlist Sync Timer
+
+[Timer]
+OnCalendar=weekly
+Persistent=true
+
+[Install]
+WantedBy=timers.target

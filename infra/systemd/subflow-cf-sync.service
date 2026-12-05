@@ -1,0 +1,13 @@
+[Unit]
+Description=Sync Cloudflare Edge IP Allowlist for Nginx and UFW
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/opt/subflow/infra/scripts/sync-cloudflare-ips.sh
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=subflow-cf-sync

@@ -1,0 +1,369 @@
+import { InlineKeyboard, type Bot } from 'grammy';
+import { AppError } from '../../core/domain/errors.js';
+import { calculateShortfallTopupToman } from '../../core/domain/pricing.js';
+import { formatToman } from '../../services/notifier.service.js';
+import { addStyledInlineButton } from '../keyboards/styled.js';
+import { safeEditMessageText } from '../safe-edit.js';
+import type { AppServices } from '../types.js';
+
+function escapeHtml(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+export async function showRenewSubscriptions(
+  userId: number,
+  replyFn: (text: string, kb?: InlineKeyboard) => Promise<unknown>,
+  deps: AppServices,
+): Promise<void> {
+  const cfg = deps.settingsService.getAll();
+  if (cfg.maintenance_mode_enabled) {
+    const kb = new InlineKeyboard();
+    addStyledInlineButton(kb, '⬅️ بازگشت', 'nav:home');
+    await replyFn(cfg.maintenance_message_fa, kb);
+    return;
+  }
+  const subs = (await deps.subscriptionService.listUserSubscriptions(userId)).filter(
+    (s) => !s.isTrial,
+  );
+  if (subs.length === 0) {
+    await replyFn('اشتراک قابل تمدیدی ندارید. ابتدا از بخش «خرید اشتراک» اقدام کنید.');
+    return;
+  }
+
+  const kb = new InlineKeyboard();
+  for (const s of subs) {
+    addStyledInlineButton(kb, `${s.label} (${s.upstreamId})`, `renew:sub:${s.id}`, 'primary');
+    kb.row();
+  }
+  await replyFn('اشتراکی که می‌خواهید تمدید کنید را انتخاب نمایید:', kb);
+}
+
+async function renderRenewOptions(
+  ctx: { editMessageText: (text: string, opts?: Record<string, unknown>) => Promise<unknown> },
+  sub: { id: number; label: string; providerKey: string; productId: number | null },
+  ack: boolean,
+  deps: AppServices,
+) {
+  const catalog = deps.catalogService
+    .listCatalog(true)
+    .filter((p) => p.providerKey === sub.providerKey);
+
+  const variants = catalog.flatMap((p) =>
+    p.variants.map((v) => ({ ...v, productName: p.name })),
+  );
+  const customProducts = catalog.filter((p) => p.pricingMode !== 'fixed_variants');
+
+  if (variants.length === 0 && customProducts.length === 0) {
+    await safeEditMessageText(ctx, 'پلن فعالی برای تمدید روی این ارائه‌دهنده تعریف نشده است.');
+    return;
+  }
+
+  const ackFlag = ack ? 1 : 0;
+  const kb = new InlineKeyboard();
+  for (const v of variants) {
+    addStyledInlineButton(
+      kb,
+      `${v.productName} ${v.name} — ${v.trafficGb}G / ${v.durationDays}d (${formatToman(v.priceToman)} ت)`,
+      `renew:var:${sub.id}:${v.id}:${ackFlag}`,
+      'success',
+    );
+    kb.row();
+  }
+  for (const p of customProducts) {
+    addStyledInlineButton(
+      kb,
+      `بسته دلخواه — ${p.name}`,
+      `renew:custom:${sub.id}:${p.id}`,
+      'primary',
+    );
+    kb.row();
+  }
+  await safeEditMessageText(ctx, `تمدید <b>${escapeHtml(sub.label)}</b>\nتعرفه جدید را انتخاب کنید:`, {
+    parse_mode: 'HTML',
+    reply_markup: kb,
+  });
+}
+
+export function registerRenewHandlers(bot: Bot, deps: AppServices): void {
+  bot.callbackQuery(/^renew:sub:(\d+)$/, async (ctx) => {
+    await ctx.answerCallbackQuery();
+    const subId = Number(ctx.match[1]);
+    const preview = deps.subscriptionService.previewRenewal(subId, ctx.from.id);
+    if (!preview) {
+      await safeEditMessageText(ctx, 'اشتراک مورد نظر یافت نشد.');
+      return;
+    }
+
+    if (preview.requiresWarningAcknowledgement) {
+      const kb = new InlineKeyboard();
+      addStyledInlineButton(kb, 'متوجه شدم، ادامه تمدید', `renew:ack:${preview.subscription.id}`, 'danger');
+      await safeEditMessageText(
+        ctx,
+        `⚠️ <b>هشدار پیش از تمدید</b>\n\n${preview.warningMessage}`,
+        { parse_mode: 'HTML', reply_markup: kb },
+      );
+      return;
+    }
+
+    await renderRenewOptions(ctx, preview.subscription, true, deps);
+  });
+
+  bot.callbackQuery(/^renew:ack:(\d+)$/, async (ctx) => {
+    await ctx.answerCallbackQuery();
+    const subId = Number(ctx.match[1]);
+    const sub = deps.subscriptionService.getByIdForUser(subId, ctx.from.id);
+    if (!sub || sub.isTrial === 1) {
+      await safeEditMessageText(ctx, 'اشتراک مورد نظر یافت نشد.');
+      return;
+    }
+    await renderRenewOptions(ctx, sub, true, deps);
+  });
+
+  bot.callbackQuery(/^renew:custom:(\d+):(\d+)$/, async (ctx) => {
+    await ctx.answerCallbackQuery();
+    const subId = Number(ctx.match[1]);
+    const productId = Number(ctx.match[2]);
+    const sub = deps.subscriptionService.getByIdForUser(subId, ctx.from.id);
+    const product = deps.catalogService.getProductById(productId);
+    if (!sub || sub.isTrial === 1 || !product || !product.isActiveBool) {
+      await safeEditMessageText(ctx, 'امکان تمدید دلخواه وجود ندارد.');
+      return;
+    }
+    if (deps.registry.isKillSwitched(product.providerKey)) {
+      await safeEditMessageText(ctx, 'این سرویس‌دهنده موقتاً توسط مدیریت متوقف شده است.');
+      return;
+    }
+
+    deps.userService.setBotState(ctx.from.id, {
+      flow: 'custom_days',
+      orderType: 'renew',
+      productId: product.id,
+      targetSubscriptionId: sub.id,
+    });
+    await safeEditMessageText(
+      ctx,
+      `تمدید <b>${escapeHtml(sub.label)}</b> (${escapeHtml(product.name)})\nمدت اشتراک را به <b>روز</b> وارد کنید (از ${product.minDays} تا ${product.maxDays}، گام ${product.daysStep}):`,
+      { parse_mode: 'HTML' },
+    );
+  });
+
+  bot.callbackQuery(/^renew:var:(\d+):(\d+)(?::(\d+))?$/, async (ctx) => {
+    await ctx.answerCallbackQuery();
+    const subId = Number(ctx.match[1]);
+    const variantId = Number(ctx.match[2]);
+    const ack = ctx.match[3] === '1' ? 1 : 0;
+
+    const sub = deps.subscriptionService.getByIdForUser(subId, ctx.from.id);
+    const variant = deps.catalogService.getVariantById(variantId);
+    if (!sub || !variant || !variant.isActiveBool) {
+      await safeEditMessageText(ctx, 'اطلاعات تمدید معتبر نیست.');
+      return;
+    }
+
+    const balance = deps.walletService.getBalance(ctx.from.id);
+    const kb = new InlineKeyboard();
+    if (balance >= variant.priceToman) {
+      addStyledInlineButton(
+        kb,
+        'تمدید با کیف پول (آنی)',
+        `renew:pay:wallet:${sub.id}:${variant.id}:${variant.priceToman}:${ack}`,
+        'success',
+      );
+      kb.row();
+    } else {
+      const shortfall = calculateShortfallTopupToman(variant.priceToman, balance);
+      if (shortfall > 0) {
+        addStyledInlineButton(
+          kb,
+          `شارژ کسری کیف پول (${formatToman(shortfall)} ت)`,
+          `wallet:shortfall:${shortfall}`,
+          'primary',
+        );
+        kb.row();
+      }
+    }
+    addStyledInlineButton(
+      kb,
+      'تمدید کارت به کارت',
+      `renew:pay:card:${sub.id}:${variant.id}:${variant.priceToman}:${ack}`,
+      'primary',
+    );
+
+    const text = [
+      `<b>تمدید اشتراک:</b> ${sub.label}`,
+      `<b>تعرفه:</b> ${variant.productName} — ${variant.name}`,
+      `<b>مبلغ:</b> ${formatToman(variant.priceToman)} تومان`,
+      `<b>موجودی کیف پول:</b> ${formatToman(balance)} تومان`,
+    ].join('\n');
+
+    await safeEditMessageText(ctx, text, { parse_mode: 'HTML', reply_markup: kb });
+  });
+
+  bot.callbackQuery(/^renew:pay:wallet:(\d+):(\d+)(?::(\d+):(\d+))?$/, async (ctx) => {
+    await ctx.answerCallbackQuery('در حال تمدید...');
+    const subId = Number(ctx.match[1]);
+    const variantId = Number(ctx.match[2]);
+    const expectedAmountToman = ctx.match[3] ? Number(ctx.match[3]) : undefined;
+    const ack = ctx.match[4] === '1';
+    try {
+      const order = deps.orderService.createWalletOrder({
+        userId: ctx.from.id,
+        orderType: 'renew',
+        variantId,
+        expectedAmountToman,
+        targetSubscriptionId: subId,
+        renewalWarningAcknowledged: ack,
+        idempotencyKey: `bot-renew:${ctx.callbackQuery.id}`,
+      });
+      await ctx.editMessageText(`⏳ سفارش تمدید #${order.id} ثبت شد. در حال بروزرسانی...`);
+      const res = await deps.provisioningService.executeOrder(order.id);
+      if (res.outcome === 'completed') {
+        await deps.notifierService.deliverSubscriptionToUser(
+          ctx.from.id,
+          res.subscription,
+          '✅ اشتراک شما با موفقیت تمدید شد.',
+          res.order.id,
+        );
+      } else {
+        await ctx.reply('⚠️ پرداخت انجام شد اما تمدید با خطا مواجه شد. تیم پشتیبانی بررسی می‌کند.');
+        await deps.notifierService.alertAdminsProvisionFailure(
+          order.id,
+          ctx.from.id,
+          res.outcome === 'failed' ? res.error : 'Not claimable',
+        );
+      }
+    } catch (err) {
+      await ctx.reply(err instanceof AppError ? err.message : 'خطا در تمدید');
+    }
+  });
+
+  bot.callbackQuery(/^renew:pay:card:(\d+):(\d+)(?::(\d+):(\d+))?$/, async (ctx) => {
+    await ctx.answerCallbackQuery();
+    const subId = Number(ctx.match[1]);
+    const variantId = Number(ctx.match[2]);
+    const expectedAmountToman = ctx.match[3] ? Number(ctx.match[3]) : undefined;
+    const ack = ctx.match[4] === '1';
+
+    const sub = deps.subscriptionService.getByIdForUser(subId, ctx.from.id);
+    if (!sub) {
+      await ctx.editMessageText('اطلاعات تمدید معتبر نیست.');
+      return;
+    }
+
+    try {
+      const quote = deps.pricingService.quoteOrder({ variantId, expectedAmountToman });
+      const cfg = deps.settingsService.getAll();
+      const pickedCard = deps.cardPoolService?.selectCardForTicket();
+      const cardNumber = pickedCard?.cardNumber ?? cfg.payment_card_number;
+      const cardHolder = pickedCard?.cardHolder ?? cfg.payment_card_holder;
+      deps.userService.setBotState(ctx.from.id, {
+        flow: 'order_receipt',
+        orderType: 'renew',
+        productId: quote.productId,
+        variantId: quote.variantId ?? undefined,
+        days: quote.days,
+        gb: quote.gb,
+        targetSubscriptionId: sub.id,
+        amountToman: quote.amountToman,
+        renewalWarningAcknowledged: ack,
+        cardId: pickedCard?.cardId ?? null,
+        cardNumberSnapshot: cardNumber,
+        cardHolderSnapshot: cardHolder,
+      });
+
+      const msg = [
+        cfg.bot_texts.card_instructions,
+        '',
+        `<b>مبلغ دقیق:</b> ${formatToman(quote.amountToman)} تومان`,
+        `<b>شماره کارت:</b> <code>${escapeHtml(cardNumber)}</code>`,
+        `<b>به نام:</b> ${escapeHtml(cardHolder)}`,
+        '',
+        'لطفاً <b>تصویر رسید پرداخت</b> را ارسال کنید (یا /cancel بزنید).',
+      ].join('\n');
+
+      await ctx.editMessageText(msg, { parse_mode: 'HTML' });
+    } catch (err) {
+      await ctx.editMessageText(err instanceof AppError ? err.message : 'اطلاعات تمدید معتبر نیست.');
+    }
+  });
+
+  bot.callbackQuery(/^renew:cpay:(wallet|card):(\d+):(\d+):(\d+):(\d+):(\d+)$/, async (ctx) => {
+    const mode = ctx.match[1];
+    const productId = Number(ctx.match[2]);
+    const subId = Number(ctx.match[3]);
+    const days = Number(ctx.match[4]);
+    const gb = Number(ctx.match[5]);
+    const expectedAmountToman = Number(ctx.match[6]);
+
+    if (mode === 'wallet') {
+      await ctx.answerCallbackQuery('در حال تمدید...');
+      try {
+        const order = deps.orderService.createWalletOrder({
+          userId: ctx.from.id,
+          orderType: 'renew',
+          productId,
+          days,
+          gb,
+          expectedAmountToman,
+          targetSubscriptionId: subId,
+          renewalWarningAcknowledged: true,
+          idempotencyKey: `bot-crenew:${ctx.callbackQuery.id}`,
+        });
+        await ctx.editMessageText(`⏳ سفارش تمدید #${order.id} ثبت شد. در حال بروزرسانی...`);
+        const res = await deps.provisioningService.executeOrder(order.id);
+        if (res.outcome === 'completed') {
+          await deps.notifierService.deliverSubscriptionToUser(
+            ctx.from.id,
+            res.subscription,
+            '✅ اشتراک شما با موفقیت تمدید شد.',
+            res.order.id,
+          );
+        } else {
+          await ctx.reply('⚠️ پرداخت انجام شد اما تمدید با خطا مواجه شد.');
+          await deps.notifierService.alertAdminsProvisionFailure(
+            order.id,
+            ctx.from.id,
+            res.outcome === 'failed' ? res.error : 'Not claimable',
+          );
+        }
+      } catch (err) {
+        await ctx.reply(err instanceof AppError ? err.message : 'خطا در تمدید');
+      }
+      return;
+    }
+
+    await ctx.answerCallbackQuery();
+    try {
+      const quote = deps.pricingService.quoteOrder({ productId, days, gb, expectedAmountToman });
+      const cfg = deps.settingsService.getAll();
+      const pickedCard = deps.cardPoolService?.selectCardForTicket();
+      const cardNumber = pickedCard?.cardNumber ?? cfg.payment_card_number;
+      const cardHolder = pickedCard?.cardHolder ?? cfg.payment_card_holder;
+      deps.userService.setBotState(ctx.from.id, {
+        flow: 'order_receipt',
+        orderType: 'renew',
+        productId,
+        days,
+        gb,
+        targetSubscriptionId: subId,
+        amountToman: quote.amountToman,
+        renewalWarningAcknowledged: true,
+        cardId: pickedCard?.cardId ?? null,
+        cardNumberSnapshot: cardNumber,
+        cardHolderSnapshot: cardHolder,
+      });
+      const msg = [
+        cfg.bot_texts.card_instructions,
+        '',
+        `<b>مبلغ دقیق:</b> ${formatToman(quote.amountToman)} تومان`,
+        `<b>شماره کارت:</b> <code>${escapeHtml(cardNumber)}</code>`,
+        `<b>به نام:</b> ${escapeHtml(cardHolder)}`,
+        '',
+        'لطفاً <b>تصویر رسید پرداخت</b> را ارسال کنید (یا /cancel بزنید).',
+      ].join('\n');
+      await ctx.editMessageText(msg, { parse_mode: 'HTML' });
+    } catch (err) {
+      await ctx.editMessageText(err instanceof AppError ? err.message : 'اطلاعات تمدید معتبر نیست.');
+    }
+  });
+}

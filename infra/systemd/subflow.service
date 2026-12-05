@@ -1,0 +1,34 @@
+[Unit]
+Description=SubFlow Core Service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=subflow
+Group=subflow
+WorkingDirectory=/opt/subflow
+EnvironmentFile=/etc/subflow/.env
+Environment=ENV_FILE=/etc/subflow/.env
+Environment=NODE_ENV=production
+Environment=NODE_OPTIONS=--max-old-space-size=320
+ExecStart=/usr/bin/node /opt/subflow/packages/server/dist/index.js
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=15
+KillSignal=SIGTERM
+MemoryHigh=350M
+MemoryMax=450M
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/subflow /var/backups/subflow /etc/subflow
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=subflow
+
+[Install]
+WantedBy=multi-user.target

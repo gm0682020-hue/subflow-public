@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+APP_DIR="${APP_DIR:-/opt/subflow}"
+DB_DIR="${DB_DIR:-/var/lib/subflow}"
+ENV_FILE="${ENV_FILE:-/etc/subflow/.env}"
+REQ_FILE="${DB_DIR}/update-request.json"
+STATUS_FILE="${DB_DIR}/update-status.json"
+
+[ -f "${REQ_FILE}" ] || exit 0
+
+write_status() {
+  local state="$1"
+  local message="$2"
+  local tmp_file="${STATUS_FILE}.tmp"
+  node -e '
+    const fs = require("node:fs");
+    const [out, state, message] = process.argv.slice(1);
+    fs.writeFileSync(out, JSON.stringify({ state, message, updatedAt: Date.now() }, null, 2) + "\n");
+  ' "${tmp_file}" "${state}" "${message}"
+  mv -f "${tmp_file}" "${STATUS_FILE}"
+  chown subflow:subflow "${STATUS_FILE}" 2>/dev/null || true
+}
+
+rm -f "${REQ_FILE}"
+write_status "running" "در حال دریافت به‌روزرسانی، بکاپ دیتابیس و بیلد نسخه جدید..."
+
+cd "${APP_DIR}"
+BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo 'main')"
+if [ "${BRANCH}" = "HEAD" ] || [ -z "${BRANCH}" ]; then
+  BRANCH="main"
+fi
+
+if ! git pull --ff-only origin "${BRANCH}"; then
+  write_status "failed" "دریافت سورس از گیت انجام نشد (git pull --ff-only خطا داد)."
+  exit 1
+fi
+
+if ! bash scripts/install.sh --upgrade --non-interactive --env-file "${ENV_FILE}"; then
+  write_status "failed" "فرایند ارتقا با خطا متوقف شد؛ وضعیت در journalctl -u subflow-update.service قابل بررسی است."
+  exit 1
+fi
+
+NEW_VER="$(node -e 'const fs=require("node:fs");try{process.stdout.write(JSON.parse(fs.readFileSync("package.json","utf8")).version||"");}catch{}')"
+write_status "completed" "ارتقا به نسخه ${NEW_VER:-جدید} با موفقیت انجام شد."

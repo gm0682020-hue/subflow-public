@@ -1,0 +1,12 @@
+[Unit]
+Description=SubFlow Safe Zero-Downtime Upgrade Runner
+After=network-online.target
+
+[Service]
+Type=oneshot
+Environment=ENV_FILE=/etc/subflow/.env
+Environment=APP_DIR=/opt/subflow
+Environment=DB_DIR=/var/lib/subflow
+ExecStart=/bin/bash /opt/subflow/infra/scripts/apply-update.sh
+StandardOutput=journal
+StandardError=journal

@@ -1,0 +1,322 @@
+import { InlineKeyboard, type Bot, type Context } from 'grammy';
+import { scrubSecretString } from '../../core/logging/logger.js';
+import type { ResolvedTelegramAdmin } from '../../services/telegram-admin.service.js';
+import type { AppServices } from '../types.js';
+import { resolveTelegramAdminActor } from './admin-panel.js';
+
+function escapeHtml(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+export function verifyReceiptCallbackActor(
+  ctx: Context,
+  deps: AppServices,
+  receiptId: number,
+): ResolvedTelegramAdmin | null {
+  if (!ctx.from || ctx.from.is_bot || ctx.from.id === 1087968824 || ctx.from.id === 136817688) {
+    return null;
+  }
+  const admin = resolveTelegramAdminActor(ctx.from, deps);
+  if (!admin) return null;
+
+  const msg = ctx.callbackQuery?.message;
+  if (msg) {
+    const channelIds = deps.channelService.getReceiptChannelTargets().channelIds;
+    const inChannel = channelIds.includes(String(msg.chat.id));
+    const inRecordedMsg = deps.receiptService.hasAdminMessage(receiptId, msg.chat.id, msg.message_id);
+    if (!inChannel && !inRecordedMsg) {
+      return null;
+    }
+  }
+  return admin;
+}
+
+export const PRESET_RECEIPT_REJECTION_REASONS = [
+  'تصویر رسید ناخوانا یا ناقص است',
+  'مبلغ واریزی با مبلغ فاکتور مغایرت دارد',
+  'واریز در حساب بانکی تایید نشد',
+  'رسید تکراری یا نامعتبر است',
+] as const;
+
+export async function executeTelegramReceiptDecision(
+  ctx: Context,
+  deps: AppServices,
+  admin: ResolvedTelegramAdmin,
+  params: {
+    receiptId: number;
+    decision: 'approved' | 'rejected';
+    adminNote?: string;
+    approvedAmountToman?: number;
+    answerCallback?: boolean;
+  },
+): Promise<{ ok: boolean; message: string }> {
+  const res = deps.receiptService.reviewReceipt({
+    receiptId: params.receiptId,
+    decision: params.decision,
+    adminUserId: admin.adminUserId,
+    rejectionReason: params.adminNote,
+    approvedAmountToman: params.approvedAmountToman,
+    via: 'telegram',
+  });
+
+  if (res.outcome === 'already_processed') {
+    if (!res.receipt) {
+      if (params.answerCallback) {
+        await ctx.answerCallbackQuery({ text: 'رسید پیدا نشد.', show_alert: true });
+      }
+      return { ok: false, message: 'رسید پیدا نشد.' };
+    }
+    if (params.answerCallback) {
+      await ctx.answerCallbackQuery({ text: 'این رسید قبلاً بررسی شده است.', show_alert: true });
+    }
+    if (ctx.callbackQuery?.message) {
+      try {
+        await ctx.editMessageReplyMarkup({ reply_markup: { inline_keyboard: [] } });
+      } catch {
+        // Ignore if already removed
+      }
+    }
+    return { ok: false, message: 'این رسید قبلاً بررسی شده است.' };
+  }
+
+  if (params.answerCallback) {
+    await ctx.answerCallbackQuery(params.decision === 'approved' ? 'رسید تایید شد' : 'رسید رد شد');
+  }
+
+  if (res.receipt) {
+    const reviewerLabel =
+      admin.displayName || (admin.username ? `@${admin.username}` : String(admin.telegramUserId));
+    await deps.notifierService.syncReviewedReceiptMessages(
+      res.adminMessages,
+      res.receipt,
+      params.decision,
+      'telegram',
+      reviewerLabel,
+    );
+
+    if (res.underpaid && res.receipt.approvedAmountToman) {
+      await deps.notifierService.notifyUserText(
+        res.receipt.userId,
+        `💳 رسید #${res.receipt.id} با مبلغ تعدیل‌شده <b>${res.receipt.approvedAmountToman.toLocaleString('fa-IR')} تومان</b> تایید و به کیف پول شما واریز شد (به دلیل کمتر بودن از مبلغ سفارش، سفارش ثبت نشد).`,
+      );
+    } else if (params.decision === 'rejected') {
+      const reasonLine = params.adminNote ? `\nدلیل: ${escapeHtml(params.adminNote)}` : '';
+      await deps.notifierService.notifyUserText(
+        res.receipt.userId,
+        `❌ رسید #${res.receipt.id} رد شد.${reasonLine}`,
+      );
+    } else if (res.receipt.purpose === 'wallet_topup') {
+      await deps.notifierService.notifyUserText(
+        res.receipt.userId,
+        `✅ رسید #${res.receipt.id} تایید شد و کیف پول شما شارژ گردید.`,
+      );
+    }
+
+    void deps.receiptArchiveService.archiveReceipt(res.receipt.id);
+  }
+
+  if (res.order && res.order.status === 'paid_provisioning') {
+    const prov = await deps.provisioningService.executeOrder(res.order.id);
+    if (prov.outcome === 'completed') {
+      const prefix =
+        res.order.orderType === 'renew'
+          ? '✅ رسید تایید و اشتراک شما با موفقیت تمدید شد.'
+          : '✅ رسید تایید و اشتراک شما فعال شد.';
+      await deps.notifierService.deliverSubscriptionToUser(
+        res.order.userId,
+        prov.subscription,
+        prefix,
+        res.order.id,
+      );
+    } else {
+      await deps.notifierService.notifyUserText(
+        res.order.userId,
+        '⚠️ رسید شما تایید شد اما فعالسازی خودکار با خطا مواجه شد. تیم پشتیبانی پیگیری می‌کند.',
+      );
+      await deps.notifierService.alertAdminsProvisionFailure(
+        res.order.id,
+        res.order.userId,
+        scrubSecretString(prov.outcome === 'failed' ? prov.error : 'Not claimable'),
+      );
+    }
+  }
+
+  return {
+    ok: true,
+    message: params.decision === 'approved' ? 'رسید تایید و پردازش شد.' : 'رسید رد شد.',
+  };
+}
+
+function buildDefaultReceiptKeyboard(receiptId: number): InlineKeyboard {
+  return new InlineKeyboard()
+    .text('✅ تایید', `rcpt:approve:${receiptId}`)
+    .success()
+    .text('❌ رد', `rcpt:reject:${receiptId}`)
+    .danger()
+    .row()
+    .text('📝 رد با دلیل', `rcpt:rejectmenu:${receiptId}`)
+    .text('💰 اصلاح مبلغ', `rcpt:underpay:${receiptId}`);
+}
+
+export function registerAdminReceiptHandlers(bot: Bot, deps: AppServices): void {
+  bot.callbackQuery(/^rcpt:(approve|reject):(\d+)$/, async (ctx) => {
+    const receiptId = Number(ctx.match[2]);
+    const admin = verifyReceiptCallbackActor(ctx, deps, receiptId);
+    if (!admin) {
+      await ctx.answerCallbackQuery({ text: 'دسترسی غیرمجاز', show_alert: true });
+      return;
+    }
+    const action = ctx.match[1] === 'approve' ? 'approved' : 'rejected';
+    await executeTelegramReceiptDecision(ctx, deps, admin, {
+      receiptId,
+      decision: action,
+      answerCallback: true,
+    });
+  });
+
+  bot.callbackQuery(/^rcpt:rejectmenu:(\d+)$/, async (ctx) => {
+    const receiptId = Number(ctx.match[1]);
+    const admin = verifyReceiptCallbackActor(ctx, deps, receiptId);
+    if (!admin) {
+      await ctx.answerCallbackQuery({ text: 'دسترسی غیرمجاز', show_alert: true });
+      return;
+    }
+    const kb = new InlineKeyboard();
+    PRESET_RECEIPT_REJECTION_REASONS.forEach((reason, idx) => {
+      kb.text(`❌ ${reason}`, `rcpt:rejpreset:${receiptId}:${idx}`).row();
+    });
+    kb.text('✍️ دلیل دلخواه', `rcpt:rejcustom:${receiptId}`).text('⬅️ بازگشت', `rcpt:back:${receiptId}`);
+    try {
+      await ctx.editMessageReplyMarkup({ reply_markup: kb });
+      await ctx.answerCallbackQuery();
+    } catch {
+      if (ctx.callbackQuery?.message?.chat?.type === 'private') {
+        await ctx.answerCallbackQuery();
+        await ctx.reply(`دلیل رد رسید #${receiptId} را انتخاب کنید:`, { reply_markup: kb });
+      } else {
+        await ctx.answerCallbackQuery({
+          text: 'امکان بروزرسانی دکمه‌های پیام کانال وجود ندارد.',
+          show_alert: true,
+        });
+      }
+    }
+  });
+
+  bot.callbackQuery(/^rcpt:back:(\d+)$/, async (ctx) => {
+    const receiptId = Number(ctx.match[1]);
+    const admin = verifyReceiptCallbackActor(ctx, deps, receiptId);
+    if (!admin) {
+      await ctx.answerCallbackQuery({ text: 'دسترسی غیرمجاز', show_alert: true });
+      return;
+    }
+    await ctx.answerCallbackQuery();
+    try {
+      await ctx.editMessageReplyMarkup({ reply_markup: buildDefaultReceiptKeyboard(receiptId) });
+    } catch {
+      // Ignore if unchanged
+    }
+  });
+
+  bot.callbackQuery(/^rcpt:rejpreset:(\d+):(\d+)$/, async (ctx) => {
+    const receiptId = Number(ctx.match[1]);
+    const admin = verifyReceiptCallbackActor(ctx, deps, receiptId);
+    if (!admin) {
+      await ctx.answerCallbackQuery({ text: 'دسترسی غیرمجاز', show_alert: true });
+      return;
+    }
+    const idx = Number(ctx.match[2]);
+    const reason = PRESET_RECEIPT_REJECTION_REASONS[idx];
+    if (!reason) {
+      await ctx.answerCallbackQuery({ text: 'گزینه نامعتبر است.', show_alert: true });
+      return;
+    }
+    await executeTelegramReceiptDecision(ctx, deps, admin, {
+      receiptId,
+      decision: 'rejected',
+      adminNote: reason,
+      answerCallback: true,
+    });
+  });
+
+  bot.callbackQuery(/^rcpt:rejcustom:(\d+)$/, async (ctx) => {
+    const receiptId = Number(ctx.match[1]);
+    const admin = verifyReceiptCallbackActor(ctx, deps, receiptId);
+    if (!admin || !ctx.from) {
+      await ctx.answerCallbackQuery({ text: 'دسترسی غیرمجاز', show_alert: true });
+      return;
+    }
+    const receipt = deps.receiptService.getById(receiptId);
+    if (!receipt || receipt.status !== 'pending') {
+      await ctx.answerCallbackQuery({ text: 'این رسید دیگر در انتظار نیست.', show_alert: true });
+      return;
+    }
+    const promptText = `📝 دلیل رد رسید <b>#${receiptId}</b> را بنویسید (برای لغو /cancel بزنید):`;
+    deps.userService.setBotState(ctx.from.id, {
+      flow: 'admin_prompt',
+      action: 'reject_receipt',
+      targetId: receiptId,
+    });
+    const isPrivate = ctx.callbackQuery?.message?.chat?.type === 'private';
+    if (isPrivate) {
+      await ctx.answerCallbackQuery();
+      await ctx.reply(promptText, { parse_mode: 'HTML' });
+      return;
+    }
+    try {
+      await ctx.api.sendMessage(ctx.from.id, promptText, { parse_mode: 'HTML' });
+      await ctx.answerCallbackQuery({
+        text: 'درخواست ثبت دلیل در گفت‌وگوی خصوصی با ربات ارسال شد.',
+        show_alert: false,
+      });
+    } catch {
+      deps.userService.setBotState(ctx.from.id, null);
+      await ctx.answerCallbackQuery({
+        text: 'ابتدا ربات را در چت خصوصی /start کنید و سپس دوباره این دکمه را بزنید.',
+        show_alert: true,
+      });
+    }
+  });
+
+  bot.callbackQuery(/^rcpt:underpay:(\d+)$/, async (ctx) => {
+    const receiptId = Number(ctx.match[1]);
+    const admin = verifyReceiptCallbackActor(ctx, deps, receiptId);
+    if (!admin || !ctx.from) {
+      await ctx.answerCallbackQuery({ text: 'دسترسی غیرمجاز', show_alert: true });
+      return;
+    }
+    const receipt = deps.receiptService.getById(receiptId);
+    if (!receipt) {
+      await ctx.answerCallbackQuery({ text: 'رسید پیدا نشد.', show_alert: true });
+      return;
+    }
+    if (receipt.status !== 'pending') {
+      await ctx.answerCallbackQuery({ text: 'این رسید قبلاً بررسی شده است.', show_alert: true });
+      return;
+    }
+    const promptText = `💰 مبلغ واقعی واریزشده برای رسید <b>#${receiptId}</b> را به تومان بنویسید (مبلغ ثبت‌شده: ${receipt.amountToman.toLocaleString('fa-IR')} تومان).\nدر صورت تایید، مبلغ به کیف پول کاربر اضافه می‌شود.\nبرای لغو /cancel بزنید.`;
+    deps.userService.setBotState(ctx.from.id, {
+      flow: 'admin_prompt',
+      action: 'underpay_receipt',
+      targetId: receiptId,
+    });
+    const isPrivate = ctx.callbackQuery?.message?.chat?.type === 'private';
+    if (isPrivate) {
+      await ctx.answerCallbackQuery();
+      await ctx.reply(promptText, { parse_mode: 'HTML' });
+      return;
+    }
+    try {
+      await ctx.api.sendMessage(ctx.from.id, promptText, { parse_mode: 'HTML' });
+      await ctx.answerCallbackQuery({
+        text: 'درخواست اصلاح مبلغ در گفت‌وگوی خصوصی با ربات ارسال شد.',
+        show_alert: false,
+      });
+    } catch {
+      deps.userService.setBotState(ctx.from.id, null);
+      await ctx.answerCallbackQuery({
+        text: 'ابتدا ربات را در چت خصوصی /start کنید و سپس دوباره این دکمه را بزنید.',
+        show_alert: true,
+      });
+    }
+  });
+}

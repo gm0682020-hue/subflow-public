@@ -1,0 +1,13 @@
+[Unit]
+Description=Daily WAL-safe SQLite Backup for SubFlow
+After=subflow.service
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+EnvironmentFile=-/etc/subflow/.env
+ExecStart=/opt/subflow/infra/scripts/backup-sqlite.sh
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=subflow-backup

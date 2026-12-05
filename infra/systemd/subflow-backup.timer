@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily SQLite Backup Timer (03:15 UTC)
+
+[Timer]
+OnCalendar=*-*-* 03:15:00 UTC
+RandomizedDelaySec=120
+Persistent=true
+
+[Install]
+WantedBy=timers.target
