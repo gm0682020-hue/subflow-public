@@ -18,9 +18,15 @@ import { solidlayerPlanParamsSchema, type SolidLayerSubscription } from './schem
 
 const GB_BYTES = 1024 * 1024 * 1024;
 
+// SolidLayer's `total_usage` is lifetime cumulative bytes; `POST /api/subscriptions/reset`
+// snapshots prior consumption into `reset_usage` rather than zeroing `total_usage`.
+function effectiveUsedBytes(sub: SolidLayerSubscription): number {
+  return Math.max(0, sub.total_usage - (sub.reset_usage ?? 0));
+}
+
 function deriveStatus(sub: SolidLayerSubscription): SubscriptionStatus {
   if (!sub.enabled) return 'disabled';
-  if (sub.limit_usage > 0 && sub.total_usage >= sub.limit_usage) return 'limited';
+  if (sub.limit_usage > 0 && effectiveUsedBytes(sub) >= sub.limit_usage) return 'limited';
   if (sub.limit_expire > 0 && sub.limit_expire * 1000 <= Date.now()) return 'expired';
   if (!sub.activated && sub.on_hold_since) return 'on_hold';
   return 'active';
@@ -32,7 +38,7 @@ function mapResult(sub: SolidLayerSubscription): ProviderSubscriptionResult {
     username: sub.username,
     subscriptionUrl: sub.subscription_link,
     enabled: sub.enabled,
-    usedBytes: sub.total_usage,
+    usedBytes: effectiveUsedBytes(sub),
     totalBytes: sub.limit_usage,
     expiresAtMs: sub.limit_expire > 0 ? sub.limit_expire * 1000 : null,
     status: deriveStatus(sub),

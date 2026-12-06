@@ -3,6 +3,12 @@ import test from 'node:test';
 import { eq } from 'drizzle-orm';
 import { AppError } from '../src/core/domain/errors.js';
 import { freeTrials, orders, promoRedemptions, subscriptions } from '../src/db/schema.js';
+import { PasarGuardAdapter } from '../src/providers/pasargad/adapter.js';
+import type { IPasarGuardClient } from '../src/providers/pasargad/client.js';
+import { SanaeiAdapter } from '../src/providers/sanaei/adapter.js';
+import type { ISanaeiClient } from '../src/providers/sanaei/client.js';
+import { SolidLayerAdapter } from '../src/providers/solidlayer/adapter.js';
+import type { ISolidLayerClient } from '../src/providers/solidlayer/client.js';
 import { ProviderRegistry } from '../src/providers/registry.js';
 import type { ProviderCapabilities, VpnProviderAdapter } from '../src/providers/types.js';
 import { CatalogService } from '../src/services/catalog.service.js';
@@ -451,4 +457,180 @@ test('TrialService: ignores caller preferredProviderKey outside choose_product m
   } finally {
     conn.close();
   }
+});
+
+test('SolidLayerAdapter: subtracts cumulative reset_usage from total_usage and preserves subscription_link on renew', async () => {
+  const futureSec = Math.floor(Date.now() / 1000) + 15 * 86400;
+  const gb = 1024 ** 3;
+  let state = {
+    id: 101,
+    username: 'nd_renew_test',
+    access_key: 'same_access_key_123',
+    subscription_link: 'https://link.example.com/access/same_access_key_123#nd_renew_test',
+    enabled: true,
+    activated: true,
+    total_usage: 20 * gb,
+    reset_usage: null as number | null,
+    limit_usage: 20 * gb,
+    limit_expire: futureSec,
+    services: [4],
+  };
+
+  const client: ISolidLayerClient = {
+    healthCheck: async () => ({ ok: true }),
+    listServices: async () => [],
+    getSubscriptionByUsername: async () => state,
+    createSubscription: async () => state,
+    updateSubscription: async (patch) => {
+      state = {
+        ...state,
+        enabled: patch.enabled ?? state.enabled,
+        limit_usage: patch.limit_usage ?? state.limit_usage,
+        limit_expire: patch.limit_expire ?? state.limit_expire,
+        services: patch.services ?? state.services,
+      };
+      return state;
+    },
+    resetSubscriptionUsage: async () => {
+      state = { ...state, reset_usage: state.total_usage };
+      return state;
+    },
+    enableSubscription: async () => state,
+    disableSubscription: async () => state,
+    revokeSubscription: async () => state,
+  };
+
+  const adapter = new SolidLayerAdapter(client);
+  const renewed = await adapter.renewSubscription({
+    upstreamId: 'nd_renew_test',
+    orderRef: 'nd_renew_1',
+    trafficGb: 10,
+    durationDays: 30,
+    providerConfig: { services: [4] },
+  });
+
+  assert.equal(renewed.replacedSubscriptionUrl, false);
+  assert.equal(renewed.subscription.subscriptionUrl, 'https://link.example.com/access/same_access_key_123#nd_renew_test');
+  assert.equal(renewed.subscription.usedBytes, 0);
+  assert.equal(renewed.subscription.totalBytes, 10 * gb);
+  assert.equal(renewed.subscription.status, 'active');
+
+  // Subsequent 4 GB consumption keeps cycle usage at 4 GB (24 GB - 20 GB reset_usage)
+  state = { ...state, total_usage: 24 * gb };
+  const live = await adapter.getSubscriptionStatus('nd_renew_test');
+  assert.equal(live.usedBytes, 4 * gb);
+  assert.equal(live.status, 'active');
+});
+
+test('SanaeiAdapter & PasarGuardAdapter: preserve subscription identity/link across renewal states', async () => {
+  const updatedPatches: Array<Record<string, unknown>> = [];
+  const sanaeiClient: ISanaeiClient = {
+    listInbounds: async () => [],
+    listInboundOptions: async () => [],
+    getPanelSettings: async () => ({ subURI: 'https://sub.example.com/sub' } as any),
+    getServerStatus: async () => ({ xray: { state: 'running', version: '1.8' } } as any),
+    getClientByEmail: async (email) => ({
+      client: {
+        email,
+        subId: 'fixedsubid123456',
+        enable: false,
+        totalGB: 10 * 1024 ** 3,
+        expiryTime: Date.now() - 86_400_000,
+        limitIp: 2,
+        limitHwid: 0,
+        reset: 0,
+        group: '',
+        flow: 'xtls-rprx-vision',
+        comment: '',
+      },
+      inboundIds: [1],
+    }),
+    getClientTraffic: async (email) => ({
+      email,
+      up: 0,
+      down: 0,
+      total: 20 * 1024 ** 3,
+      expiryTime: Date.now() + 30 * 86_400_000,
+      enable: true,
+      subId: 'fixedsubid123456',
+    }),
+    addClient: async () => undefined,
+    updateClient: async (_email, patch) => {
+      updatedPatches.push(patch);
+    },
+    resetClientTraffic: async () => undefined,
+    getSubLinks: async () => [],
+    getClientLinks: async () => [],
+  };
+
+  const sanaei = new SanaeiAdapter(sanaeiClient);
+  const sanaeiRenewed = await sanaei.renewSubscription({
+    upstreamId: 'client_a',
+    orderRef: 'ord_1',
+    trafficGb: 20,
+    durationDays: 30,
+    providerConfig: {},
+  });
+  assert.equal(sanaeiRenewed.replacedSubscriptionUrl, false);
+  assert.equal(sanaeiRenewed.subscription.subscriptionUrl, 'https://sub.example.com/sub/fixedsubid123456');
+  assert.equal('subId' in updatedPatches[0]!, false);
+
+  const pgModifies: Array<Record<string, unknown>> = [];
+  const pgClient: IPasarGuardClient = {
+    getCurrentAdmin: async () => ({
+      id: 1,
+      username: 'op',
+      status: 'active',
+      total_users: 0,
+      used_traffic: 0,
+      is_disabled: false,
+      is_limited: false,
+    }),
+    listGroupsSimple: async () => [],
+    listUsers: async () => ({ users: [], total: 0 }),
+    createUser: async () => { throw new Error('unused'); },
+    getUserById: async (id) => ({
+      id,
+      username: 'pg_user',
+      status: 'on_hold',
+      used_traffic: 0,
+      data_limit: 50 * 1024 ** 3,
+      on_hold_expire_duration: 30 * 86400,
+      subscription_url: 'https://pg.example.com/sub/token1',
+    }),
+    getUserByUsername: async () => null,
+    modifyUserById: async (id, input) => {
+      pgModifies.push(input as Record<string, unknown>);
+      return {
+        id,
+        username: 'pg_user',
+        status: input.status ?? 'on_hold',
+        used_traffic: 0,
+        data_limit: input.data_limit ?? 0,
+        on_hold_expire_duration: input.on_hold_expire_duration ?? null,
+        expire: input.expire ?? null,
+        subscription_url: 'https://pg.example.com/sub/token1',
+      };
+    },
+    resetUserUsageById: async () => ({
+      id: 41657,
+      username: 'pg_user',
+      status: 'on_hold',
+      used_traffic: 0,
+      subscription_url: 'https://pg.example.com/sub/token1',
+    }),
+    setUserDisabledById: async () => { throw new Error('unused'); },
+  };
+
+  const pg = new PasarGuardAdapter(pgClient);
+  const pgRenewed = await pg.renewSubscription({
+    upstreamId: '41657',
+    orderRef: 'ord_2',
+    trafficGb: 20,
+    durationDays: 30,
+    providerConfig: { group_ids: [1] },
+  });
+  assert.equal(pgRenewed.replacedSubscriptionUrl, false);
+  assert.equal(pgModifies[0]!.status, 'on_hold');
+  assert.equal(pgModifies[0]!.on_hold_expire_duration, 60 * 86400);
 });
