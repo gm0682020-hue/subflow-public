@@ -33,7 +33,7 @@ export interface MiniAppCopy {
     | 'connectionGuide'
     | 'applications'
     | 'support'
-    | 'cooperation'
+    | 'faq'
     | 'referral'
     | 'payFromWallet'
     | 'payByCard'
@@ -106,14 +106,16 @@ export interface MiniAppCopy {
     | 'confirmResetLink'
     | 'resetLinkOk'
     | 'maintenanceTitle'
-    | 'minTopupPrefix',
+    | 'minTopupPrefix'
+    | 'faqTitle'
+    | 'faqEmpty',
     string
   >;
   texts: {
     welcome: string;
     cardInstructions: string;
     supportMessage: string;
-    cooperationMessage: string;
+    faqIntro: string;
     replacementRenewalWarning: string;
     referralMessage: string;
   };
@@ -199,6 +201,12 @@ export interface OpenTicketSummary {
   createdAt: number;
 }
 
+export interface FaqItem {
+  id: string;
+  question: string;
+  answer: string;
+}
+
 export interface BootstrapPayload {
   token?: string;
   copy: MiniAppCopy;
@@ -214,7 +222,7 @@ export interface BootstrapPayload {
   config: {
     cardlessMode?: boolean;
     supportTelegram: string;
-    cooperationTelegram: string;
+    faqItems?: FaqItem[];
     trialEnabled: boolean;
     trialPolicyMode?: 'fixed_provider' | 'choose_product';
     trialOptions?: TrialOption[];

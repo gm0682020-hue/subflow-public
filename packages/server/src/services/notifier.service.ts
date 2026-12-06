@@ -110,9 +110,16 @@ export class NotifierService {
     return out;
   }
 
-  async notifyUserText(userId: number, text: string): Promise<void> {
+  async notifyUserText(
+    userId: number,
+    text: string,
+    replyMarkup?: InlineKeyboard,
+  ): Promise<void> {
     try {
-      await this.bot.api.sendMessage(userId, text, { parse_mode: 'HTML' });
+      await this.bot.api.sendMessage(userId, text, {
+        parse_mode: 'HTML',
+        ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
+      });
     } catch {
       // Non-fatal if user blocked bot
     }
@@ -359,6 +366,103 @@ export class NotifierService {
         // Ignore already-modified / deleted messages
       }
     }
+  }
+
+  async notifyOrderQueuedForRetry(order: {
+    id: number;
+    userId: number;
+    amountToman: number;
+  }): Promise<void> {
+    const kb = new InlineKeyboard().text('💳 وضعیت کیف پول', 'wallet:view');
+    const lines = [
+      `⏳ <b>پرداخت سفارش #${order.id} ثبت شد</b>`,
+      '',
+      'سرور بالادستی موقتاً پاسخگو نیست یا در حال پردازش کند است؛ سیستم به‌طور خودکار هر چند ثانیه تلاش مجدد را انجام می‌دهد تا اشتراک برایتان ارسال شود.',
+      ...(order.amountToman > 0
+        ? [
+            '',
+            `💡 اگر ظرف چند دقیقه آینده اتصال برقرار نشود، مبلغ <b>${formatToman(order.amountToman)} تومان</b> به‌صورت خودکار به کیف‌پول شما برگردانده می‌شود و به شما اطلاع داده خواهد شد.`,
+          ]
+        : []),
+    ];
+    await this.notifyUserText(order.userId, lines.join('\n'), kb);
+  }
+
+  async notifyOrderManualReviewNeeded(order: {
+    id: number;
+    userId: number;
+  }): Promise<void> {
+    const kb = new InlineKeyboard().text('💳 مشاهده کیف پول', 'wallet:view');
+    const lines = [
+      `🔍 <b>سفارش #${order.id} در حال بررسی فوری توسط پشتیبانی است</b>`,
+      '',
+      'در میانه عملیات تمدید اختلال ارتباطی با سرور رخ داده است. برای جلوگیری از تمدید تکراری یا خطا، تیم پشتیبانی وضعیت نهایی را بررسی و اشتراک یا مبلغ را برایتان اعمال می‌کند.',
+    ];
+    await this.notifyUserText(order.userId, lines.join('\n'), kb);
+  }
+
+  async notifyOrderRefunded(params: {
+    order: {
+      id: number;
+      userId: number;
+      amountToman: number;
+      orderType: string;
+      productId?: number | null;
+      desiredUsername?: string | null;
+    };
+    newBalanceToman: number;
+    reason?: string | null;
+    reasonCode?: string | null;
+    auto?: boolean;
+  }): Promise<void> {
+    const { order, newBalanceToman, reason, reasonCode, auto } = params;
+    const isUsernameConflict =
+      reasonCode === 'username_taken' ||
+      Boolean(reason && /UsernameTakenError|نام کاربری|already|duplicate|taken/i.test(reason));
+
+    let friendlyReason =
+      'به‌دلیل تکمیل نشدن فعال‌سازی خودکار روی سرور، امکان ساخت اشتراک این سفارش فراهم نشد.';
+    if (isUsernameConflict && order.desiredUsername) {
+      friendlyReason = `نام کاربری انتخابی شما (\u2066<code>${this.escapeHtml(order.desiredUsername)}</code>\u2069) روی سرور بالادستی از قبل پر بود (روی سرورهای اشتراکی ممکن است نام‌های کوتاه و عمومی توسط سایر کاربران ثبت شده باشد).`;
+    } else if (isUsernameConflict) {
+      friendlyReason = 'نام کاربری انتخاب‌شده در سرور بالادستی از قبل ثبت شده بود.';
+    } else if (reason && /timeout|502|503|5xx|upstream_circuit_open|exhausted/i.test(reason)) {
+      friendlyReason = 'سرور سرویس‌دهنده پس از چند بار تلاش خودکار پاسخگو نبود.';
+    }
+
+    const kb = new InlineKeyboard();
+    if (order.orderType === 'purchase') {
+      kb
+        .text(
+          '🛒 خرید مجدد با کیف پول',
+          order.productId ? `buy:prod:${order.productId}` : 'nav:buy',
+        )
+        .row();
+    } else if (order.orderType === 'renew') {
+      kb.text('🔄 تلاش مجدد تمدید', 'nav:renew').row();
+    }
+    kb.text('💳 مشاهده کیف پول', 'wallet:view');
+
+    const lines =
+      order.amountToman > 0
+        ? [
+            `💳 <b>مبلغ سفارش #${order.id} به کیف‌پول شما برگردانده شد</b>`,
+            '',
+            `<b>دلیل:</b> ${friendlyReason}`,
+            `<b>مبلغ بازگشت‌شده:</b> +${formatToman(order.amountToman)} تومان`,
+            `<b>موجودی فعلی کیف‌پول:</b> ${formatToman(newBalanceToman)} تومان`,
+            '',
+            isUsernameConflict
+              ? '✅ موجودی شما کاملاً حفظ شده است. همین الان می‌توانید بدون ارسال مجدد رسید، با انتخاب نام دیگر یا «🎲 نام تصادفی» و پرداخت از کیف‌پول سفارش جدید خود را در چند ثانیه ثبت کنید.'
+              : `✅ وجه شما ${auto ? 'به‌صورت خودکار ' : ''}به کیف‌پول بازگشت داده شد و هر زمان می‌توانید بدون نیاز به واریز مجدد از موجودی کیف‌پول استفاده کنید.`,
+          ]
+        : [
+            `⚠️ <b>سفارش #${order.id} لغو شد</b>`,
+            '',
+            `<b>دلیل:</b> ${friendlyReason}`,
+          ];
+
+    await this.notifyUserText(order.userId, lines.join('\n'), kb);
   }
 
   async alertAdminsProvisionFailure(orderId: number, userId: number, error: string): Promise<void> {

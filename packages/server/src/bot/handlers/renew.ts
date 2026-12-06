@@ -2,6 +2,8 @@ import { InlineKeyboard, type Bot } from 'grammy';
 import { AppError } from '../../core/domain/errors.js';
 import { calculateShortfallTopupToman } from '../../core/domain/pricing.js';
 import { formatToman } from '../../services/notifier.service.js';
+import { handlePaidOrderProvisionFailure } from '../../services/order-failure.js';
+import type { ProvisionResult } from '../../services/provisioning.service.js';
 import { addStyledInlineButton } from '../keyboards/styled.js';
 import { safeEditMessageText } from '../safe-edit.js';
 import type { AppServices } from '../types.js';
@@ -84,8 +86,53 @@ async function renderRenewOptions(
   });
 }
 
+async function finalizeBotWalletRenew(
+  userId: number,
+  orderId: number,
+  res: ProvisionResult,
+  deps: AppServices,
+): Promise<void> {
+  if (res.outcome === 'completed') {
+    await deps.notifierService.deliverSubscriptionToUser(
+      userId,
+      res.subscription,
+      '✅ اشتراک شما با موفقیت تمدید شد.',
+      res.order.id,
+    );
+    return;
+  }
+  if (res.outcome === 'failed') {
+    await handlePaidOrderProvisionFailure(
+      {
+        orderService: deps.orderService,
+        notifierService: deps.notifierService,
+      },
+      {
+        order: res.order,
+        failureKind: res.failureKind,
+        reasonCode: res.reasonCode,
+        error: res.error,
+        source: 'bot_wallet',
+        allowAutoRefund: true,
+      },
+    );
+    return;
+  }
+  await deps.notifierService.alertAdminsProvisionFailure(orderId, userId, 'Not claimable');
+}
+
 export function registerRenewHandlers(bot: Bot, deps: AppServices): void {
   const inFlightRenewals = new Set<number>();
+
+  bot.callbackQuery('nav:renew', async (ctx) => {
+    await ctx.answerCallbackQuery();
+    deps.userService.setBotState(ctx.from.id, null);
+    await showRenewSubscriptions(
+      ctx.from.id,
+      (text, kb) => ctx.reply(text, kb ? { reply_markup: kb } : undefined),
+      deps,
+    );
+  });
 
   bot.callbackQuery(/^renew:sub:(\d+)$/, async (ctx) => {
     await ctx.answerCallbackQuery();
@@ -229,21 +276,7 @@ export function registerRenewHandlers(bot: Bot, deps: AppServices): void {
       });
       await ctx.editMessageText(`⏳ سفارش تمدید #${order.id} ثبت شد. در حال بروزرسانی...`);
       const res = await deps.provisioningService.executeOrder(order.id);
-      if (res.outcome === 'completed') {
-        await deps.notifierService.deliverSubscriptionToUser(
-          userId,
-          res.subscription,
-          '✅ اشتراک شما با موفقیت تمدید شد.',
-          res.order.id,
-        );
-      } else {
-        await ctx.reply('⚠️ پرداخت انجام شد اما تمدید با خطا مواجه شد. تیم پشتیبانی بررسی می‌کند.');
-        await deps.notifierService.alertAdminsProvisionFailure(
-          order.id,
-          userId,
-          res.outcome === 'failed' ? res.error : 'Not claimable',
-        );
-      }
+      await finalizeBotWalletRenew(userId, order.id, res, deps);
     } catch (err) {
       await ctx.reply(err instanceof AppError ? err.message : 'خطا در تمدید');
     } finally {
@@ -339,21 +372,7 @@ export function registerRenewHandlers(bot: Bot, deps: AppServices): void {
         });
         await ctx.editMessageText(`⏳ سفارش تمدید #${order.id} ثبت شد. در حال بروزرسانی...`);
         const res = await deps.provisioningService.executeOrder(order.id);
-        if (res.outcome === 'completed') {
-          await deps.notifierService.deliverSubscriptionToUser(
-            userId,
-            res.subscription,
-            '✅ اشتراک شما با موفقیت تمدید شد.',
-            res.order.id,
-          );
-        } else {
-          await ctx.reply('⚠️ پرداخت انجام شد اما تمدید با خطا مواجه شد.');
-          await deps.notifierService.alertAdminsProvisionFailure(
-            order.id,
-            userId,
-            res.outcome === 'failed' ? res.error : 'Not claimable',
-          );
-        }
+        await finalizeBotWalletRenew(userId, order.id, res, deps);
       } catch (err) {
         await ctx.reply(err instanceof AppError ? err.message : 'خطا در تمدید');
       } finally {

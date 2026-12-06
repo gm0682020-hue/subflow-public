@@ -178,7 +178,7 @@ export class WalletService {
       referenceType?: string;
       referenceId?: number;
       note?: string;
-      createdByAdminId?: number;
+      createdByAdminId?: number | null;
     },
   ): { applied: boolean; balanceAfter: number } {
     const existing = txDb

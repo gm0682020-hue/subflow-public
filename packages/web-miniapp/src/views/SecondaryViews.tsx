@@ -3,6 +3,7 @@ import {
   miniappApi,
   type BootstrapPayload,
   type CatalogProduct,
+  type FaqItem,
   type PricedSelection,
 } from '../api/client.js';
 import {
@@ -15,7 +16,7 @@ import {
 } from '../components/Primitives.js';
 import { resizeReceiptImage } from '../utils/image-resize.js';
 
-export type SecondaryTab = 'renew' | 'wallet' | 'subs' | 'trial' | 'apps' | 'guides' | 'referral';
+export type SecondaryTab = 'renew' | 'wallet' | 'subs' | 'trial' | 'apps' | 'guides' | 'referral' | 'faq';
 export type OsKey = 'android' | 'ios' | 'windows' | 'macos' | 'linux';
 const OS_LIST: OsKey[] = ['android', 'ios', 'windows', 'macos', 'linux'];
 
@@ -33,6 +34,50 @@ function buildTgLink(handle: string): string | null {
   const clean = handle.trim().replace(/^@/, '');
   if (!clean) return null;
   return /^\d+$/.test(clean) ? `tg://user?id=${clean}` : `https://t.me/${clean}`;
+}
+
+function FaqAccordion(props: {
+  items: FaqItem[];
+  title: string;
+  intro: string;
+  emptyLabel: string;
+  loc: string;
+}) {
+  const [openId, setOpenId] = useState<string | null>(props.items[0]?.id ?? null);
+
+  return (
+    <Card>
+      <strong>{props.title}</strong>
+      {props.items.length === 0 ? (
+        <span class="muted">{props.emptyLabel}</span>
+      ) : (
+        <>
+          <span class="muted">{props.intro}</span>
+          <div class="stack-sm">
+            {props.items.map((item, idx) => {
+              const isOpen = openId === item.id;
+              return (
+                <div key={item.id} class="card item-divider stack-sm">
+                  <button
+                    type="button"
+                    class="row-between"
+                    style="background:none;border:0;padding:0;color:inherit;text-align:start;cursor:pointer;width:100%"
+                    onClick={() => setOpenId(isOpen ? null : item.id)}
+                  >
+                    <strong>
+                      {formatFaNumber(idx + 1, props.loc)}. {item.question}
+                    </strong>
+                    <span class="muted">{isOpen ? '▲' : '▼'}</span>
+                  </button>
+                  {isOpen && <p class="muted m0" style="white-space:pre-line">{item.answer}</p>}
+                </div>
+              );
+            })}
+          </div>
+        </>
+      )}
+    </Card>
+  );
 }
 
 export function CustomPackageBuilder(props: {
@@ -735,6 +780,16 @@ export function SecondaryViews(props: {
             ))}
           </ol>
         </Card>
+      )}
+
+      {props.tab === 'faq' && (
+        <FaqAccordion
+          items={config.faqItems ?? []}
+          title={copy.labels.faqTitle || copy.actions.faq}
+          intro={copy.texts.faqIntro}
+          emptyLabel={copy.labels.faqEmpty}
+          loc={loc}
+        />
       )}
 
       {qrView && (

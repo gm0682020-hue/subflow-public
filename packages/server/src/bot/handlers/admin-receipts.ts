@@ -1,6 +1,7 @@
 import { InlineKeyboard, type Bot, type Context } from 'grammy';
 import { AppError } from '../../core/domain/errors.js';
 import { scrubSecretString } from '../../core/logging/logger.js';
+import { handlePaidOrderProvisionFailure } from '../../services/order-failure.js';
 import type { ResolvedTelegramAdmin } from '../../services/telegram-admin.service.js';
 import type { AppServices } from '../types.js';
 import { resolveTelegramAdminActor } from './admin-panel.js';
@@ -138,15 +139,26 @@ export async function executeTelegramReceiptDecision(
         prefix,
         res.order.id,
       );
-    } else {
-      await deps.notifierService.notifyUserText(
-        res.order.userId,
-        '⚠️ رسید شما تایید شد اما فعالسازی خودکار با خطا مواجه شد. تیم پشتیبانی پیگیری می‌کند.',
+    } else if (prov.outcome === 'failed') {
+      await handlePaidOrderProvisionFailure(
+        {
+          orderService: deps.orderService,
+          notifierService: deps.notifierService,
+        },
+        {
+          order: prov.order,
+          failureKind: prov.failureKind,
+          reasonCode: prov.reasonCode,
+          error: prov.error,
+          source: 'telegram_receipt',
+          allowAutoRefund: true,
+        },
       );
+    } else {
       await deps.notifierService.alertAdminsProvisionFailure(
         res.order.id,
         res.order.userId,
-        scrubSecretString(prov.outcome === 'failed' ? prov.error : 'Not claimable'),
+        'Not claimable',
       );
     }
   }

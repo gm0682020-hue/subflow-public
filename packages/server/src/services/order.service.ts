@@ -255,8 +255,8 @@ export class OrderService {
 
   refundFailedOrder(
     orderId: number,
-    adminUserId: number,
-    meta: { ipAddress?: string; userAgent?: string } = {},
+    adminUserId: number | null,
+    meta: { ipAddress?: string; userAgent?: string; reason?: string; auto?: boolean } = {},
   ) {
     return runImmediateTx(this.sqlite, this.db, (txDb) => {
       const now = Date.now();
@@ -264,6 +264,7 @@ export class OrderService {
         .update(orders)
         .set({
           status: 'refunded',
+          nextRetryAt: null,
           updatedAt: now,
         })
         .where(and(eq(orders.id, orderId), eq(orders.status, 'paid_provisioning_failed')))
@@ -274,17 +275,29 @@ export class OrderService {
         return { outcome: 'not_refundable' as const };
       }
 
+      let walletBalanceAfter = 0;
       if (order.amountToman > 0) {
-        this.walletService.applyTxMutation(txDb, {
+        const notePrefix = meta.auto
+          ? `بازگشت خودکار وجه سفارش ناموفق #${order.id}`
+          : `بازگشت وجه سفارش ناموفق #${order.id}`;
+        const txRes = this.walletService.applyTxMutation(txDb, {
           userId: order.userId,
           type: 'order_refund',
           amountToman: order.amountToman,
           idempotencyKey: `order_refund:${order.id}`,
           referenceType: 'order',
           referenceId: order.id,
-          note: `بازگشت وجه سفارش ناموفق #${order.id}`,
+          note: meta.reason ? `${notePrefix} — ${meta.reason.slice(0, 120)}` : notePrefix,
           createdByAdminId: adminUserId,
         });
+        walletBalanceAfter = txRes.balanceAfter;
+      } else {
+        const u = txDb
+          .select({ walletBalance: users.walletBalance })
+          .from(users)
+          .where(eq(users.id, order.userId))
+          .get();
+        walletBalanceAfter = u?.walletBalance ?? 0;
       }
 
       if (order.promoCodeId && this.promoService) {
@@ -295,19 +308,23 @@ export class OrderService {
         .insert(auditLogs)
         .values({
           adminUserId,
-          action: 'order.refund',
+          action: meta.auto ? 'order.auto_refund' : 'order.refund',
           targetType: 'order',
           targetId: String(order.id),
           ipAddress: meta.ipAddress ?? null,
           userAgent: meta.userAgent ?? null,
           beforeJson: JSON.stringify({ status: 'paid_provisioning_failed' }),
-          afterJson: JSON.stringify({ status: 'refunded' }),
-          payloadJson: JSON.stringify({ amountToman: order.amountToman }),
+          afterJson: JSON.stringify({ status: 'refunded', walletBalanceAfter }),
+          payloadJson: JSON.stringify({
+            amountToman: order.amountToman,
+            auto: Boolean(meta.auto),
+            reason: meta.reason ?? null,
+          }),
           createdAt: now,
         })
         .run();
 
-      return { outcome: 'refunded' as const, order };
+      return { outcome: 'refunded' as const, order, walletBalanceAfter };
     });
   }
 

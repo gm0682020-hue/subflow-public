@@ -663,7 +663,14 @@ export interface AdminUiCopy {
     cardNumber: string;
     cardHolder: string;
     supportHandle: string;
-    coopHandle: string;
+    faqManagerTitle: string;
+    faqManagerDesc: string;
+    faqQuestionPlaceholder: string;
+    faqAnswerPlaceholder: string;
+    faqAddBtn: string;
+    faqEmptyText: string;
+    faqLimitReached: string;
+    faqIntroText: string;
     referralEnabled: string;
     referralSectionTitle?: string;
     referralPercent: string;
@@ -714,7 +721,6 @@ export interface AdminUiCopy {
     welcomeText: string;
     cardText: string;
     supportText: string;
-    coopText: string;
     replacementWarningText: string;
     shopButtonLabel: string;
     botMenuLabelsTitle: string;
@@ -736,7 +742,7 @@ export interface AdminUiCopy {
       welcome: string;
       card: string;
       support: string;
-      coop: string;
+      faqIntro: string;
       replacement: string;
     };
     botMenuItems: Array<{ key: string; label: string; example: string }>;
@@ -807,7 +813,7 @@ export interface AdminUiCopy {
     | 'allowZeroPrice'
     | 'paymentCardLegacy'
     | 'supportHandle'
-    | 'coopHandle'
+    | 'faqManager'
     | 'trialEnabled'
     | 'trialPolicyMode'
     | 'trialProvider'

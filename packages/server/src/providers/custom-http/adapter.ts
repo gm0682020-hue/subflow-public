@@ -269,7 +269,7 @@ export class CustomHttpAdapter implements VpnProviderAdapter {
     } catch (err) {
       if (
         err instanceof CustomHttpApiError &&
-        (err.status === 409 || /already exists|duplicate|taken/i.test(err.message))
+        (err.status === 409 || /already|duplicate|exists|taken|in use/i.test(err.message))
       ) {
         throw new UsernameTakenError();
       }

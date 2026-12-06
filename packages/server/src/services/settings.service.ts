@@ -47,6 +47,15 @@ export const connectionGuideEntrySchema = z.object({
 });
 export type ConnectionGuideEntry = z.infer<typeof connectionGuideEntrySchema>;
 
+export const MAX_FAQ_ITEMS = 20;
+
+export const faqItemSchema = z.object({
+  id: z.string().trim().min(1).max(32),
+  question: z.string().trim().min(1).max(200),
+  answer: z.string().trim().min(1).max(2000),
+});
+export type FaqItem = z.infer<typeof faqItemSchema>;
+
 export const DEFAULT_BOT_MENU_LABELS = {
   BUY: 'خرید اشتراک',
   RENEW: 'تمدید اشتراک',
@@ -56,7 +65,7 @@ export const DEFAULT_BOT_MENU_LABELS = {
   GUIDE: 'آموزش اتصال',
   APPS: 'اپلیکیشن‌ها',
   SUPPORT: 'پشتیبانی',
-  COOPERATION: 'همکاری',
+  FAQ: 'سوالات متداول',
   REFERRAL: 'دعوت دوستان',
 } as const;
 
@@ -64,13 +73,20 @@ export const botTextsSchema = z.object({
   welcome: z.string().min(1),
   card_instructions: z.string().min(1),
   support_message: z.string().min(1),
-  cooperation_message: z.string().min(1),
-  replacement_renewal_warning: z
+  cooperation_message: z.string().optional().default(''),
+  faq_intro: z
     .string()
+    .trim()
     .min(1)
-    .default(
-      'توجه: تمدید روی این سرویس باعث تغییر لینک اشتراک قبلی و دریافت لینک جدید خواهد شد. آیا ادامه می‌دهید؟',
-    ),
+    .max(400)
+    .default('برای مشاهده پاسخ هر سوال، روی آن بزنید:'),
+  replacement_renewal_warning:
+    z
+      .string()
+      .min(1)
+      .default(
+        'توجه: تمدید روی این سرویس باعث تغییر لینک اشتراک قبلی و دریافت لینک جدید خواهد شد. آیا ادامه می‌دهید؟',
+      ),
   referral_message: z
     .string()
     .min(1)
@@ -87,7 +103,8 @@ export const botTextsSchema = z.object({
   menu_guides: z.string().trim().min(1).max(40).default(DEFAULT_BOT_MENU_LABELS.GUIDE),
   menu_apps: z.string().trim().min(1).max(40).default(DEFAULT_BOT_MENU_LABELS.APPS),
   menu_support: z.string().trim().min(1).max(40).default(DEFAULT_BOT_MENU_LABELS.SUPPORT),
-  menu_cooperation: z.string().trim().min(1).max(40).default(DEFAULT_BOT_MENU_LABELS.COOPERATION),
+  menu_cooperation: z.string().optional().default(''),
+  menu_faq: z.string().trim().min(1).max(40).default(DEFAULT_BOT_MENU_LABELS.FAQ),
   menu_referral: z.string().trim().min(1).max(40).default(DEFAULT_BOT_MENU_LABELS.REFERRAL),
 });
 
@@ -100,7 +117,7 @@ export type BotMenuLabelsMap = {
   GUIDE: string;
   APPS: string;
   SUPPORT: string;
-  COOPERATION: string;
+  FAQ: string;
   REFERRAL: string;
 };
 
@@ -116,7 +133,7 @@ export function resolveBotMenuLabels(
     GUIDE: bt?.menu_guides?.trim() || DEFAULT_BOT_MENU_LABELS.GUIDE,
     APPS: bt?.menu_apps?.trim() || DEFAULT_BOT_MENU_LABELS.APPS,
     SUPPORT: bt?.menu_support?.trim() || DEFAULT_BOT_MENU_LABELS.SUPPORT,
-    COOPERATION: bt?.menu_cooperation?.trim() || DEFAULT_BOT_MENU_LABELS.COOPERATION,
+    FAQ: bt?.menu_faq?.trim() || DEFAULT_BOT_MENU_LABELS.FAQ,
     REFERRAL: bt?.menu_referral?.trim() || DEFAULT_BOT_MENU_LABELS.REFERRAL,
   };
 }
@@ -170,7 +187,8 @@ export const runtimeSettingsSchema = z.object({
   payment_card_number: z.string(),
   payment_card_holder: z.string(),
   support_telegram: z.string(),
-  cooperation_telegram: z.string(),
+  cooperation_telegram: z.string().optional().default(''),
+  faq_items: z.array(faqItemSchema).max(MAX_FAQ_ITEMS).default([]),
   referral_enabled: z.boolean().default(true),
   referral_commission_percent: z.number().int().min(0).max(100).default(20),
   referral_commission_mode: z.enum(['all_receipts', 'first_receipt_only']).default('all_receipts'),

@@ -262,7 +262,8 @@ export class SolidLayerClient implements ISolidLayerClient {
 
   async getSubscriptionByUsername(username: string): Promise<SolidLayerSubscription | null> {
     const res = await this.listSubscriptions({ usernames: username, limit: 10 });
-    return res.items.find((item) => item.username === username) ?? null;
+    const target = username.trim().toLowerCase();
+    return res.items.find((item) => item.username.toLowerCase() === target) ?? null;
   }
 
   async createSubscription(

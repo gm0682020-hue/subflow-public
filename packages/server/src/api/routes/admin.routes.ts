@@ -16,6 +16,7 @@ import { createCardSchema } from '../../services/card-pool.service.js';
 import { createProductSchema, createVariantSchema } from '../../services/catalog.service.js';
 import type { CopyService } from '../../services/copy.service.js';
 import type { MetricsService } from '../../services/metrics.service.js';
+import { handlePaidOrderProvisionFailure } from '../../services/order-failure.js';
 import {
   createProviderInstanceSchema,
   probeProviderInstanceSchema,
@@ -92,7 +93,7 @@ export function serializeAdminSettings(s: RuntimeSettings) {
     payment_card_number: s.payment_card_number,
     payment_card_holder: s.payment_card_holder,
     support_telegram: s.support_telegram,
-    cooperation_telegram: s.cooperation_telegram,
+    faq_items: s.faq_items,
     referral_enabled: s.referral_enabled,
     referral_commission_percent: s.referral_commission_percent,
     referral_commission_mode: s.referral_commission_mode,
@@ -1413,11 +1414,13 @@ export function createAdminRoutes(
     if (res.outcome === 'not_refundable') {
       return c.json({ error: { code: 'NOT_REFUNDABLE', message: 'این سفارش قابل بازگشت وجه نیست.' } }, 409);
     }
-    await deps.notifierService.notifyUserText(
-      res.order.userId,
-      `💳 مبلغ سفارش #${res.order.id} به کیف پول شما بازگردانده شد.`,
-    );
-    return c.json({ outcome: 'refunded', order: res.order });
+    await deps.notifierService.notifyOrderRefunded({
+      order: res.order,
+      newBalanceToman: res.walletBalanceAfter,
+      reason: res.order.lastError,
+      auto: false,
+    });
+    return c.json({ outcome: 'refunded', order: res.order, walletBalanceAfter: res.walletBalanceAfter });
   });
 
   router.get('/receipts', (c) => {
@@ -1533,11 +1536,29 @@ export function createAdminRoutes(
             : '✅ رسید تایید و اشتراک شما فعال شد.',
           res.order.id,
         );
+      } else if (prov.outcome === 'failed') {
+        const failRes = await handlePaidOrderProvisionFailure(
+          {
+            orderService: deps.orderService,
+            notifierService: deps.notifierService,
+          },
+          {
+            order: prov.order,
+            failureKind: prov.failureKind,
+            reasonCode: prov.reasonCode,
+            error: prov.error,
+            source: 'web_receipt',
+            allowAutoRefund: true,
+          },
+        );
+        if (failRes.refunded) {
+          provisioningOutcome = 'refunded';
+        }
       } else {
         await deps.notifierService.alertAdminsProvisionFailure(
           res.order.id,
           res.order.userId,
-          prov.outcome === 'failed' ? prov.error : 'Not claimable',
+          'Not claimable',
         );
       }
     }

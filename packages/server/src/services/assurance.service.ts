@@ -5,15 +5,24 @@ import { logger } from '../core/logging/logger.js';
 import type { ProviderRegistry } from '../providers/registry.js';
 import type { NotifierService } from './notifier.service.js';
 import type { OrderService } from './order.service.js';
+import { classifyProvisionFailure } from './provisioning.service.js';
 import type { ProvisioningService } from './provisioning.service.js';
+import { handlePaidOrderProvisionFailure } from './order-failure.js';
 import type { SettingsService } from './settings.service.js';
 
-const MAX_AUTO_RETRY_ATTEMPTS = 6;
-const BACKOFF_SCHEDULE_MS = [60_000, 180_000, 600_000, 1_800_000, 3_600_000];
+const MAX_AUTO_RETRY_ATTEMPTS = 5;
+const BACKOFF_SCHEDULE_MS = [20_000, 40_000, 90_000, 180_000];
+const MAX_RETRY_WINDOW_MS = 15 * 60_000;
+const PERMANENT_SWEEP_GRACE_MS = 45_000;
+
+export function isAmbiguousRenewalError(lastError: string | null | undefined): boolean {
+  if (!lastError) return false;
+  return /AmbiguousRenewalError|manual confirmation required/i.test(lastError);
+}
 
 export function isPermanentProvisionError(lastError: string | null | undefined): boolean {
   if (!lastError) return false;
-  return /UsernameTakenError|AmbiguousRenewalError|already exists|تکراری|نام کاربری|Product .* not found|Variant .* not found|Missing targetSubscriptionId|RenewalWarningRequired|is not renewable|manual confirmation/i.test(
+  return /UsernameTakenError|AmbiguousRenewalError|already exists|تکراری|نام کاربری|Product .* not found|Variant .* not found|Missing targetSubscriptionId|RenewalWarningRequired|is not renewable|manual confirmation|پارامترهای سرویس در تنظیمات|یافت نشد|پشتیبانی نمی‌شود/i.test(
     lastError,
   );
 }
@@ -66,11 +75,87 @@ export class AssuranceService {
 
     try {
       const now = Date.now();
-      const cooldownCutoff = options.ignoreCooldownMs ? now : now - 30_000;
-      const deliveryCooldownCutoff = options.ignoreCooldownMs ? now : now - 20_000;
+      const cooldownCutoff = options.ignoreCooldownMs ? now : now - 15_000;
+      const deliveryCooldownCutoff = options.ignoreCooldownMs ? now : now - 15_000;
       report.stuckRecovered = this.orderService.recoverStuckOrders(120_000);
 
-      // Step 1: Strictly scope to paid/granted orders (NEVER auto-retry 'trial' orders!)
+      // Step 1A: Sweep any permanent-refundable or retry-exhausted orders so no paid order hangs in limbo
+      const pendingFailedOrders = this.db
+        .select()
+        .from(orders)
+        .where(
+          and(
+            inArray(orders.orderType, ['purchase', 'renew']),
+            inArray(orders.status, ['paid_provisioning', 'paid_provisioning_failed']),
+          ),
+        )
+        .orderBy(asc(orders.createdAt), asc(orders.id))
+        .limit(30)
+        .all();
+
+      for (const ord of pendingFailedOrders) {
+        if (isAmbiguousRenewalError(ord.lastError)) {
+          continue;
+        }
+        const classified = ord.lastError
+          ? classifyProvisionFailure(new Error(ord.lastError))
+          : null;
+        const permByText = isPermanentProvisionError(ord.lastError);
+        const permanentRefundable =
+          (permByText || classified?.failureKind === 'permanent_refundable') &&
+          (options.ignoreCooldownMs || now - ord.updatedAt >= PERMANENT_SWEEP_GRACE_MS);
+        const retriesExhausted =
+          ord.provisionAttempts >= MAX_AUTO_RETRY_ATTEMPTS ||
+          now - ord.createdAt >= MAX_RETRY_WINDOW_MS;
+
+        if (!permanentRefundable && !retriesExhausted) {
+          continue;
+        }
+
+        // Guard against race: if subscription already exists locally for a purchase, do not refund
+        if (ord.orderType === 'purchase') {
+          const existingLocal = this.db
+            .select()
+            .from(subscriptions)
+            .where(eq(subscriptions.orderId, ord.id))
+            .get();
+          if (existingLocal) {
+            this.db
+              .update(orders)
+              .set({
+                status: 'completed',
+                completedAt: ord.completedAt ?? now,
+                nextRetryAt: null,
+                lastError: null,
+                updatedAt: now,
+              })
+              .where(eq(orders.id, ord.id))
+              .run();
+            report.recovered += 1;
+            continue;
+          }
+        }
+
+        await handlePaidOrderProvisionFailure(
+          {
+            orderService: this.orderService,
+            notifierService: this.notifierService,
+          },
+          {
+            order: ord,
+            failureKind: permanentRefundable ? 'permanent_refundable' : 'transient_retryable',
+            reasonCode: /نام کاربری|UsernameTakenError|already exists|taken/i.test(ord.lastError ?? '')
+              ? 'username_taken'
+              : (classified?.reasonCode ?? 'retries_exhausted'),
+            error: ord.lastError || 'تلاش خودکار برای فعالسازی سفارش به نتیجه نرسید.',
+            source: 'assurance',
+            allowAutoRefund: true,
+            exhausted: true,
+          },
+        );
+      }
+
+      // Step 1B: Strictly scope to paid/granted orders (NEVER auto-retry 'trial' orders!)
       const candidates = this.db
         .select()
         .from(orders)
@@ -193,22 +278,34 @@ export class AssuranceService {
               BACKOFF_SCHEDULE_MS.length - 1,
               Math.max(0, res.order.provisionAttempts - 1),
             );
-            const backoffMs = BACKOFF_SCHEDULE_MS[idx] ?? 3_600_000;
-            const nextRetryAt = Date.now() + backoffMs;
-            this.db
-              .update(orders)
-              .set({ nextRetryAt, updatedAt: Date.now() })
-              .where(eq(orders.id, ord.id))
-              .run();
-
-            if (
+            const backoffMs = BACKOFF_SCHEDULE_MS[idx] ?? 180_000;
+            const exhausted =
               res.order.provisionAttempts >= MAX_AUTO_RETRY_ATTEMPTS ||
-              isPermanentProvisionError(res.error)
-            ) {
-              await this.notifierService.sendSystemAlert(
-                `🚨 <b>توقف تلاش خودکار برای سفارش #${ord.id}</b>\nکاربر: <code>${ord.userId}</code>\nتلاش‌ها: ${res.order.provisionAttempts}\nخطا: <code>${res.error.slice(0, 200)}</code>`,
-              );
+              Date.now() - ord.createdAt >= MAX_RETRY_WINDOW_MS;
+            if (res.failureKind === 'transient_retryable' && !exhausted) {
+              this.db
+                .update(orders)
+                .set({ nextRetryAt: Date.now() + backoffMs, updatedAt: Date.now() })
+                .where(eq(orders.id, ord.id))
+                .run();
             }
+
+            await handlePaidOrderProvisionFailure(
+              {
+                orderService: this.orderService,
+                notifierService: this.notifierService,
+              },
+              {
+                order: res.order,
+                failureKind: res.failureKind,
+                reasonCode: res.reasonCode,
+                error: res.error,
+                source: 'assurance',
+                allowAutoRefund: true,
+                exhausted,
+                notifyUser: res.failureKind !== 'transient_retryable' || exhausted,
+              },
+            );
           }
         }
       }

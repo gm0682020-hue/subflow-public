@@ -7,6 +7,7 @@ import { registerAdminPanelHandlers, resolveTelegramAdminActor } from './handler
 import { registerAdminReceiptHandlers } from './handlers/admin-receipts.js';
 import { registerAppsHandlers } from './handlers/apps.js';
 import { registerBuyHandlers } from './handlers/buy.js';
+import { registerFaqHandlers } from './handlers/faq.js';
 import { registerGuidesHandlers } from './handlers/guides.js';
 import { registerRenewHandlers } from './handlers/renew.js';
 import { registerStartHandler } from './handlers/start.js';
@@ -191,5 +192,6 @@ export function bindBotHandlers(bot: Bot, deps: AppServices): void {
   registerTrialHandlers(bot, deps);
   registerAppsHandlers(bot, deps);
   registerGuidesHandlers(bot, deps);
+  registerFaqHandlers(bot, deps);
   registerConversationAndMenuRouter(bot, deps);
 }

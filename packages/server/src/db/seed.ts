@@ -54,7 +54,7 @@ export const DEFAULT_SETTINGS: Record<string, unknown> = {
   payment_card_number: '',
   payment_card_holder: '',
   support_telegram: '',
-  cooperation_telegram: '',
+  faq_items: [],
   referral_enabled: true,
   referral_commission_percent: 20,
   brand_name: 'SubFlow',
@@ -82,7 +82,7 @@ export const DEFAULT_SETTINGS: Record<string, unknown> = {
     card_instructions:
       'لطفاً مبلغ دقیق را به شماره کارت زیر واریز کرده و تصویر رسید بانکی را ارسال کنید.',
     support_message: 'برای ارتباط با پشتیبانی از دکمه زیر استفاده کنید.',
-    cooperation_message: 'برای همکاری و دریافت نمایندگی با ما در ارتباط باشید.',
+    faq_intro: 'برای مشاهده پاسخ هر سوال، روی آن بزنید:',
     replacement_renewal_warning:
       'توجه: تمدید روی این سرویس باعث تغییر لینک اشتراک قبلی و دریافت لینک جدید خواهد شد. آیا ادامه می‌دهید؟',
     referral_message:
@@ -97,7 +97,7 @@ export const DEFAULT_SETTINGS: Record<string, unknown> = {
     menu_guides: 'آموزش اتصال',
     menu_apps: 'اپلیکیشن‌ها',
     menu_support: 'پشتیبانی',
-    menu_cooperation: 'همکاری',
+    menu_faq: 'سوالات متداول',
     menu_referral: 'دعوت دوستان',
   },
   bot_button_emoji_ids: {},

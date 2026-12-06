@@ -14,6 +14,7 @@ import {
 import { executeTelegramReceiptDecision } from './handlers/admin-receipts.js';
 import { showAppsOsPrompt } from './handlers/apps.js';
 import { renderPurchaseCheckoutSummary, showBuyProducts } from './handlers/buy.js';
+import { showFaqView } from './handlers/faq.js';
 import { showGuidesOsPrompt } from './handlers/guides.js';
 import { showRenewSubscriptions } from './handlers/renew.js';
 import { isMainMenuLabel, processReceiptPhotoSubmission } from './handlers/start.js';
@@ -21,7 +22,7 @@ import { showSubscriptionsView } from './handlers/subscriptions.js';
 import { showReferralView, showSupportView } from './handlers/support.js';
 import { handleTrialClaim } from './handlers/trial.js';
 import { promptTopupCardPayment, showWalletView } from './handlers/wallet.js';
-import { resolveBotMenuLabels } from '../services/settings.service.js';
+import { MAX_FAQ_ITEMS, resolveBotMenuLabels } from '../services/settings.service.js';
 import { ADMIN_MENU_LABEL, MENU_LABELS, normalizePersianMenuText } from './keyboards/menus.js';
 import { addStyledInlineButton } from './keyboards/styled.js';
 import type { AppServices } from './types.js';
@@ -443,6 +444,107 @@ async function handleAdminPromptMessage(
     return;
   }
 
+  if (state.action === 'faq_add_question') {
+    const q = rawText.trim();
+    if (q.length < 2 || q.length > 200) {
+      await ctx.reply('متن سوال باید بین ۲ تا ۲۰۰ کاراکتر باشد. دوباره بفرستید یا /cancel بزنید:');
+      return;
+    }
+    const items = deps.settingsService.getAll().faq_items ?? [];
+    if (items.length >= MAX_FAQ_ITEMS) {
+      deps.userService.setBotState(actorTgId, null);
+      await ctx.reply(`حداکثر ${MAX_FAQ_ITEMS} سوال متداول مجاز است.`);
+      return;
+    }
+    deps.userService.setBotState(actorTgId, {
+      flow: 'admin_prompt',
+      action: 'faq_add_answer',
+      meta: q,
+    });
+    await ctx.reply(
+      `✅ سوال ثبت شد:\n<b>${escapeHtml(q)}</b>\n\nحالا <b>متن پاسخ</b> را ارسال کنید (حداکثر ۲۰۰۰ کاراکتر، لغو با /cancel):`,
+      { parse_mode: 'HTML' },
+    );
+    return;
+  }
+
+  if (state.action === 'faq_add_answer' && state.meta) {
+    const a = rawText.trim();
+    if (a.length < 2 || a.length > 2000) {
+      await ctx.reply('متن پاسخ باید بین ۲ تا ۲۰۰۰ کاراکتر باشد. دوباره بفرستید یا /cancel بزنید:');
+      return;
+    }
+    const items = [...(deps.settingsService.getAll().faq_items ?? [])];
+    if (items.length >= MAX_FAQ_ITEMS) {
+      deps.userService.setBotState(actorTgId, null);
+      await ctx.reply(`حداکثر ${MAX_FAQ_ITEMS} سوال متداول مجاز است.`);
+      return;
+    }
+    items.push({
+      id: crypto.randomUUID().slice(0, 12),
+      question: state.meta,
+      answer: a,
+    });
+    deps.settingsService.updateMany({ faq_items: items }, actorAdminId, { userAgent: 'telegram' });
+    deps.userService.setBotState(actorTgId, null);
+    const kb = new InlineKeyboard();
+    if (items.length < MAX_FAQ_ITEMS) {
+      addStyledInlineButton(kb, '➕ افزودن سوال دیگر', 'tgadm:faq_add', 'success');
+    }
+    addStyledInlineButton(kb, '📋 مدیریت سوالات متداول', 'tgadm:faq', 'primary');
+    kb.row();
+    addStyledInlineButton(kb, '⬅️ خانه مدیریت', 'tgadm:home');
+    await ctx.reply(
+      `✅ سوال متداول #${items.length} با موفقیت ذخیره شد (${items.length} از ${MAX_FAQ_ITEMS}).`,
+      { reply_markup: kb },
+    );
+    return;
+  }
+
+  if (state.action === 'faq_edit_question' && state.targetId !== undefined) {
+    const q = rawText.trim();
+    if (q.length < 2 || q.length > 200) {
+      await ctx.reply('متن سوال باید بین ۲ تا ۲۰۰ کاراکتر باشد. دوباره بفرستید یا /cancel بزنید:');
+      return;
+    }
+    const items = [...(deps.settingsService.getAll().faq_items ?? [])];
+    const target = items[state.targetId];
+    deps.userService.setBotState(actorTgId, null);
+    if (!target) {
+      await ctx.reply('این سوال یافت نشد.');
+      return;
+    }
+    items[state.targetId] = { ...target, question: q };
+    deps.settingsService.updateMany({ faq_items: items }, actorAdminId, { userAgent: 'telegram' });
+    const kb = new InlineKeyboard();
+    addStyledInlineButton(kb, '👁 مشاهده سوال', `tgadm:faq_item:${state.targetId}`, 'primary');
+    addStyledInlineButton(kb, '📋 فهرست سوالات', 'tgadm:faq');
+    await ctx.reply('✅ متن سوال با موفقیت ویرایش شد.', { reply_markup: kb });
+    return;
+  }
+
+  if (state.action === 'faq_edit_answer' && state.targetId !== undefined) {
+    const a = rawText.trim();
+    if (a.length < 2 || a.length > 2000) {
+      await ctx.reply('متن پاسخ باید بین ۲ تا ۲۰۰۰ کاراکتر باشد. دوباره بفرستید یا /cancel بزنید:');
+      return;
+    }
+    const items = [...(deps.settingsService.getAll().faq_items ?? [])];
+    const target = items[state.targetId];
+    deps.userService.setBotState(actorTgId, null);
+    if (!target) {
+      await ctx.reply('این سوال یافت نشد.');
+      return;
+    }
+    items[state.targetId] = { ...target, answer: a };
+    deps.settingsService.updateMany({ faq_items: items }, actorAdminId, { userAgent: 'telegram' });
+    const kb = new InlineKeyboard();
+    addStyledInlineButton(kb, '👁 مشاهده سوال', `tgadm:faq_item:${state.targetId}`, 'primary');
+    addStyledInlineButton(kb, '📋 فهرست سوالات', 'tgadm:faq');
+    await ctx.reply('✅ پاسخ سوال با موفقیت ویرایش شد.', { reply_markup: kb });
+    return;
+  }
+
   deps.userService.setBotState(actorTgId, null);
   await ctx.reply('عملیات منقضی شد.');
 }
@@ -751,7 +853,7 @@ export function registerConversationAndMenuRouter(bot: Bot, deps: AppServices): 
       'GUIDE',
       'APPS',
       'SUPPORT',
-      'COOPERATION',
+      'FAQ',
       'REFERRAL',
     ];
     // Evaluate all configured activeLabels first so customized/swapped menu labels never collide with defaults
@@ -822,11 +924,11 @@ export function registerConversationAndMenuRouter(bot: Bot, deps: AppServices): 
       return;
     }
 
-    if (resolvedAction === 'COOPERATION') {
-      await showSupportView(
-        (text, kb) => ctx.reply(text, kb ? { reply_markup: kb } : undefined),
+    if (resolvedAction === 'FAQ') {
+      await showFaqView(
+        (text, kb) => ctx.reply(text, { parse_mode: 'HTML', reply_markup: kb }),
         deps,
-        'cooperation',
+        0,
       );
       return;
     }

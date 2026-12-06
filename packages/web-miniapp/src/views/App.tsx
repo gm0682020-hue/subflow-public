@@ -410,13 +410,23 @@ export function App(props: { initialData: BootstrapPayload }) {
           setSelectedPlan({ ...selectedPlan, amountToman: refreshed.quote.amountToman });
         }
       }
-      if (err instanceof MiniAppApiError && err.code === 'USERNAME_TAKEN') {
+      if (
+        err instanceof MiniAppApiError &&
+        (err.code === 'USERNAME_TAKEN' ||
+          err.code === 'USERNAME_TAKEN_REFUNDED' ||
+          err.code === 'PROVISIONING_REFUNDED')
+      ) {
         walletCheckoutKeyRef.current = null;
-        setUsernameStatus({
-          checkedValue: customUsernameInput.trim(),
-          available: false,
-          message: err.message,
-        });
+        if (err.code === 'USERNAME_TAKEN' || err.code === 'USERNAME_TAKEN_REFUNDED') {
+          setUsernameStatus({
+            checkedValue: customUsernameInput.trim(),
+            available: false,
+            message: err.message,
+          });
+        }
+        if (err.code === 'USERNAME_TAKEN_REFUNDED' || err.code === 'PROVISIONING_REFUNDED') {
+          void refreshBootstrap().catch(() => {});
+        }
       }
       setErrorMsg(err instanceof Error ? err.message : copy.username.unavailableDefault);
     } finally {
@@ -533,7 +543,6 @@ export function App(props: { initialData: BootstrapPayload }) {
   };
 
   const supportUrl = buildTgLink(config.supportTelegram);
-  const coopUrl = buildTgLink(config.cooperationTelegram);
   const renewBlockedByAck =
     tab === 'renew' && (!renewPreservesUrl || Boolean(renewWarning)) && !renewAck;
   const minCatalogPrice = computeMinCatalogPrice(catalog);
@@ -655,23 +664,9 @@ export function App(props: { initialData: BootstrapPayload }) {
                 {copy.actions.support}
               </Button>
             )}
-            {coopUrl ? (
-              <a class="btn" href={coopUrl} target="_blank" rel="noreferrer">
-                {copy.actions.cooperation}
-              </a>
-            ) : (
-              <Button
-                onClick={() =>
-                  setContactModal({
-                    title: copy.actions.cooperation,
-                    message: copy.texts.cooperationMessage,
-                    url: coopUrl,
-                  })
-                }
-              >
-                {copy.actions.cooperation}
-              </Button>
-            )}
+            <Button onClick={() => navigate('faq')}>
+              {copy.actions.faq}
+            </Button>
             {config.referralEnabled !== false && (
               <Button onClick={() => navigate('referral')}>{copy.actions.referral}</Button>
             )}

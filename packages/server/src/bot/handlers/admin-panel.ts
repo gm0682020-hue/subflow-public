@@ -1,10 +1,12 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import Database from 'better-sqlite3';
 import { InlineKeyboard, InputFile, type Bot, type Context } from 'grammy';
 import { scrubSecretString } from '../../core/logging/logger.js';
 import { formatToman } from '../../services/notifier.service.js';
+import { MAX_FAQ_ITEMS } from '../../services/settings.service.js';
 import type { ResolvedTelegramAdmin } from '../../services/telegram-admin.service.js';
 import { addStyledInlineButton } from '../keyboards/styled.js';
 import { safeEditMessageText } from '../safe-edit.js';
@@ -100,7 +102,9 @@ export async function showTelegramAdminHome(
   addStyledInlineButton(kb, '👥 کاربران و اشتراک‌ها', 'tgadm:users_hub', 'primary');
   kb.row();
   addStyledInlineButton(kb, '⚙️ پنل‌ها و تنظیمات', 'tgadm:ops_hub');
+  addStyledInlineButton(kb, `❓ سوالات متداول (${cfg.faq_items.length}/${MAX_FAQ_ITEMS})`, 'tgadm:faq', 'primary');
   if (admin.role === 'super_admin') {
+    kb.row();
     addStyledInlineButton(kb, '🛡 ادمین‌های تلگرام', 'tgadm:admins', 'success');
   }
 
@@ -394,7 +398,99 @@ async function renderOpsHub(ctx: Context, deps: AppServices): Promise<void> {
   addStyledInlineButton(kb, '🎟 تخفیف سریع', 'tgadm:promo_hub');
   addStyledInlineButton(kb, '📣 پیام همگانی سریع', 'tgadm:broadcast', 'success');
   kb.row();
+  addStyledInlineButton(
+    kb,
+    `❓ سوالات متداول (${cfg.faq_items.length}/${MAX_FAQ_ITEMS})`,
+    'tgadm:faq',
+    'primary',
+  );
   addStyledInlineButton(kb, '⬅️ خانه مدیریت', 'tgadm:home');
+
+  await safeEditMessageText(ctx, text, { parse_mode: 'HTML', reply_markup: kb });
+}
+
+async function renderFaqAdminScreen(
+  ctx: Context,
+  deps: AppServices,
+  requestedPage = 0,
+): Promise<void> {
+  const items = deps.settingsService.getAll().faq_items ?? [];
+  const pageSize = 10;
+  const totalPages = Math.max(1, Math.ceil(items.length / pageSize));
+  const page = Math.max(0, Math.min(totalPages - 1, requestedPage));
+  const start = page * pageSize;
+  const slice = items.slice(start, start + pageSize);
+
+  const lines = [
+    `❓ <b>مدیریت سوالات متداول (${items.length} از ${MAX_FAQ_ITEMS})</b>`,
+    '',
+    ...(items.length === 0
+      ? ['هنوز سوالی ثبت نشده است. با دکمه «➕ افزودن سوال جدید» می‌توانید تا ۲۰ سوال و پاسخ از همین‌جا اضافه کنید.']
+      : slice.map(
+          (item, offset) =>
+            `<b>${start + offset + 1}.</b> ${escapeHtml(item.question.slice(0, 75))}`,
+        )),
+  ];
+
+  const kb = new InlineKeyboard();
+  if (items.length < MAX_FAQ_ITEMS) {
+    addStyledInlineButton(kb, '➕ افزودن سوال جدید', 'tgadm:faq_add', 'success');
+    kb.row();
+  }
+  slice.forEach((item, offset) => {
+    const idx = start + offset;
+    const shortQ = item.question.replace(/\s+/g, ' ').trim().slice(0, 42);
+    addStyledInlineButton(
+      kb,
+      `✏️ ${idx + 1}. ${shortQ}${item.question.length > 42 ? '…' : ''}`,
+      `tgadm:faq_item:${idx}`,
+      'primary',
+    );
+    kb.row();
+  });
+  if (totalPages > 1) {
+    if (page > 0) addStyledInlineButton(kb, '◀️ صفحه قبل', `tgadm:faq_page:${page - 1}`);
+    if (page < totalPages - 1) addStyledInlineButton(kb, 'صفحه بعد ▶️', `tgadm:faq_page:${page + 1}`);
+    kb.row();
+  }
+  addStyledInlineButton(kb, '⬅️ تنظیمات عملیاتی', 'tgadm:ops_hub');
+  addStyledInlineButton(kb, '🏠 خانه مدیریت', 'tgadm:home');
+
+  await safeEditMessageText(ctx, lines.join('\n'), { parse_mode: 'HTML', reply_markup: kb });
+}
+
+async function renderFaqItemAdminScreen(
+  ctx: Context,
+  deps: AppServices,
+  idx: number,
+): Promise<void> {
+  const items = deps.settingsService.getAll().faq_items ?? [];
+  const item = items[idx];
+  if (!item) {
+    await renderFaqAdminScreen(ctx, deps, 0);
+    return;
+  }
+
+  const text = [
+    `❓ <b>سوال متداول #${idx + 1} از ${items.length}</b>`,
+    '',
+    `<b>سوال:</b>\n${escapeHtml(item.question)}`,
+    '',
+    `<b>پاسخ:</b>\n${escapeHtml(item.answer)}`,
+  ].join('\n');
+
+  const kb = new InlineKeyboard();
+  addStyledInlineButton(kb, '✏️ ویرایش سوال', `tgadm:faq_edit_q:${idx}`, 'primary');
+  addStyledInlineButton(kb, '📝 ویرایش پاسخ', `tgadm:faq_edit_a:${idx}`, 'primary');
+  kb.row();
+  if (idx > 0 || idx < items.length - 1) {
+    if (idx > 0) addStyledInlineButton(kb, '⬆️ انتقال به بالا', `tgadm:faq_move:${idx}:up`);
+    if (idx < items.length - 1) addStyledInlineButton(kb, '⬇️ انتقال به پایین', `tgadm:faq_move:${idx}:down`);
+    kb.row();
+  }
+  addStyledInlineButton(kb, '🗑 حذف این سوال', `tgadm:faq_del:${idx}`, 'danger');
+  kb.row();
+  addStyledInlineButton(kb, '⬅️ فهرست سوالات', `tgadm:faq_page:${Math.floor(idx / 10)}`);
 
   await safeEditMessageText(ctx, text, { parse_mode: 'HTML', reply_markup: kb });
 }
@@ -679,7 +775,7 @@ export function registerAdminPanelHandlers(bot: Bot, deps: AppServices): void {
       await ctx.reply(
         `⚠️ تلاش مجدد سفارش #${orderId} ناموفق بود:\n<code>${escapeHtml(
           scrubSecretString(res.outcome === 'failed' ? res.error : 'Not claimable').slice(0, 220),
-        )}</code>`,
+        )}</code>\n\n💡 در صورت تمایل با «✏️ نام کاربری» نام دیگری بدهید یا با «↩️ عودت» مبلغ را به کیف پول برگردانید.`,
         { parse_mode: 'HTML' },
       );
     }
@@ -717,11 +813,15 @@ export function registerAdminPanelHandlers(bot: Bot, deps: AppServices): void {
       return;
     }
     await ctx.answerCallbackQuery('مبلغ به کیف پول کاربر برگشت.');
-    await deps.notifierService.notifyUserText(
-      res.order.userId,
-      `💳 مبلغ سفارش #${res.order.id} به کیف پول شما بازگردانده شد.`,
+    await deps.notifierService.notifyOrderRefunded({
+      order: res.order,
+      newBalanceToman: res.walletBalanceAfter,
+      reason: res.order.lastError,
+      auto: false,
+    });
+    await ctx.reply(
+      `✅ وجه سفارش #${orderId} (${formatToman(res.order.amountToman)} تومان) به کیف پول کاربر بازگشت داده شد (موجودی جدید: ${formatToman(res.walletBalanceAfter)} تومان).`,
     );
-    await ctx.reply(`✅ وجه سفارش #${orderId} به کیف پول کاربر بازگشت داده شد.`);
   });
 
   bot.callbackQuery(/^tgadm:odismiss:(\d+)$/, async (ctx) => {
@@ -1558,5 +1658,132 @@ export function registerAdminPanelHandlers(bot: Bot, deps: AppServices): void {
     const kb = new InlineKeyboard();
     addStyledInlineButton(kb, '⬅️ بازگشت به مدیریت ادمین‌ها', 'tgadm:admins');
     await safeEditMessageText(ctx, '✅ ادمین با موفقیت حذف شد.', { reply_markup: kb });
+  });
+
+  bot.callbackQuery('tgadm:faq', async (ctx) => {
+    const admin = resolveTelegramAdminActor(ctx.from, deps);
+    if (!admin) {
+      await ctx.answerCallbackQuery({ text: 'دسترسی غیرمجاز', show_alert: true });
+      return;
+    }
+    await ctx.answerCallbackQuery();
+    await renderFaqAdminScreen(ctx, deps, 0);
+  });
+
+  bot.callbackQuery(/^tgadm:faq_page:(\d+)$/, async (ctx) => {
+    const admin = resolveTelegramAdminActor(ctx.from, deps);
+    if (!admin) {
+      await ctx.answerCallbackQuery({ text: 'دسترسی غیرمجاز', show_alert: true });
+      return;
+    }
+    await ctx.answerCallbackQuery();
+    await renderFaqAdminScreen(ctx, deps, Number(ctx.match[1]) || 0);
+  });
+
+  bot.callbackQuery('tgadm:faq_add', async (ctx) => {
+    const admin = resolveTelegramAdminActor(ctx.from, deps);
+    if (!admin) {
+      await ctx.answerCallbackQuery({ text: 'دسترسی غیرمجاز', show_alert: true });
+      return;
+    }
+    const items = deps.settingsService.getAll().faq_items ?? [];
+    if (items.length >= MAX_FAQ_ITEMS) {
+      await ctx.answerCallbackQuery({
+        text: `حداکثر ${MAX_FAQ_ITEMS} سوال متداول مجاز است.`,
+        show_alert: true,
+      });
+      return;
+    }
+    await ctx.answerCallbackQuery();
+    deps.userService.setBotState(ctx.from.id, {
+      flow: 'admin_prompt',
+      action: 'faq_add_question',
+    });
+    await ctx.reply(
+      `❓ لطفاً <b>متن سوال</b> جدید را ارسال کنید (مورد ${items.length + 1} از ${MAX_FAQ_ITEMS}، حداکثر ۲۰۰ کاراکتر).\nبرای لغو /cancel بزنید.`,
+      { parse_mode: 'HTML' },
+    );
+  });
+
+  bot.callbackQuery(/^tgadm:faq_item:(\d+)$/, async (ctx) => {
+    const admin = resolveTelegramAdminActor(ctx.from, deps);
+    if (!admin) {
+      await ctx.answerCallbackQuery({ text: 'دسترسی غیرمجاز', show_alert: true });
+      return;
+    }
+    await ctx.answerCallbackQuery();
+    await renderFaqItemAdminScreen(ctx, deps, Number(ctx.match[1]));
+  });
+
+  bot.callbackQuery(/^tgadm:faq_edit_q:(\d+)$/, async (ctx) => {
+    const admin = resolveTelegramAdminActor(ctx.from, deps);
+    if (!admin) {
+      await ctx.answerCallbackQuery({ text: 'دسترسی غیرمجاز', show_alert: true });
+      return;
+    }
+    const idx = Number(ctx.match[1]);
+    await ctx.answerCallbackQuery();
+    deps.userService.setBotState(ctx.from.id, {
+      flow: 'admin_prompt',
+      action: 'faq_edit_question',
+      targetId: idx,
+    });
+    await ctx.reply('✏️ متن جدید <b>سوال</b> را ارسال کنید (لغو: /cancel):', { parse_mode: 'HTML' });
+  });
+
+  bot.callbackQuery(/^tgadm:faq_edit_a:(\d+)$/, async (ctx) => {
+    const admin = resolveTelegramAdminActor(ctx.from, deps);
+    if (!admin) {
+      await ctx.answerCallbackQuery({ text: 'دسترسی غیرمجاز', show_alert: true });
+      return;
+    }
+    const idx = Number(ctx.match[1]);
+    await ctx.answerCallbackQuery();
+    deps.userService.setBotState(ctx.from.id, {
+      flow: 'admin_prompt',
+      action: 'faq_edit_answer',
+      targetId: idx,
+    });
+    await ctx.reply('📝 متن جدید <b>پاسخ</b> را ارسال کنید (لغو: /cancel):', { parse_mode: 'HTML' });
+  });
+
+  bot.callbackQuery(/^tgadm:faq_move:(\d+):(up|down)$/, async (ctx) => {
+    const admin = resolveTelegramAdminActor(ctx.from, deps);
+    if (!admin) {
+      await ctx.answerCallbackQuery({ text: 'دسترسی غیرمجاز', show_alert: true });
+      return;
+    }
+    const idx = Number(ctx.match[1]);
+    const dir = ctx.match[2];
+    const items = [...(deps.settingsService.getAll().faq_items ?? [])];
+    const targetIdx = dir === 'up' ? idx - 1 : idx + 1;
+    if (idx >= 0 && targetIdx >= 0 && idx < items.length && targetIdx < items.length) {
+      const tmp = items[idx]!;
+      items[idx] = items[targetIdx]!;
+      items[targetIdx] = tmp;
+      deps.settingsService.updateMany({ faq_items: items }, admin.adminUserId, { userAgent: 'telegram' });
+      await ctx.answerCallbackQuery('ترتیب ذخیره شد.');
+      await renderFaqItemAdminScreen(ctx, deps, targetIdx);
+    } else {
+      await ctx.answerCallbackQuery();
+    }
+  });
+
+  bot.callbackQuery(/^tgadm:faq_del:(\d+)$/, async (ctx) => {
+    const admin = resolveTelegramAdminActor(ctx.from, deps);
+    if (!admin) {
+      await ctx.answerCallbackQuery({ text: 'دسترسی غیرمجاز', show_alert: true });
+      return;
+    }
+    const idx = Number(ctx.match[1]);
+    const items = [...(deps.settingsService.getAll().faq_items ?? [])];
+    if (idx < 0 || idx >= items.length) {
+      await ctx.answerCallbackQuery({ text: 'سوال یافت نشد.', show_alert: true });
+      return;
+    }
+    items.splice(idx, 1);
+    deps.settingsService.updateMany({ faq_items: items }, admin.adminUserId, { userAgent: 'telegram' });
+    await ctx.answerCallbackQuery('سوال حذف شد.');
+    await renderFaqAdminScreen(ctx, deps, Math.floor(Math.max(0, idx - 1) / 10));
   });
 }

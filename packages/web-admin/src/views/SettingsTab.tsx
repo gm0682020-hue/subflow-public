@@ -86,6 +86,8 @@ export function SettingsTab(props: {
     }
   }, [props.initialSubtab]);
   const [selectedOs, setSelectedOs] = useState<OsKey>('android');
+  const [newFaqQuestion, setNewFaqQuestion] = useState('');
+  const [newFaqAnswer, setNewFaqAnswer] = useState('');
   const [tgAdminTarget, setTgAdminTarget] = useState('');
   const [tgAdminRole, setTgAdminRole] = useState<'admin' | 'super_admin'>('admin');
   const [tgStatus, setTgStatus] = useState<{
@@ -325,19 +327,6 @@ export function SettingsTab(props: {
                   }
                 />
               </Field>
-              <Field label={uiCopy.settings.coopHandle} tip={uiCopy.tooltips.coopHandle}>
-                <input
-                  class="input"
-                  dir="ltr"
-                  value={String(settingsObj.cooperation_telegram ?? '')}
-                  onInput={(e) =>
-                    props.onChangeSettings({
-                      ...settingsObj,
-                      cooperation_telegram: (e.target as HTMLInputElement).value,
-                    })
-                  }
-                />
-              </Field>
               <Field label={uiCopy.settings.adminLangLabel}>
                 <select
                   class="select"
@@ -471,7 +460,6 @@ export function SettingsTab(props: {
                         },
                         username_prefix: String(settingsObj.username_prefix ?? ''),
                         support_telegram: String(settingsObj.support_telegram ?? ''),
-                        cooperation_telegram: String(settingsObj.cooperation_telegram ?? ''),
                       });
                       props.onChangeSettings(res.settings);
                       await props.onRefreshSetup?.();
@@ -1645,19 +1633,151 @@ export function SettingsTab(props: {
                 }
               />
             </Field>
-            <Field label={uiCopy.settings.coopHandle} tip={uiCopy.tooltips.coopHandle}>
-              <input
-                class="input ltr-code"
-                dir="ltr"
-                value={String(settingsObj.cooperation_telegram ?? '')}
-                onInput={(e) =>
-                  props.onChangeSettings({
-                    ...settingsObj,
-                    cooperation_telegram: (e.target as HTMLInputElement).value,
-                  })
-                }
-              />
-            </Field>
+          </div>
+
+          <div class="card stack-sm">
+            <div class="row-between">
+              <div class="stack-xs">
+                <strong>
+                  {uiCopy.settings.faqManagerTitle} (
+                  {fmtNum(Array.isArray(settingsObj.faq_items) ? settingsObj.faq_items.length : 0, loc)}/
+                  {fmtNum(20, loc)})
+                </strong>
+                <span class="muted">{uiCopy.settings.faqManagerDesc}</span>
+              </div>
+              <HelpTip text={uiCopy.tooltips.faqManager} />
+            </div>
+            {(() => {
+              const faqList = Array.isArray(settingsObj.faq_items)
+                ? (settingsObj.faq_items as Array<{ id: string; question: string; answer: string }>)
+                : [];
+              const updateFaqs = (next: Array<{ id: string; question: string; answer: string }>) =>
+                props.onChangeSettings({ ...settingsObj, faq_items: next });
+
+              return (
+                <>
+                  {faqList.length === 0 ? (
+                    <span class="muted">{uiCopy.settings.faqEmptyText}</span>
+                  ) : (
+                    <div class="stack-xs">
+                      {faqList.map((item, idx) => (
+                        <div key={item.id} class="card stack-xs">
+                          <div class="row-between">
+                            <strong>
+                              {fmtNum(idx + 1, loc)}.
+                            </strong>
+                            <div class="row-wrap">
+                              {idx > 0 && (
+                                <button
+                                  type="button"
+                                  class="btn btn-sm"
+                                  onClick={() => {
+                                    const copy = [...faqList];
+                                    const tmp = copy[idx - 1]!;
+                                    copy[idx - 1] = copy[idx]!;
+                                    copy[idx] = tmp;
+                                    updateFaqs(copy);
+                                  }}
+                                >
+                                  ↑
+                                </button>
+                              )}
+                              {idx < faqList.length - 1 && (
+                                <button
+                                  type="button"
+                                  class="btn btn-sm"
+                                  onClick={() => {
+                                    const copy = [...faqList];
+                                    const tmp = copy[idx + 1]!;
+                                    copy[idx + 1] = copy[idx]!;
+                                    copy[idx] = tmp;
+                                    updateFaqs(copy);
+                                  }}
+                                >
+                                  ↓
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                class="btn btn-sm btn-danger"
+                                onClick={() => updateFaqs(faqList.filter((_, i) => i !== idx))}
+                              >
+                                ×
+                              </button>
+                            </div>
+                          </div>
+                          <input
+                            class="input"
+                            maxLength={200}
+                            value={item.question}
+                            onInput={(e) => {
+                              const next = [...faqList];
+                              next[idx] = { ...item, question: (e.target as HTMLInputElement).value };
+                              updateFaqs(next);
+                            }}
+                          />
+                          <textarea
+                            class="textarea"
+                            rows={2}
+                            maxLength={2000}
+                            value={item.answer}
+                            onInput={(e) => {
+                              const next = [...faqList];
+                              next[idx] = { ...item, answer: (e.target as HTMLTextAreaElement).value };
+                              updateFaqs(next);
+                            }}
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {faqList.length >= 20 ? (
+                    <span class="badge badge-warn">{uiCopy.settings.faqLimitReached}</span>
+                  ) : (
+                    <div class="card stack-xs">
+                      <input
+                        class="input"
+                        maxLength={200}
+                        placeholder={uiCopy.settings.faqQuestionPlaceholder}
+                        value={newFaqQuestion}
+                        onInput={(e) => setNewFaqQuestion((e.target as HTMLInputElement).value)}
+                      />
+                      <textarea
+                        class="textarea"
+                        rows={2}
+                        maxLength={2000}
+                        placeholder={uiCopy.settings.faqAnswerPlaceholder}
+                        value={newFaqAnswer}
+                        onInput={(e) => setNewFaqAnswer((e.target as HTMLTextAreaElement).value)}
+                      />
+                      <button
+                        type="button"
+                        class="btn btn-sm btn-primary"
+                        disabled={!newFaqQuestion.trim() || !newFaqAnswer.trim()}
+                        onClick={() => {
+                          const q = newFaqQuestion.trim();
+                          const a = newFaqAnswer.trim();
+                          if (!q || !a || faqList.length >= 20) return;
+                          updateFaqs([
+                            ...faqList,
+                            {
+                              id: Math.random().toString(36).slice(2, 12),
+                              question: q,
+                              answer: a,
+                            },
+                          ]);
+                          setNewFaqQuestion('');
+                          setNewFaqAnswer('');
+                        }}
+                      >
+                        {uiCopy.settings.faqAddBtn}
+                      </button>
+                    </div>
+                  )}
+                </>
+              );
+            })()}
           </div>
 
           <strong>{uiCopy.settings.botTextsTitle}</strong>
@@ -1703,17 +1823,15 @@ export function SettingsTab(props: {
                     />
                     <span class="muted">{uiCopy.settings.botTextExamples.support}</span>
                   </Field>
-                  <Field label={uiCopy.settings.coopText} tip={uiCopy.settings.botTextExamples.coop}>
+                  <Field label={uiCopy.settings.faqIntroText} tip={uiCopy.settings.botTextExamples.faqIntro}>
                     <textarea
                       class="textarea"
                       rows={3}
-                      placeholder={uiCopy.settings.botTextExamples.coop}
-                      value={bt.cooperation_message ?? ''}
-                      onInput={(e) =>
-                        updateBt('cooperation_message', (e.target as HTMLTextAreaElement).value)
-                      }
+                      placeholder={uiCopy.settings.botTextExamples.faqIntro}
+                      value={bt.faq_intro ?? ''}
+                      onInput={(e) => updateBt('faq_intro', (e.target as HTMLTextAreaElement).value)}
                     />
-                    <span class="muted">{uiCopy.settings.botTextExamples.coop}</span>
+                    <span class="muted">{uiCopy.settings.botTextExamples.faqIntro}</span>
                   </Field>
                   <Field
                     label={uiCopy.settings.replacementWarningText}
@@ -1761,7 +1879,7 @@ export function SettingsTab(props: {
                     'guides',
                     'apps',
                     'support',
-                    'cooperation',
+                    'faq',
                     'referral',
                   ] as const;
                   return (

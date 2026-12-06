@@ -37,7 +37,7 @@ export function buildMainMenuKeyboard(
     emojiIds.guides ?? '',
     emojiIds.apps ?? '',
     emojiIds.support ?? '',
-    emojiIds.cooperation ?? '',
+    emojiIds.faq ?? '',
     emojiIds.referral ?? '',
     labels.BUY,
     labels.RENEW,
@@ -47,7 +47,7 @@ export function buildMainMenuKeyboard(
     labels.GUIDE,
     labels.APPS,
     labels.SUPPORT,
-    labels.COOPERATION,
+    labels.FAQ,
     labels.REFERRAL,
     isAdmin ? '1' : '0',
     trialEnabled ? '1' : '0',
@@ -74,7 +74,7 @@ export function buildMainMenuKeyboard(
   kb.row();
 
   addStyledReplyButton(kb, labels.SUPPORT, undefined, emojiIds.support);
-  addStyledReplyButton(kb, labels.COOPERATION, undefined, emojiIds.cooperation);
+  addStyledReplyButton(kb, labels.FAQ, undefined, emojiIds.faq);
   if (referralEnabled) {
     addStyledReplyButton(kb, labels.REFERRAL, undefined, emojiIds.referral);
   }

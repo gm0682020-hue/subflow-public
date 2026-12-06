@@ -5,6 +5,7 @@ import type { AppServices } from '../../bot/types.js';
 import { AppError } from '../../core/domain/errors.js';
 import { logger } from '../../core/logging/logger.js';
 import type { CopyService } from '../../services/copy.service.js';
+import { handlePaidOrderProvisionFailure } from '../../services/order-failure.js';
 import { osPlatformSchema, renderReferralInviteMessage } from '../../services/settings.service.js';
 import { createMiniAppAuthMiddleware, type MiniAppEnv } from '../middleware/miniapp-auth.js';
 import {
@@ -280,7 +281,7 @@ export function createMiniAppRoutes(
       config: {
         cardlessMode,
         supportTelegram: settings.support_telegram,
-        cooperationTelegram: settings.cooperation_telegram,
+        faqItems: settings.faq_items,
         trialEnabled: settings.trial_enabled,
         trialPolicyMode: settings.trial_policy_mode,
         trialOptions,
@@ -456,6 +457,18 @@ export function createMiniAppRoutes(
           : (check.reason ?? 'این نام کاربری قابل استفاده نیست.'),
       });
     } catch (err) {
+      if (err instanceof AppError && err.code === 'PROVIDER_UNAVAILABLE') {
+        return c.json(
+          {
+            error: {
+              code: 'USERNAME_CHECK_UNAVAILABLE',
+              message:
+                'استعلام آنی نام کاربری از سرور موقتاً ممکن نیست. می‌توانید گزینه «تولید تصادفی» را انتخاب کنید یا لحظاتی بعد دوباره بررسی بزنید.',
+            },
+          },
+          503,
+        );
+      }
       const formatted = formatClientError(err);
       return c.json(formatted.body, formatted.status);
     }
@@ -554,21 +567,57 @@ export function createMiniAppRoutes(
         });
       }
 
+      if (prov.outcome === 'failed') {
+        const failRes = await handlePaidOrderProvisionFailure(
+          {
+            orderService: deps.orderService,
+            notifierService: deps.notifierService,
+          },
+          {
+            order: prov.order,
+            failureKind: prov.failureKind,
+            reasonCode: prov.reasonCode,
+            error: prov.error,
+            source: 'miniapp_wallet',
+            allowAutoRefund: true,
+          },
+        );
+        const isUsernameErr = prov.reasonCode === 'username_taken';
+        return c.json(
+          {
+            outcome: failRes.refunded ? 'refunded' : 'paid_provisioning_failed',
+            refunded: failRes.refunded,
+            orderId: order.id,
+            ...(failRes.walletBalanceAfter !== undefined
+              ? { walletBalance: failRes.walletBalanceAfter }
+              : {}),
+            error: {
+              code: failRes.refunded
+                ? isUsernameErr
+                  ? 'USERNAME_TAKEN_REFUNDED'
+                  : 'PROVISIONING_REFUNDED'
+                : isUsernameErr
+                  ? 'USERNAME_TAKEN'
+                  : 'PROVISIONING_FAILED',
+              message: failRes.userMessage,
+            },
+          },
+          422,
+        );
+      }
+
       await deps.notifierService.alertAdminsProvisionFailure(
         order.id,
         userId,
-        prov.outcome === 'failed' ? prov.error : 'Not claimable',
+        'Not claimable',
       );
-      const isUsernameErr = prov.outcome === 'failed' && prov.error.includes('نام کاربری');
       return c.json(
         {
           outcome: 'paid_provisioning_failed',
           orderId: order.id,
           error: {
-            code: isUsernameErr ? 'USERNAME_TAKEN' : 'PROVISIONING_FAILED',
-            message: isUsernameErr
-              ? prov.error
-              : 'پرداخت انجام شد اما فعالسازی با خطا مواجه شد. پشتیبانی پیگیری می‌کند.',
+            code: 'PROVISIONING_FAILED',
+            message: 'پرداخت انجام شد اما فعالسازی با خطا مواجه شد. پشتیبانی پیگیری می‌کند.',
           },
         },
         422,

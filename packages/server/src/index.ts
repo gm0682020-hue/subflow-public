@@ -242,7 +242,7 @@ function buildRuntimeApp(env: AppEnv, envFilePath?: string) {
     void assuranceService.runCycle().catch((err) => {
       logger.error('assurance', 'Periodic provisioning assurance cycle error', { err });
     });
-  }, 60_000);
+  }, 20_000);
   assuranceTimer.unref();
 
   const services: AppServices = {

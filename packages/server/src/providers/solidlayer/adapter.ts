@@ -105,11 +105,9 @@ export class SolidLayerAdapter implements VpnProviderAdapter {
     } catch (err) {
       if (
         err instanceof SolidLayerApiError &&
-        (err.status === 409 || /already|duplicate|exists|taken|username/i.test(err.message))
+        (err.status === 409 || /already|duplicate|exists|taken|in use/i.test(err.message))
       ) {
-        if (err.status === 409 || /already|duplicate|exists|taken/i.test(err.message)) {
-          throw new UsernameTakenError();
-        }
+        throw new UsernameTakenError();
       }
       throw err;
     }

@@ -265,7 +265,7 @@ export class SanaeiAdapter implements VpnProviderAdapter {
     } catch (err) {
       if (
         err instanceof SanaeiApiError &&
-        (err.status === 409 || /already|duplicate|exists|unique|taken/i.test(err.message))
+        (err.status === 409 || /already|duplicate|exists|unique|taken|in use/i.test(err.message))
       ) {
         throw new UsernameTakenError();
       }

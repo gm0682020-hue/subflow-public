@@ -14,6 +14,25 @@ import type {
   VpnProviderAdapter,
 } from './types.js';
 
+export const PERMANENT_UPSTREAM_CODES = new Set([
+  'upstream_bad_request',
+  'upstream_not_found',
+  'unsupported',
+]);
+
+export const NO_MUTATION_UPSTREAM_CODES = new Set([
+  'upstream_circuit_open',
+  'circuit_open',
+  'upstream_bad_request',
+  'upstream_not_found',
+  'upstream_auth_failed',
+  'unsupported',
+]);
+
+export function isPermanentUpstreamCode(code?: string | null): boolean {
+  return Boolean(code && PERMANENT_UPSTREAM_CODES.has(code));
+}
+
 export class UpstreamHttpError extends Error {
   readonly status: number;
 

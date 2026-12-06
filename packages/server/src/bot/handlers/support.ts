@@ -16,21 +16,16 @@ export function buildTelegramContactUrl(handleOrId: string): string | null {
 export async function showSupportView(
   replyFn: (text: string, kb?: InlineKeyboard) => Promise<unknown>,
   deps: AppServices,
-  kind: 'support' | 'cooperation',
+  _kind: 'support' = 'support',
 ): Promise<void> {
   const cfg = deps.settingsService.getAll();
-  const target = kind === 'support' ? cfg.support_telegram : cfg.cooperation_telegram;
-  const msg =
-    kind === 'support' ? cfg.bot_texts.support_message : cfg.bot_texts.cooperation_message;
-  const btnLabel = kind === 'support' ? '💬 ارتباط با پشتیبانی' : '🤝 ارتباط برای همکاری';
-
-  const url = buildTelegramContactUrl(target);
+  const url = buildTelegramContactUrl(cfg.support_telegram);
   const kb = new InlineKeyboard();
   if (url) {
-    kb.url(btnLabel, url).row();
+    kb.url('💬 ارتباط با پشتیبانی', url).row();
   }
   addStyledInlineButton(kb, '⬅️ بازگشت', 'nav:home');
-  await replyFn(msg, kb);
+  await replyFn(cfg.bot_texts.support_message, kb);
 }
 
 export async function showReferralView(

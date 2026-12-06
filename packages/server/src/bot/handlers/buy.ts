@@ -1,6 +1,8 @@
 import { InlineKeyboard, type Bot } from 'grammy';
-import { AppError } from '../../core/domain/errors.js';
+import { AppError, ProviderUnavailableError } from '../../core/domain/errors.js';
 import { formatToman } from '../../services/notifier.service.js';
+import { handlePaidOrderProvisionFailure } from '../../services/order-failure.js';
+import type { ProvisionResult } from '../../services/provisioning.service.js';
 import { addStyledInlineButton } from '../keyboards/styled.js';
 import { safeEditMessageText } from '../safe-edit.js';
 import type { AppServices } from '../types.js';
@@ -265,8 +267,52 @@ async function executePurchaseCardPrompt(
   await editFn(msg, kb);
 }
 
+async function finalizeBotWalletPurchase(
+  userId: number,
+  orderId: number,
+  res: ProvisionResult,
+  deps: AppServices,
+): Promise<void> {
+  if (res.outcome === 'completed') {
+    await deps.notifierService.deliverSubscriptionToUser(
+      userId,
+      res.subscription,
+      undefined,
+      orderId,
+    );
+    return;
+  }
+  if (res.outcome === 'failed') {
+    await handlePaidOrderProvisionFailure(
+      {
+        orderService: deps.orderService,
+        notifierService: deps.notifierService,
+      },
+      {
+        order: res.order,
+        failureKind: res.failureKind,
+        reasonCode: res.reasonCode,
+        error: res.error,
+        source: 'bot_wallet',
+        allowAutoRefund: true,
+      },
+    );
+    return;
+  }
+  await deps.notifierService.alertAdminsProvisionFailure(orderId, userId, 'Not claimable');
+}
+
 export function registerBuyHandlers(bot: Bot, deps: AppServices): void {
   const inFlightPurchases = new Set<number>();
+
+  bot.callbackQuery('nav:buy', async (ctx) => {
+    await ctx.answerCallbackQuery();
+    deps.userService.setBotState(ctx.from.id, null);
+    await showBuyProducts(
+      (text, kb) => ctx.reply(text, kb ? { reply_markup: kb } : undefined),
+      deps,
+    );
+  });
 
   bot.callbackQuery(/^buy:prod:(\d+)$/, async (ctx) => {
     await ctx.answerCallbackQuery();
@@ -390,7 +436,11 @@ export function registerBuyHandlers(bot: Bot, deps: AppServices): void {
     addStyledInlineButton(kb, '🎲 انتخاب نام تصادفی', 'buy:uname:random', 'primary');
     addStyledInlineButton(kb, '↩️ بازگشت به پیش‌فاکتور', 'buy:uname:cancel');
     await ctx.reply(
-      '✍️ نام کاربری دلخواه اشتراک را به انگلیسی وارد کنید (۴ تا ۳۲ کاراکتر، شروع با حرف انگلیسی، مجاز: حروف، عدد، <code>-</code> و <code>_</code>).\nیا از دکمه‌های زیر استفاده کنید (لغو کل عملیات: /cancel):',
+      [
+        '✍️ نام کاربری دلخواه اشتراک را به انگلیسی وارد کنید (۴ تا ۳۲ کاراکتر، شروع با حرف انگلیسی، مجاز: حروف، عدد، <code>-</code> و <code>_</code>).',
+        '',
+        '💡 <i>نکته: روی سرورهای اشتراکی ممکن است نام‌های کوتاه و عمومی (مثل ali یا reza) توسط سایر کاربران ثبت شده باشد؛ ترکیب نام با عدد (مثل ali_2026) یا گزینه «🎲 نام تصادفی» مطمئن‌تر است. اگر پس از پرداخت هم تداخل نام رخ دهد، مبلغ به‌طور کامل به کیف‌پول برمی‌گردد.</i>',
+      ].join('\n'),
       { parse_mode: 'HTML', reply_markup: kb },
     );
   });
@@ -571,10 +621,20 @@ export function registerBuyHandlers(bot: Bot, deps: AppServices): void {
       }
 
       if (state.desiredUsername) {
-        const chk = await deps.provisioningService.checkUsernameAvailability(
-          product.providerKey,
-          state.desiredUsername,
-        );
+        let chk: Awaited<ReturnType<typeof deps.provisioningService.checkUsernameAvailability>>;
+        try {
+          chk = await deps.provisioningService.checkUsernameAvailability(
+            product.providerKey,
+            state.desiredUsername,
+          );
+        } catch (err) {
+          const msg =
+            err instanceof ProviderUnavailableError
+              ? 'سرور استعلام نام کاربری موقتاً پاسخ نداد. می‌توانید «🎲 نام تصادفی» را بزنید یا لحظاتی بعد دوباره امتحان کنید.'
+              : 'امکان استعلام نام کاربری برقرار نشد. لطفاً نام تصادفی را انتخاب کنید یا دوباره تلاش کنید.';
+          await ctx.answerCallbackQuery({ text: msg, show_alert: true });
+          return;
+        }
         if (!chk.available) {
           await ctx.answerCallbackQuery({ text: chk.reason ?? 'این نام کاربری قابل استفاده نیست.', show_alert: true });
           deps.userService.setBotState(userId, { ...state, awaitingText: true });
@@ -625,23 +685,7 @@ export function registerBuyHandlers(bot: Bot, deps: AppServices): void {
         deps.userService.setBotState(userId, null);
         await ctx.editMessageText(`⏳ سفارش #${order.id} ثبت شد. در حال ساخت اشتراک...`);
         const res = await deps.provisioningService.executeOrder(order.id);
-        if (res.outcome === 'completed') {
-          await deps.notifierService.deliverSubscriptionToUser(
-            userId,
-            res.subscription,
-            undefined,
-            order.id,
-          );
-        } else {
-          await ctx.reply(
-            '⚠️ پرداخت انجام شد اما ساخت خودکار با خطا مواجه شد. تیم پشتیبانی پیگیری می‌کند.',
-          );
-          await deps.notifierService.alertAdminsProvisionFailure(
-            order.id,
-            userId,
-            res.outcome === 'failed' ? res.error : 'Not claimable',
-          );
-        }
+        await finalizeBotWalletPurchase(userId, order.id, res, deps);
       } catch (err) {
         await ctx.reply(err instanceof AppError ? err.message : 'خطا در ثبت سفارش');
       }
@@ -682,23 +726,7 @@ export function registerBuyHandlers(bot: Bot, deps: AppServices): void {
         });
         await ctx.editMessageText(`⏳ سفارش #${order.id} ثبت شد. در حال ساخت اشتراک...`);
         const res = await deps.provisioningService.executeOrder(order.id);
-        if (res.outcome === 'completed') {
-          await deps.notifierService.deliverSubscriptionToUser(
-            userId,
-            res.subscription,
-            undefined,
-            order.id,
-          );
-        } else {
-          await ctx.reply(
-            '⚠️ پرداخت انجام شد اما ساخت خودکار با خطا مواجه شد. تیم پشتیبانی پیگیری می‌کند.',
-          );
-          await deps.notifierService.alertAdminsProvisionFailure(
-            order.id,
-            userId,
-            res.outcome === 'failed' ? res.error : 'Not claimable',
-          );
-        }
+        await finalizeBotWalletPurchase(userId, order.id, res, deps);
       } catch (err) {
         await ctx.reply(err instanceof AppError ? err.message : 'خطا در ثبت سفارش');
       } finally {
@@ -757,23 +785,7 @@ export function registerBuyHandlers(bot: Bot, deps: AppServices): void {
         });
         await ctx.editMessageText(`⏳ سفارش #${order.id} ثبت شد. در حال ساخت اشتراک...`);
         const res = await deps.provisioningService.executeOrder(order.id);
-        if (res.outcome === 'completed') {
-          await deps.notifierService.deliverSubscriptionToUser(
-            userId,
-            res.subscription,
-            undefined,
-            order.id,
-          );
-        } else {
-          await ctx.reply(
-            '⚠️ پرداخت انجام شد اما ساخت خودکار با خطا مواجه شد. تیم پشتیبانی پیگیری می‌کند.',
-          );
-          await deps.notifierService.alertAdminsProvisionFailure(
-            order.id,
-            userId,
-            res.outcome === 'failed' ? res.error : 'Not claimable',
-          );
-        }
+        await finalizeBotWalletPurchase(userId, order.id, res, deps);
       } catch (err) {
         await ctx.reply(err instanceof AppError ? err.message : 'خطا در ثبت سفارش');
       } finally {

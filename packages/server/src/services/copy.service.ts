@@ -25,7 +25,7 @@ export interface MiniAppCopyBundle {
     connectionGuide: string;
     applications: string;
     support: string;
-    cooperation: string;
+    faq: string;
     referral: string;
     payFromWallet: string;
     payByCard: string;
@@ -98,12 +98,14 @@ export interface MiniAppCopyBundle {
     resetLinkOk: string;
     maintenanceTitle: string;
     minTopupPrefix: string;
+    faqTitle: string;
+    faqEmpty: string;
   };
   texts: {
     welcome: string;
     cardInstructions: string;
     supportMessage: string;
-    cooperationMessage: string;
+    faqIntro: string;
     replacementRenewalWarning: string;
     referralMessage: string;
   };
@@ -186,7 +188,7 @@ export class CopyService {
         connectionGuide: bot_texts.menu_guides || 'آموزش اتصال',
         applications: bot_texts.menu_apps || 'اپلیکیشن‌ها',
         support: bot_texts.menu_support || 'پشتیبانی',
-        cooperation: bot_texts.menu_cooperation || 'همکاری',
+        faq: bot_texts.menu_faq || 'سوالات متداول',
         referral: bot_texts.menu_referral || 'دعوت دوستان',
         payFromWallet: 'پرداخت با کیف پول',
         payByCard: 'پرداخت',
@@ -260,12 +262,14 @@ export class CopyService {
         resetLinkOk: 'لینک اشتراک جدید صادر شد.',
         maintenanceTitle: 'وضعیت نگهداری سرویس',
         minTopupPrefix: 'حداقل مبلغ شارژ',
+        faqTitle: 'سوالات متداول',
+        faqEmpty: 'هنوز سوالی ثبت نشده است.',
       },
       texts: {
         welcome: bot_texts.welcome,
         cardInstructions: bot_texts.card_instructions,
         supportMessage: bot_texts.support_message,
-        cooperationMessage: bot_texts.cooperation_message,
+        faqIntro: bot_texts.faq_intro || 'برای مشاهده پاسخ هر سوال، روی آن بزنید:',
         replacementRenewalWarning: bot_texts.replacement_renewal_warning,
         referralMessage: bot_texts.referral_message,
       },
@@ -275,7 +279,8 @@ export class CopyService {
         customModeLabel: 'انتخاب نام کاربری دلخواه',
         inputLabel: 'نام کاربری دلخواه (انگلیسی)',
         inputPlaceholder: 'مثلاً my_vpn_01',
-        formatHint: '۴ تا ۳۲ کاراکتر، شروع با حرف انگلیسی، مجاز: حروف انگلیسی، عدد، - و _',
+        formatHint:
+          '۴ تا ۳۲ کاراکتر، شروع با حرف انگلیسی، مجاز: حروف انگلیسی، عدد، - و _ (در سرویس‌های اشتراکی ترکیب نام با عدد یا گزینه تصادفی مطمئن‌تر است؛ در صورت تداخل پس از پرداخت، وجه به کیف‌پول برمی‌گردد)',
         checkBtn: 'بررسی آزاد بودن',
         randomBtn: 'نام تصادفی',
         checking: 'در حال بررسی...',
@@ -1063,7 +1068,14 @@ export class CopyService {
         cardNumber: 'شماره کارت',
         cardHolder: 'نام صاحب کارت',
         supportHandle: 'آیدی تلگرام پشتیبانی',
-        coopHandle: 'آیدی تلگرام همکاری',
+        faqManagerTitle: 'سوالات متداول (تا ۲۰ مورد — قابل افزودن از تلگرام و وب)',
+        faqManagerDesc: 'کاربران از دکمه «سوالات متداول» در ربات و مینی‌اپ می‌توانند سوالات و پاسخ‌ها را ببینند. از بخش /admin داخل تلگرام نیز می‌توان تا ۲۰ سوال اضافه کرد.',
+        faqQuestionPlaceholder: 'عنوان سوال (مثلاً: چطور به آیفون وصل شوم؟)',
+        faqAnswerPlaceholder: 'متن کامل پاسخ...',
+        faqAddBtn: 'افزودن سوال به لیست',
+        faqEmptyText: 'هنوز سوالی ثبت نشده است.',
+        faqLimitReached: 'سقف ۲۰ سوال متداول تکمیل شده است.',
+        faqIntroText: 'متن بالای لیست سوالات متداول',
         referralEnabled: 'سیستم دعوت دوستان (ریفرال) فعال باشد',
         referralSectionTitle: 'تنظیمات سیستم دعوت دوستان (ریفرال) و پورسانت',
         referralPercent: 'درصد پورسانت دعوت دوستان (٪)',
@@ -1114,7 +1126,6 @@ export class CopyService {
         welcomeText: 'متن خوش‌آمدگویی (/start)',
         cardText: 'متن راهنمای کارت به کارت',
         supportText: 'متن دکمه پشتیبانی',
-        coopText: 'متن دکمه همکاری و نمایندگی',
         replacementWarningText: 'هشدار تغییر لینک هنگام تمدید',
         shopButtonLabel: 'عنوان دکمه ورود به فروشگاه (WebApp)',
         botMenuLabelsTitle: 'برچسب دکمه‌های منوی اصلی ربات و مینی‌اپ',
@@ -1125,7 +1136,7 @@ export class CopyService {
           welcome: 'پیش‌فرض: به پنل کاربری SubFlow خوش آمدید. از منوی زیر گزینه مورد نظر را انتخاب کنید.',
           card: 'پیش‌فرض: لطفاً مبلغ دقیق را به شماره کارت زیر واریز کرده و تصویر رسید بانکی را ارسال کنید.',
           support: 'پیش‌فرض: برای ارتباط با پشتیبانی از دکمه زیر استفاده کنید.',
-          coop: 'پیش‌فرض: برای همکاری و دریافت نمایندگی با ما در ارتباط باشید.',
+          faqIntro: 'پیش‌فرض: برای مشاهده پاسخ هر سوال، روی آن بزنید:',
           replacement: 'پیش‌فرض: توجه: تمدید روی این سرویس باعث تغییر لینک اشتراک قبلی و دریافت لینک جدید خواهد شد. آیا ادامه می‌دهید؟',
         },
         botMenuItems: [
@@ -1139,7 +1150,7 @@ export class CopyService {
           { key: 'menu_guides', label: 'دکمه آموزش اتصال', example: 'آموزش اتصال' },
           { key: 'menu_apps', label: 'دکمه اپلیکیشن‌ها', example: 'اپلیکیشن‌ها' },
           { key: 'menu_support', label: 'دکمه پشتیبانی', example: 'پشتیبانی' },
-          { key: 'menu_cooperation', label: 'دکمه همکاری', example: 'همکاری' },
+          { key: 'menu_faq', label: 'دکمه سوالات متداول', example: 'سوالات متداول' },
           { key: 'menu_referral', label: 'دکمه دعوت دوستان', example: 'دعوت دوستان' },
         ],
         guideTitleLabel: 'عنوان راهنما',
@@ -1237,7 +1248,7 @@ export class CopyService {
         allowZeroPrice: 'در حالت عادی ذخیره‌سازی تعرفه یا بسته دلخواه با قیمت صفر مجاز نیست. تنها در شرایط آزمایشی یا تخفیف ۱۰۰٪ فعال کنید.',
         paymentCardLegacy: 'کارت پشتیبان قدیمی برای زمانی که هنوز هیچ کارتی در استخر کارت‌ها ثبت یا فعال نشده باشد.',
         supportHandle: 'شناسه یا لینک تلگرام پشتیبانی که به کاربران در بخش پشتیبانی نمایش داده می‌شود (مثلاً @support).',
-        coopHandle: 'شناسه یا لینک تلگرام بخش همکاری در فروش که در بخش همکاری نمایش داده می‌شود.',
+        faqManager: 'مدیریت تا ۲۰ سوال و پاسخ متداول برای نمایش در ربات و مینی‌اپ؛ همچنین از دستور /admin در تلگرام قابل مدیریت است.',
         trialEnabled: 'روشن یا خاموش کردن امکان دریافت تست رایگان توسط کاربران ربات و مینی‌اپ.',
         trialPolicyMode:
           'تعیین می‌کند کاربر در تست رایگان به سرویس پیش‌فرض متصل شود یا امکان انتخاب بین سرویس‌دهنده‌های فعال را داشته باشد.',

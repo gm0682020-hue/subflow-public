@@ -7,9 +7,18 @@ import type { AppDatabase } from '../db/index.js';
 import { freeTrials, orders, subscriptions } from '../db/schema.js';
 import { runImmediateTx } from '../db/tx.js';
 import type { ProviderRegistry } from '../providers/registry.js';
+import {
+  isPermanentUpstreamCode,
+  NO_MUTATION_UPSTREAM_CODES,
+} from '../providers/resilience.js';
 import type { ProviderSubscriptionResult } from '../providers/types.js';
 import type { CatalogService } from './catalog.service.js';
 import type { SettingsService } from './settings.service.js';
+
+export type ProvisionFailureKind =
+  | 'permanent_refundable'
+  | 'permanent_manual'
+  | 'transient_retryable';
 
 export type ProvisionResult =
   | {
@@ -17,8 +26,49 @@ export type ProvisionResult =
       order: typeof orders.$inferSelect;
       subscription: typeof subscriptions.$inferSelect;
     }
-  | { outcome: 'failed'; order: typeof orders.$inferSelect; error: string }
+  | {
+      outcome: 'failed';
+      order: typeof orders.$inferSelect;
+      error: string;
+      failureKind: ProvisionFailureKind;
+      reasonCode: string;
+    }
   | { outcome: 'not_claimable' };
+
+export function classifyProvisionFailure(err: unknown): {
+  failureKind: ProvisionFailureKind;
+  reasonCode: string;
+} {
+  if (err instanceof UsernameTakenError) {
+    return { failureKind: 'permanent_refundable', reasonCode: 'username_taken' };
+  }
+  if (err instanceof ProviderUnavailableError) {
+    if (isPermanentUpstreamCode(err.upstreamCode)) {
+      return { failureKind: 'permanent_refundable', reasonCode: err.upstreamCode };
+    }
+    return { failureKind: 'transient_retryable', reasonCode: err.upstreamCode || 'provider_unavailable' };
+  }
+  if (err instanceof Error) {
+    if (/AmbiguousRenewalError|manual confirmation required/i.test(err.message)) {
+      return { failureKind: 'permanent_manual', reasonCode: 'ambiguous_renewal' };
+    }
+    if (
+      /Product .* not found|Variant .* not found|Missing productId|Missing targetSubscriptionId|is not renewable/i.test(
+        err.message,
+      )
+    ) {
+      return { failureKind: 'permanent_refundable', reasonCode: 'invalid_order_config' };
+    }
+    if ('code' in err && (err as { code?: unknown }).code === 'PROVIDER_NOT_REGISTERED') {
+      return { failureKind: 'permanent_refundable', reasonCode: 'provider_not_registered' };
+    }
+  }
+  const httpStatus = (err as { status?: unknown } | null | undefined)?.status;
+  if (typeof httpStatus === 'number' && httpStatus >= 400 && httpStatus < 500 && httpStatus !== 429) {
+    return { failureKind: 'permanent_refundable', reasonCode: `upstream_http_${httpStatus}` };
+  }
+  return { failureKind: 'transient_retryable', reasonCode: 'provision_error' };
+}
 
 export class ProvisioningService {
   private readonly usernamePrefix: string;
@@ -71,30 +121,44 @@ export class ProvisioningService {
         .where(eq(orders.id, orderId))
         .run();
     });
+    const activeOrder: typeof orders.$inferSelect = {
+      ...claimed,
+      provisionAttempts: claimed.provisionAttempts + 1,
+    };
 
     try {
       const sub =
-        claimed.orderType === 'renew'
-          ? await this.provisionRenew(claimed)
-          : await this.provisionCreate(claimed);
+        activeOrder.orderType === 'renew'
+          ? await this.provisionRenew(activeOrder)
+          : await this.provisionCreate(activeOrder);
       return { outcome: 'completed', order: this.getOrder(orderId)!, subscription: sub };
     } catch (err) {
       const errMsg = scrubSecretString(
         err instanceof Error ? err.message : 'Provisioning failed',
       );
+      const { failureKind, reasonCode } = classifyProvisionFailure(err);
+      const now = Date.now();
+      const nextRetryAt = failureKind === 'transient_retryable' ? now + 20_000 : null;
       const failedOrder = runImmediateTx(this.sqlite, this.db, (txDb) => {
         return txDb
           .update(orders)
           .set({
             status: 'paid_provisioning_failed',
             lastError: errMsg.slice(0, 500),
-            updatedAt: Date.now(),
+            nextRetryAt,
+            updatedAt: now,
           })
           .where(eq(orders.id, orderId))
           .returning()
           .get();
       });
-      return { outcome: 'failed', order: failedOrder, error: errMsg };
+      return {
+        outcome: 'failed',
+        order: failedOrder,
+        error: errMsg,
+        failureKind,
+        reasonCode,
+      };
     }
   }
 
@@ -293,6 +357,12 @@ export class ProvisioningService {
 
     const spec = this.resolveOrderPlanSpecs(order);
     const adapter = this.registry.get(spec.providerKey);
+    if (adapter.isKillSwitched()) {
+      throw new ProviderUnavailableError(
+        'upstream_circuit_open',
+        `سرویس‌دهنده ${spec.providerKey} موقتاً توسط مدیریت متوقف شده است.`,
+      );
+    }
     const isTrial = order.orderType === 'trial';
     const effectivePrefix = this.getEffectiveUsernamePrefix();
     const username = order.desiredUsername?.trim()
@@ -459,6 +529,12 @@ export class ProvisioningService {
     const spec = this.resolveOrderPlanSpecs(order);
     const providerKey = existingSub.providerKey || spec.providerKey;
     const adapter = this.registry.get(providerKey);
+    if (adapter.isKillSwitched() && !order.renewalCheckpointJson && order.renewalAppliedAt === null) {
+      throw new ProviderUnavailableError(
+        'upstream_circuit_open',
+        `سرویس‌دهنده ${providerKey} موقتاً توسط مدیریت متوقف شده است.`,
+      );
+    }
 
     interface RenewalCheckpoint {
       inFlightStartedAt?: number;
@@ -602,8 +678,12 @@ export class ProvisioningService {
       } catch (err) {
         const httpStatus = (err as { status?: unknown } | null | undefined)?.status;
         const definiteNoMutation =
-          (err instanceof ProviderUnavailableError && err.upstreamCode === 'circuit_open') ||
-          (typeof httpStatus === 'number' && httpStatus >= 400 && httpStatus < 500);
+          (err instanceof ProviderUnavailableError &&
+            NO_MUTATION_UPSTREAM_CODES.has(err.upstreamCode)) ||
+          (typeof httpStatus === 'number' &&
+            httpStatus >= 400 &&
+            httpStatus < 500 &&
+            !(err instanceof ProviderUnavailableError));
         if (definiteNoMutation) {
           runImmediateTx(this.sqlite, this.db, (txDb) => {
             txDb

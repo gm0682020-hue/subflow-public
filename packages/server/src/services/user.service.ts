@@ -88,7 +88,11 @@ export type BotState =
         | 'referral_percent_edit'
         | 'reject_receipt'
         | 'underpay_receipt'
-        | 'retry_order_username';
+        | 'retry_order_username'
+        | 'faq_add_question'
+        | 'faq_add_answer'
+        | 'faq_edit_question'
+        | 'faq_edit_answer';
       targetId?: number;
       returnMsgId?: number;
       meta?: string;

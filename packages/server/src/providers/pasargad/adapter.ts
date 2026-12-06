@@ -22,7 +22,13 @@ function parseExpireMs(expire: string | number | null | undefined): number | nul
   if (typeof expire === 'number') {
     return expire > 1_000_000_000_000 ? expire : expire * 1000;
   }
-  const parsed = Date.parse(expire);
+  const trimmed = expire.trim();
+  if (!trimmed) return null;
+  const isoCandidate =
+    /^\d{4}-\d{2}-\d{2}T/.test(trimmed) && !/(?:Z|[+-]\d{2}:?\d{2})$/i.test(trimmed)
+      ? `${trimmed}Z`
+      : trimmed;
+  const parsed = Date.parse(isoCandidate);
   return Number.isNaN(parsed) ? null : parsed;
 }
 
@@ -92,7 +98,23 @@ export class PasarGuardAdapter implements VpnProviderAdapter {
 
   async checkUsernameAvailable(username: string): Promise<boolean> {
     const existing = await this.client.getUserByUsername(username);
-    return existing === null;
+    if (existing !== null) return false;
+    if (typeof this.client.listUsers === 'function') {
+      const target = username.trim().toLowerCase();
+      try {
+        const listed = await this.client.listUsers({
+          search: username,
+          limit: 25,
+          load_sub: false,
+        });
+        if (listed.users.some((u) => u.username.toLowerCase() === target)) {
+          return false;
+        }
+      } catch {
+        // Fallback when upstream query param search is restricted or slow
+      }
+    }
+    return true;
   }
 
   async createSubscription(input: ProviderCreateInput): Promise<ProviderSubscriptionResult> {
@@ -133,7 +155,7 @@ export class PasarGuardAdapter implements VpnProviderAdapter {
     } catch (err) {
       if (
         err instanceof PasarGuardApiError &&
-        (err.status === 409 || /already exists|duplicate/i.test(err.message))
+        (err.status === 409 || /already|duplicate|exists|taken|in use/i.test(err.message))
       ) {
         throw new UsernameTakenError();
       }
