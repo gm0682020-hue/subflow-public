@@ -22,7 +22,7 @@
   "devDependencies": {
     "@preact/preset-vite": "^2.9.3",
     "typescript": "^5.8.2",
-    "vite": "^6.2.1",
+    "vite": "^8.4.1",
     "vite-plugin-compression2": "^2.5.4"
   }
 }
