@@ -108,7 +108,9 @@ export interface MiniAppCopy {
     | 'maintenanceTitle'
     | 'minTopupPrefix'
     | 'faqTitle'
-    | 'faqEmpty',
+    | 'faqEmpty'
+    | 'trialQuotaRemaining'
+    | 'configNoticeTitle',
     string
   >;
   texts: {
@@ -164,10 +166,16 @@ export interface CatalogProduct {
 }
 
 export interface TrialOption {
-  productId: number;
+  productId: number | null;
+  providerKey: string;
   name: string;
+  claimedCount: number;
+  maxClaims: number;
+  remainingClaims: number;
   claimed: boolean;
   available: boolean;
+  volumeGb: number;
+  durationHours: number;
 }
 
 export interface ReferralSummary {
@@ -471,6 +479,8 @@ export const miniappApi = {
       outcome: string;
       orderId: number;
       subscription?: { id: number; label: string; subscriptionUrl: string };
+      configNotice?: string | null;
+      productDeliveryMessage?: string | null;
       walletBalance?: number;
     }>('/orders/wallet', {
       method: 'POST',
@@ -569,17 +579,24 @@ export const miniappApi = {
       method: 'POST',
     });
   },
-  claimTrial(productId?: number) {
+  claimTrial(opts?: { productId?: number; providerKey?: string }) {
+    const payload =
+      opts?.productId
+        ? { productId: opts.productId }
+        : opts?.providerKey
+          ? { providerKey: opts.providerKey }
+          : undefined;
     return apiFetch<{
       outcome: string;
       subscription?: { label: string; subscriptionUrl: string };
+      configNotice?: string | null;
       qrSvg?: string;
     }>('/trial', {
       method: 'POST',
-      ...(productId
+      ...(payload
         ? {
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ productId }),
+            body: JSON.stringify(payload),
           }
         : {}),
     });

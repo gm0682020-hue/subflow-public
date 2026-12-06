@@ -5,6 +5,19 @@
 All notable changes to SubFlow are documented in this file.
 This project follows [Semantic Versioning](https://semver.org/).
 
+## [1.1.0] - 2026-12-06
+
+### Added
+- **Subscription Config Inspector & Traffic Multiplier Notice:** Automatically fetches and parses generated subscription configs (`1×` normal vs `(x1.7)` tunnel servers) after purchase or trial delivery, notifies buyers about tunnel multiplier consumption, and supports optional per-panel and per-product custom post-delivery Telegram messages.
+- **Configurable Multi-Panel Free Trial Quotas:** Added global per-user trial cap (`trial_max_total_per_user`) and per-panel rules (`trial_provider_rules`: enable/disable toggle, max claims per user, custom GB/hours, custom button label, tunnel/service selection) across Bot, Mini App, and Web Admin Settings.
+- **Per-User Telegram Message History (`user_messages`):** Persists individual outgoing bot notifications/replies/warnings and manual DMs per user with delivery status (`sent` / `failed`), viewable directly inside User Details in Web Admin.
+- **Deposits vs In-App Transactions Split & Safe Deletion:** Separated Transactions tab into **Deposits & Top-Ups** vs **In-App Orders & Wallet Ledger** subtabs, plus audited transaction deletion (`DELETE /api/admin/transactions/:id`) with optional wallet balance adjustment guard.
+- **SQLite Backup Restore & Manual Upload with Automatic Latest-Build Schema Rebuild:** Added Web Admin controls and API endpoints (`POST /api/admin/system/backups/restore-latest`, `restore-file`, `restore-upload`) supporting `.db`, `.sqlite`, `.sqlite3`, and `.gz` backups, integrity checks, automatic pre-restore safety snapshots, and automatic migration + seeding to upgrade older backups to the latest build schema cleanly.
+- **In-Bot & Mini App FAQ System:** Replaced the Cooperation menu with a dynamic FAQ section supporting up to 20 customizable Q&A items per store managed from both Web Admin and Telegram `/admin` (`faq_items` defaults to `[]`).
+
+### Fixed
+- **SolidLayer Usage Accounting & Renewal Stability:** Fixed `SolidLayerAdapter` to subtract `reset_usage` from cumulative `total_usage`, and added full resilience against shared-reseller `UsernameTakenError`, automated retries (`AssuranceService`), and wallet auto-refund notifications.
+
 ## [1.0.0] - 2026-12-05
 
 ### Added

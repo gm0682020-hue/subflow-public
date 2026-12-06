@@ -3,6 +3,7 @@ import { InlineKeyboard, type Bot } from 'grammy';
 import type { AppDatabase } from '../db/index.js';
 import { auditLogs, campaigns, orders, subscriptions, users } from '../db/schema.js';
 import { logger } from '../core/logging/logger.js';
+import { runWithMessageKind } from './user-message.service.js';
 
 export type CampaignAudience =
   | 'all'
@@ -327,20 +328,24 @@ export class CampaignService {
           }
 
           try {
-            await this.bot.api.sendMessage(chatId, initial.messageText, {
-              parse_mode: 'HTML',
-              ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
-            });
+            await runWithMessageKind('campaign', () =>
+              this.bot.api.sendMessage(chatId, initial.messageText, {
+                parse_mode: 'HTML',
+                ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
+              }),
+            );
             sent++;
           } catch (err: unknown) {
             const retryAfter = getRetryAfterSeconds(err);
             if (retryAfter > 0 && retryAfter <= 60) {
               await new Promise((r) => setTimeout(r, (retryAfter + 1) * 1000));
               try {
-                await this.bot.api.sendMessage(chatId, initial.messageText, {
-                  parse_mode: 'HTML',
-                  ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
-                });
+                await runWithMessageKind('campaign', () =>
+                  this.bot.api.sendMessage(chatId, initial.messageText, {
+                    parse_mode: 'HTML',
+                    ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
+                  }),
+                );
                 sent++;
               } catch (retryErr: unknown) {
                 failed++;

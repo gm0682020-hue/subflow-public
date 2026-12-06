@@ -173,6 +173,7 @@ body {
 .banner {
   border-radius: 8px;
   padding: 10px 12px;
+  white-space: pre-line;
 }
 
 .badge-ok {

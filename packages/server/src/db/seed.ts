@@ -70,6 +70,9 @@ export const DEFAULT_SETTINGS: Record<string, unknown> = {
   trial_provider_config: { services: [] },
   trial_volume_gb: 1,
   trial_duration_hours: 24,
+  trial_max_total_per_user: 0,
+  trial_provider_rules: {},
+  provider_delivery_notices: {},
   trial_solidlayer_plan_config: { services: [] },
   trial_pasargad_plan_config: {
     group_ids: [1],

@@ -49,6 +49,50 @@ export type ConnectionGuideEntry = z.infer<typeof connectionGuideEntrySchema>;
 
 export const MAX_FAQ_ITEMS = 20;
 
+export const trialProviderRuleSchema = z.object({
+  enabled: z.boolean().default(true),
+  maxClaimsPerUser: z.number().int().min(0).max(20).default(1),
+  volumeGb: z.number().int().min(1).max(100).optional(),
+  durationHours: z.number().int().min(1).max(720).optional(),
+  displayLabel: z.string().trim().max(80).optional().default(''),
+});
+export type TrialProviderRule = z.infer<typeof trialProviderRuleSchema>;
+
+export function resolveTrialProviderRule(
+  cfg: {
+    trial_volume_gb: number;
+    trial_duration_hours: number;
+    trial_provider_rules?: Record<string, Partial<TrialProviderRule>>;
+  },
+  providerKey: string,
+): {
+  enabled: boolean;
+  maxClaimsPerUser: number;
+  volumeGb: number;
+  durationHours: number;
+  displayLabel: string;
+} {
+  const raw = cfg.trial_provider_rules?.[providerKey];
+  return {
+    enabled: raw?.enabled ?? true,
+    maxClaimsPerUser:
+      typeof raw?.maxClaimsPerUser === 'number' && Number.isInteger(raw.maxClaimsPerUser)
+        ? Math.max(0, Math.min(20, raw.maxClaimsPerUser))
+        : 1,
+    volumeGb:
+      typeof raw?.volumeGb === 'number' && Number.isInteger(raw.volumeGb) && raw.volumeGb >= 1
+        ? raw.volumeGb
+        : cfg.trial_volume_gb,
+    durationHours:
+      typeof raw?.durationHours === 'number' &&
+      Number.isInteger(raw.durationHours) &&
+      raw.durationHours >= 1
+        ? raw.durationHours
+        : cfg.trial_duration_hours,
+    displayLabel: typeof raw?.displayLabel === 'string' ? raw.displayLabel.trim() : '',
+  };
+}
+
 export const faqItemSchema = z.object({
   id: z.string().trim().min(1).max(32),
   question: z.string().trim().min(1).max(200),
@@ -198,6 +242,9 @@ export const runtimeSettingsSchema = z.object({
   trial_instance_configs: z.record(z.string(), z.record(z.string(), z.unknown())).default({}),
   trial_volume_gb: z.number().int().min(1).max(100),
   trial_duration_hours: z.number().int().min(1).max(720),
+  trial_max_total_per_user: z.number().int().min(0).max(100).default(0),
+  trial_provider_rules: z.record(z.string(), trialProviderRuleSchema).default({}),
+  provider_delivery_notices: z.record(z.string(), z.string().trim().max(600)).default({}),
   trial_solidlayer_plan_config: solidlayerPlanParamsSchema,
   trial_pasargad_plan_config: pasargadProviderConfigSchema.default({
     group_ids: [1],

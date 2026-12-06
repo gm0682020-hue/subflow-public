@@ -116,6 +116,19 @@ export interface AdminUiCopy {
     | 'backupBtn'
     | 'backupArchiveBtn'
     | 'backupDownloadBtn'
+    | 'backupRestoreTitle'
+    | 'backupRestoreDesc'
+    | 'backupRestoreLatestBtn'
+    | 'backupRestoreLatestLabel'
+    | 'backupRestoreUploadLabel'
+    | 'backupRestoreUploadBtn'
+    | 'backupRestoreRowBtn'
+    | 'backupRestoreNotSupported'
+    | 'backupRestoreConfirmLatest'
+    | 'backupRestoreConfirmFile'
+    | 'backupRestoreConfirmUpload'
+    | 'backupRestoreDonePrefix'
+    | 'backupRestoreColAction'
     | 'assuranceRunBtn'
     | 'chartsRevenueTitle'
     | 'chartsUsersTitle'
@@ -236,6 +249,13 @@ export interface AdminUiCopy {
     colTime: string;
     detailModalTitle: string;
     emptyList: string;
+    categoryAll: string;
+    categoryDeposits: string;
+    categoryInApp: string;
+    deleteBtn: string;
+    deleteConfirmTitle: string;
+    deleteAdjustBalanceCheck: string;
+    deletedOk: string;
     types: Record<string, string>;
   };
   panels: {
@@ -494,7 +514,9 @@ export interface AdminUiCopy {
     | 'deleteVariantConfirm'
     | 'newProductToggleBtn'
     | 'editingProductBanner'
-    | 'saveChangesBtn',
+    | 'saveChangesBtn'
+    | 'deliveryMessageLabel'
+    | 'deliveryMessageTip',
     string
   >;
   users: {
@@ -590,6 +612,12 @@ export interface AdminUiCopy {
     emptyList: string;
     referralCodeLabel: string;
     invitedCountLabel: string;
+    sentMessagesLabel: string;
+    loadMoreMessagesBtn: string;
+    noMessages: string;
+    messageSentBadge: string;
+    messageFailedBadge: string;
+    messageKinds: Record<string, string>;
   };
   settings: {
     introTitle: string;
@@ -693,6 +721,15 @@ export interface AdminUiCopy {
     trialVolumeGb: string;
     trialDurationHours: string;
     trialServices: string;
+    trialMaxTotalPerUser: string;
+    trialProviderEnabled: string;
+    trialProviderMaxClaims: string;
+    trialProviderVolumeGb: string;
+    trialProviderDurationHours: string;
+    trialProviderLabel: string;
+    trialTunnelsSection: string;
+    providerDeliveryNoticesTitle: string;
+    providerDeliveryNoticesHint: string;
     trialPrimaryPlanTitle: string;
     trialSecondaryPlanTitle: string;
     adminChatIds: string;
@@ -819,6 +856,8 @@ export interface AdminUiCopy {
     | 'trialProvider'
     | 'trialVolumeGb'
     | 'trialDurationHours'
+    | 'trialMaxTotalPerUser'
+    | 'providerDeliveryNotices'
     | 'trialServices'
     | 'adminChatIds'
     | 'clientAppsField'
@@ -1362,6 +1401,7 @@ export interface AdminProduct {
   customPricePerDayToman: number;
   customPricePerGbToman: number;
   providerConfig: Record<string, unknown>;
+  deliveryMessageFa?: string;
   sortOrder: number;
   isActive: boolean;
   variants: Array<{
@@ -1481,6 +1521,18 @@ export interface AdminOrderDetailPayload {
   } | null;
 }
 
+export interface AdminUserMessageRow {
+  id: number;
+  userId: number;
+  kind: string;
+  method: string;
+  text: string;
+  deliveryStatus: 'sent' | 'failed';
+  telegramMessageId: number | null;
+  errorMessage: string | null;
+  createdAt: number;
+}
+
 export interface AdminTransactionRow {
   id: number;
   userId: number;
@@ -1595,11 +1647,13 @@ export interface BackupDiagnosticsPayload {
   scannedDirs?: string[];
   permissionWarnings?: string[];
   lastStatus: Record<string, unknown> | null;
+  latestRestorable?: string | null;
   files: Array<{
     name: string;
-    category: 'scheduled' | 'pre-deploy' | 'manual';
+    category: 'scheduled' | 'pre-deploy' | 'pre-restore' | 'manual';
     sizeBytes: number;
     modifiedAtMs: number;
+    restorable?: boolean;
   }>;
   totalFiles: number;
   totalBackupBytes: number;
@@ -1608,6 +1662,27 @@ export interface BackupDiagnosticsPayload {
     walFileBytes: number;
     totalRows: number;
     tables: Array<{ name: string; rowCount: number }>;
+  };
+}
+
+export interface BackupRestoreResponse {
+  ok: true;
+  sourceType: 'latest' | 'file' | 'upload';
+  sourceName: string;
+  preRestoreBackupPath: string | null;
+  rebuiltToLatestBuild: true;
+  migrationsBefore: number;
+  migrationsAfter: number;
+  migrationsApplied: number;
+  swapScheduled: boolean;
+  counts: {
+    users: number;
+    orders: number;
+    subscriptions: number;
+    products: number;
+    panels: number;
+    transactions: number;
+    userMessages: number;
   };
 }
 
@@ -1620,7 +1695,8 @@ async function adminFetch<T>(path: string, init?: RequestInit): Promise<T> {
       headers.set('X-CSRF-Token', memoryCsrfToken);
     }
   }
-  if (init?.body && !headers.has('Content-Type')) {
+  const isFormData = typeof FormData !== 'undefined' && init?.body instanceof FormData;
+  if (init?.body && !isFormData && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
 
@@ -1895,6 +1971,23 @@ export const adminApi = {
   getBackupDiagnostics() {
     return adminFetch<{ backups: BackupDiagnosticsPayload }>('/system/backups');
   },
+  restoreLatestBackup() {
+    return adminFetch<BackupRestoreResponse>('/system/backups/restore-latest', { method: 'POST' });
+  },
+  restoreBackupFile(fileName: string) {
+    return adminFetch<BackupRestoreResponse>('/system/backups/restore-file', {
+      method: 'POST',
+      body: JSON.stringify({ fileName }),
+    });
+  },
+  uploadAndRestoreBackup(file: File) {
+    const fd = new FormData();
+    fd.append('file', file);
+    return adminFetch<BackupRestoreResponse>('/system/backups/restore-upload', {
+      method: 'POST',
+      body: fd,
+    });
+  },
   getPanels() {
     return adminFetch<{ panels: SafeProviderInstanceView[] }>('/panels');
   },
@@ -2064,6 +2157,7 @@ export const adminApi = {
   getTransactions(
     params: {
       q?: string;
+      category?: 'all' | 'deposits' | 'in_app';
       type?: string;
       userId?: number;
       minAmount?: number;
@@ -2077,6 +2171,7 @@ export const adminApi = {
   ) {
     const qs = new URLSearchParams();
     if (params.q?.trim()) qs.set('q', params.q.trim());
+    if (params.category && params.category !== 'all') qs.set('category', params.category);
     if (params.type) qs.set('type', params.type);
     if (params.userId) qs.set('userId', String(params.userId));
     if (params.minAmount) qs.set('minAmount', String(params.minAmount));
@@ -2105,6 +2200,15 @@ export const adminApi = {
         }>;
       };
     }>(`/transactions${suffix}`);
+  },
+  deleteTransaction(id: number, adjustBalance = false) {
+    return adminFetch<{ deleted: boolean; txId: number; balanceAfter: number | null }>(
+      `/transactions/${id}`,
+      {
+        method: 'DELETE',
+        body: JSON.stringify({ adjustBalance }),
+      },
+    );
   },
   getReceipts(status?: string, q?: string) {
     const qs = new URLSearchParams();
@@ -2492,7 +2596,14 @@ export const adminApi = {
         createdAt: number;
       }>;
       transactions: Array<{ id: number; type: string; amountToman: number; note: string | null; createdAt?: number }>;
+      messages?: AdminUserMessageRow[];
+      messagesTotal?: number;
     }>(`/users/${id}`);
+  },
+  getUserMessages(id: number, limit = 50, offset = 0) {
+    return adminFetch<{ messages: AdminUserMessageRow[]; total: number }>(
+      `/users/${id}/messages?limit=${limit}&offset=${offset}`,
+    );
   },
   banUser(id: number, isBanned: boolean) {
     return adminFetch(`/users/${id}/ban`, {

@@ -1,9 +1,15 @@
-import { and, asc, desc, eq, gte, lte, or, like, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, lte, or, like, sql, type SQL } from 'drizzle-orm';
 import type Database from 'better-sqlite3';
+import { AppError } from '../core/domain/errors.js';
 import type { WalletTxType } from '../core/domain/types.js';
 import type { AppDatabase } from '../db/index.js';
 import { auditLogs, users, walletTransactions } from '../db/schema.js';
 import { runImmediateTx } from '../db/tx.js';
+
+export type WalletTxCategory = 'all' | 'deposits' | 'in_app';
+
+const DEPOSIT_TX_TYPES: WalletTxType[] = ['receipt_topup', 'admin_credit', 'referral_commission'];
+const IN_APP_TX_TYPES: WalletTxType[] = ['order_debit', 'order_refund', 'admin_debit'];
 
 export type { WalletTxType };
 
@@ -43,6 +49,7 @@ export class WalletService {
   listAdminTransactions(
     params: {
       q?: string;
+      category?: WalletTxCategory;
       type?: WalletTxType | '';
       userId?: number;
       minAmount?: number;
@@ -58,6 +65,11 @@ export class WalletService {
     const offset = Math.max(0, params.offset ?? 0);
     const conds: SQL[] = [];
 
+    if (params.category === 'deposits') {
+      conds.push(inArray(walletTransactions.type, DEPOSIT_TX_TYPES));
+    } else if (params.category === 'in_app') {
+      conds.push(inArray(walletTransactions.type, IN_APP_TX_TYPES));
+    }
     if (params.type) {
       conds.push(eq(walletTransactions.type, params.type));
     }
@@ -283,6 +295,86 @@ export class WalletService {
       }
 
       return result;
+    });
+  }
+
+  deleteTransaction(
+    txId: number,
+    adminUserId: number,
+    opts: {
+      adjustBalance?: boolean;
+      ipAddress?: string;
+      userAgent?: string;
+    } = {},
+  ):
+    | { outcome: 'not_found' }
+    | { outcome: 'deleted'; deletedTx: typeof walletTransactions.$inferSelect; balanceAfter: number | null } {
+    return runImmediateTx(this.sqlite, this.db, (txDb) => {
+      const existing = txDb
+        .select()
+        .from(walletTransactions)
+        .where(eq(walletTransactions.id, txId))
+        .get();
+      if (!existing) {
+        return { outcome: 'not_found' as const };
+      }
+
+      const now = Date.now();
+      let balanceAfter: number | null = null;
+      const beforeUser = txDb.select().from(users).where(eq(users.id, existing.userId)).get();
+
+      if (opts.adjustBalance && beforeUser) {
+        const nextBalance = beforeUser.walletBalance - existing.amountToman;
+        if (nextBalance < 0) {
+          throw new AppError(
+            'INSUFFICIENT_BALANCE',
+            'بازگرداندن اثر این تراکنش باعث منفی شدن موجودی کاربر می‌شود. ابتدا فقط رکورد را حذف یا موجودی کاربر را دستی اصلاح کنید.',
+            409,
+          );
+        }
+        txDb
+          .update(users)
+          .set({ walletBalance: nextBalance, updatedAt: now })
+          .where(eq(users.id, existing.userId))
+          .run();
+        balanceAfter = nextBalance;
+      }
+
+      txDb.delete(walletTransactions).where(eq(walletTransactions.id, txId)).run();
+
+      txDb
+        .insert(auditLogs)
+        .values({
+          adminUserId,
+          action: 'wallet.tx_delete',
+          targetType: 'wallet_transaction',
+          targetId: String(txId),
+          ipAddress: opts.ipAddress ?? null,
+          userAgent: opts.userAgent ?? null,
+          beforeJson: JSON.stringify({
+            tx: existing,
+            walletBalance: beforeUser?.walletBalance ?? null,
+          }),
+          afterJson: JSON.stringify({
+            deleted: true,
+            walletBalance: balanceAfter ?? beforeUser?.walletBalance ?? null,
+          }),
+          payloadJson: JSON.stringify({
+            txId,
+            userId: existing.userId,
+            type: existing.type,
+            amountToman: existing.amountToman,
+            adjustBalance: Boolean(opts.adjustBalance),
+          }),
+          createdAt: now,
+        })
+        .run();
+
+      return {
+        outcome: 'deleted' as const,
+        deletedTx: existing,
+        balanceAfter,
+      };
     });
   }
 }

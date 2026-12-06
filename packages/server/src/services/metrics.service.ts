@@ -762,9 +762,10 @@ export class MetricsService {
 
     const files: Array<{
       name: string;
-      category: 'scheduled' | 'pre-deploy' | 'manual';
+      category: 'scheduled' | 'pre-deploy' | 'pre-restore' | 'manual';
       sizeBytes: number;
       modifiedAtMs: number;
+      restorable: boolean;
     }> = [];
     const seenPaths = new Set<string>();
     const permissionWarnings: string[] = [];
@@ -772,29 +773,43 @@ export class MetricsService {
     const scanDir = (
       dir: string,
       prefix: string,
-      cat: 'scheduled' | 'pre-deploy' | 'manual',
+      cat: 'scheduled' | 'pre-deploy' | 'pre-restore' | 'manual',
     ) => {
       try {
         for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          if (entry.isSymbolicLink()) continue;
           const full = path.join(dir, entry.name);
           if (seenPaths.has(full)) continue;
           seenPaths.add(full);
           if (entry.isDirectory()) {
-            const subCat: 'scheduled' | 'pre-deploy' | 'manual' =
-              entry.name.startsWith('pre-') ? 'pre-deploy' : cat;
+            const subCat: 'scheduled' | 'pre-deploy' | 'pre-restore' | 'manual' =
+              entry.name.startsWith('pre-restore')
+                ? 'pre-restore'
+                : entry.name.startsWith('pre-')
+                  ? 'pre-deploy'
+                  : entry.name === 'manual'
+                    ? 'manual'
+                    : cat;
             scanDir(full, prefix ? `${prefix}/${entry.name}` : entry.name, subCat);
-          } else if (entry.isFile() && /\.(db|sqlite|gz|enc)$/i.test(entry.name)) {
+          } else if (
+            entry.isFile() &&
+            /\.(db|sqlite|sqlite3|gz|enc)$/i.test(entry.name) &&
+            !/(\.pending-restore|-wal|-shm|-journal)$/i.test(entry.name)
+          ) {
             try {
               const st = fs.statSync(full);
-              const autoCat: 'scheduled' | 'pre-deploy' | 'manual' =
-                prefix.includes('pre-') || entry.name.includes('pre-')
-                  ? 'pre-deploy'
-                  : cat;
+              const autoCat: 'scheduled' | 'pre-deploy' | 'pre-restore' | 'manual' =
+                prefix.includes('pre-restore') || entry.name.includes('pre-restore')
+                  ? 'pre-restore'
+                  : prefix.includes('pre-') || entry.name.includes('pre-')
+                    ? 'pre-deploy'
+                    : cat;
               files.push({
                 name: prefix ? `${prefix}/${entry.name}` : entry.name,
                 category: autoCat,
                 sizeBytes: st.size,
                 modifiedAtMs: st.mtimeMs,
+                restorable: !/\.enc$/i.test(entry.name) && st.size >= 100,
               });
             } catch {
               permissionWarnings.push(full);

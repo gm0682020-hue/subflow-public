@@ -24,6 +24,10 @@ import { AppDeliveryService } from './services/app-delivery.service.js';
 import { AssuranceService } from './services/assurance.service.js';
 import { AuditService } from './services/audit.service.js';
 import { AuthService } from './services/auth.service.js';
+import {
+  applyPendingRestoreIfPresent,
+  BackupRestoreService,
+} from './services/backup-restore.service.js';
 import { CampaignService } from './services/campaign.service.js';
 import { CardPoolService } from './services/card-pool.service.js';
 import { CatalogService } from './services/catalog.service.js';
@@ -46,15 +50,24 @@ import { SystemLogService } from './services/system-log.service.js';
 import { SystemUpdateService } from './services/system-update.service.js';
 import { TelegramAdminService } from './services/telegram-admin.service.js';
 import { TrialService } from './services/trial.service.js';
+import {
+  installTelegramOutgoingLogger,
+  UserMessageService,
+} from './services/user-message.service.js';
 import { UserService } from './services/user.service.js';
 import { WalletService } from './services/wallet.service.js';
 import { createSetupHttpApp } from './setup/setup.routes.js';
 
-function buildRuntimeApp(env: AppEnv, envFilePath?: string) {
+function buildRuntimeApp(
+  env: AppEnv,
+  envFilePath?: string,
+  callbacks?: { scheduleDatabaseSwap?: (stagedCleanDbPath: string) => void },
+) {
+  applyPendingRestoreIfPresent(env.DATABASE_PATH);
   const conn = openDatabase(env.DATABASE_PATH);
   runMigrations(conn.db);
   const adminIds = parseAdminIdsList(env.ADMIN_IDS);
-  seedDatabase(conn.db, {
+  const seedOptions = {
     bootstrapAdminUsername: env.BOOTSTRAP_ADMIN_USERNAME || undefined,
     bootstrapAdminPassword: env.BOOTSTRAP_ADMIN_PASSWORD || undefined,
     bootstrapAdminTelegramId: env.BOOTSTRAP_ADMIN_TELEGRAM_ID,
@@ -64,7 +77,8 @@ function buildRuntimeApp(env: AppEnv, envFilePath?: string) {
     appTitle: env.APP_TITLE,
     usernamePrefix: env.USERNAME_PREFIX,
     defaultLocale: env.DEFAULT_LOCALE,
-  });
+  };
+  seedDatabase(conn.db, seedOptions);
   if (env.BOOTSTRAP_ADMIN_PASSWORD) {
     scrubEnvKeysIfWritable(envFilePath, ['BOOTSTRAP_ADMIN_PASSWORD']);
     delete process.env.BOOTSTRAP_ADMIN_PASSWORD;
@@ -80,6 +94,8 @@ function buildRuntimeApp(env: AppEnv, envFilePath?: string) {
 
   const telegramDispatcher = createTelegramDispatcher();
   const bot = createTelegramBot(env.TELEGRAM_BOT_TOKEN, telegramDispatcher);
+  const userMessageService = new UserMessageService(conn.db);
+  installTelegramOutgoingLogger(bot, userMessageService);
   const settingsService = new SettingsService(conn.db, {
     receiptArchiveChannelId: env.RECEIPT_ARCHIVE_CHANNEL_ID,
     adminAlertChannelId: env.ADMIN_ALERT_CHANNEL_ID,
@@ -179,6 +195,11 @@ function buildRuntimeApp(env: AppEnv, envFilePath?: string) {
   });
   const metricsService = new MetricsService(conn.db);
   const { dataDir, backupDir, backupStatusFile } = resolveBackupPaths(env);
+  const backupRestoreService = new BackupRestoreService(conn.sqlite, env.DATABASE_PATH, {
+    backupDir,
+    seedOptions,
+    scheduleDatabaseSwap: callbacks?.scheduleDatabaseSwap,
+  });
   const systemUpdateService = new SystemUpdateService({
     dataDir,
     envFilePath,
@@ -205,6 +226,10 @@ function buildRuntimeApp(env: AppEnv, envFilePath?: string) {
   notifierService.attachChannelService(channelService);
   notifierService.attachTelegramAdminService(telegramAdminService);
   notifierService.attachDb(conn.db);
+  notifierService.setUrlPolicy({
+    allowLoopback: env.ALLOW_LOCAL_PANEL_LOOPBACK,
+    blockedPorts: [env.PORT],
+  });
   notifierRef = notifierService;
   const assuranceService = new AssuranceService(
     conn.db,
@@ -251,6 +276,7 @@ function buildRuntimeApp(env: AppEnv, envFilePath?: string) {
     panelManagerService,
     authService,
     auditService,
+    backupRestoreService,
     settingsService,
     cardPoolService,
     metricsService,
@@ -261,6 +287,7 @@ function buildRuntimeApp(env: AppEnv, envFilePath?: string) {
     telegramAdminService,
     promoService,
     campaignService,
+    userMessageService,
     userService,
     catalogService,
     pricingService,
@@ -362,10 +389,48 @@ function main(): void {
   let closeRuntime: (() => void) | null = null;
   let host: string;
   let port: number;
+  let swapInProgress = false;
+
+  const makeDatabaseSwapScheduler = (targetEnv: AppEnv) => {
+    const scheduleDatabaseSwap = (stagedCleanDbPath: string): void => {
+      if (swapInProgress) {
+        throw new Error('Database restore swap is already in progress');
+      }
+      swapInProgress = true;
+      const pendingPath = `${targetEnv.DATABASE_PATH}.pending-restore`;
+      try {
+        fs.renameSync(stagedCleanDbPath, pendingPath);
+      } catch {
+        fs.copyFileSync(stagedCleanDbPath, pendingPath);
+        if (fs.existsSync(stagedCleanDbPath)) fs.unlinkSync(stagedCleanDbPath);
+      }
+      setTimeout(() => {
+        try {
+          closeRuntime?.();
+          applyPendingRestoreIfPresent(targetEnv.DATABASE_PATH);
+          const nextRuntime = buildRuntimeApp(targetEnv, envFilePath, { scheduleDatabaseSwap });
+          closeRuntime = nextRuntime.close;
+          activeFetch = (req) => nextRuntime.app.fetch(req);
+          logger.info('backup', 'SQLite database restored, upgraded to latest build, and reloaded', {
+            dbPath: targetEnv.DATABASE_PATH,
+            providersCount: nextRuntime.providersCount,
+          });
+        } catch (err) {
+          logger.error('backup', 'Fatal error reloading runtime after backup restore', { err });
+          process.exit(1);
+        } finally {
+          swapInProgress = false;
+        }
+      }, 150);
+    };
+    return scheduleDatabaseSwap;
+  };
 
   if (configured && !unlockSetup) {
     const env = loadEnv(process.env);
-    const runtime = buildRuntimeApp(env, envFilePath);
+    const runtime = buildRuntimeApp(env, envFilePath, {
+      scheduleDatabaseSwap: makeDatabaseSwapScheduler(env),
+    });
     activeFetch = (req) => runtime.app.fetch(req);
     closeRuntime = runtime.close;
     host = env.HOST;
@@ -412,7 +477,9 @@ function main(): void {
       allowLoopbackPanels: process.env.ALLOW_LOCAL_PANEL_LOOPBACK === 'true',
       blockedPorts: [setupEnv.PORT],
       onSetupCompleted: (nextEnv) => {
-        const runtime = buildRuntimeApp(nextEnv, envFilePath);
+        const runtime = buildRuntimeApp(nextEnv, envFilePath, {
+          scheduleDatabaseSwap: makeDatabaseSwapScheduler(nextEnv),
+        });
         closeRuntime = runtime.close;
         activeFetch = (req) => runtime.app.fetch(req);
         logger.info('boot', 'Transitioned from Setup Mode to live runtime mode', {

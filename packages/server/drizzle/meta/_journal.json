@@ -85,6 +85,13 @@
       "when": 1796510000000,
       "tag": "0011_renewal_idempotency_checkpoint",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1796600000000,
+      "tag": "0012_trial_quotas_and_provider_rules",
+      "breakpoints": true
     }
   ]
 }

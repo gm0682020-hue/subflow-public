@@ -100,6 +100,8 @@ export interface MiniAppCopyBundle {
     minTopupPrefix: string;
     faqTitle: string;
     faqEmpty: string;
+    trialQuotaRemaining: string;
+    configNoticeTitle: string;
   };
   texts: {
     welcome: string;
@@ -264,6 +266,8 @@ export class CopyService {
         minTopupPrefix: 'حداقل مبلغ شارژ',
         faqTitle: 'سوالات متداول',
         faqEmpty: 'هنوز سوالی ثبت نشده است.',
+        trialQuotaRemaining: 'باقی‌مانده',
+        configNoticeTitle: 'راهنمای کانفیگ‌ها و مصرف',
       },
       texts: {
         welcome: bot_texts.welcome,
@@ -432,6 +436,20 @@ export class CopyService {
         backupBtn: 'تست سلامت و بکاپ فوری',
         backupArchiveBtn: 'بکاپ و ارسال به کانال بایگانی',
         backupDownloadBtn: 'دانلود فایل بکاپ (.db)',
+        backupRestoreTitle: 'بازگردانی دیتابیس و ارتقا به آخرین بیلد',
+        backupRestoreDesc:
+          'می‌توانید آخرین بکاپ روی سرور را بازگردانی کنید یا فایل بکاپ دستی (.db / .sqlite / .gz) از نسخه‌های قبلی را آپلود نمایید؛ سیستم پیش از جایگزینی یک نسخه پشتیبان امن می‌گیرد، سلامت فایل را می‌سنجد و تمام ساختار دیتابیس و تنظیمات را به‌صورت خودکار مطابق آخرین بیلد بازسازی و به‌روزرسانی می‌کند.',
+        backupRestoreLatestBtn: 'بازگردانی از آخرین بکاپ سرور',
+        backupRestoreLatestLabel: 'آخرین بکاپ قابل بازگردانی',
+        backupRestoreUploadLabel: 'آپلود فایل بکاپ دستی (.db / .sqlite / .gz)',
+        backupRestoreUploadBtn: 'آپلود و بازگردانی طبق آخرین بیلد',
+        backupRestoreRowBtn: 'بازگردانی',
+        backupRestoreNotSupported: 'نیازمند رمزگشایی',
+        backupRestoreConfirmLatest: 'آیا مطمئن هستید که آخرین بکاپ سرور جایگزین دیتابیس فعلی شود؟ پیش از این کار نسخه امن گرفته می‌شود و ساختار مطابق آخرین بیلد بازسازی خواهد شد.',
+        backupRestoreConfirmFile: 'آیا مطمئن هستید که این فایل بکاپ جایگزین دیتابیس فعلی شود؟',
+        backupRestoreConfirmUpload: 'آیا مطمئن هستید که فایل انتخاب‌شده پس از بررسی سلامت و همگام‌سازی با آخرین بیلد، جایگزین دیتابیس فعلی شود؟',
+        backupRestoreDonePrefix: 'دیتابیس با موفقیت بازگردانی و با آخرین بیلد همگام شد',
+        backupRestoreColAction: 'عملیات',
         assuranceRunBtn: 'بررسی پنل‌ها و تحویل خودکار سفارش‌ها',
         chartsRevenueTitle: 'روند روزانه درآمد، هزینه و سود خالص',
         chartsUsersTitle: 'رشد کاربران و سفارش‌های روزانه',
@@ -567,6 +585,13 @@ export class CopyService {
         colTime: 'زمان',
         detailModalTitle: 'جزئیات تراکنش کیف پول',
         emptyList: 'تراکنشی با این فیلتر یافت نشد.',
+        categoryAll: 'همه تراکنش‌ها',
+        categoryDeposits: 'تراکنش‌های واریزی',
+        categoryInApp: 'تراکنش‌های درون‌برنامه‌ای',
+        deleteBtn: 'حذف',
+        deleteConfirmTitle: 'حذف تراکنش از دیتابیس',
+        deleteAdjustBalanceCheck: 'برگرداندن اثر مبلغ این تراکنش روی موجودی فعلی کیف‌پول کاربر',
+        deletedOk: 'تراکنش از دیتابیس حذف شد.',
         types: {
           receipt_topup: 'شارژ کیف پول (فیش بانکی)',
           order_debit: 'پرداخت سفارش از کیف پول',
@@ -883,6 +908,8 @@ export class CopyService {
         newProductToggleBtn: 'افزودن محصول جدید +',
         editingProductBanner: 'در حال ویرایش این محصول',
         saveChangesBtn: 'ذخیره تغییرات',
+        deliveryMessageLabel: 'پیام اختصاصی پس از تحویل این محصول (اختیاری)',
+        deliveryMessageTip: 'در صورت تکمیل، بلافاصله بعد از تحویل اشتراک این محصول، این پیام در تلگرام برای کاربر ارسال می‌شود (کاملاً اختیاری).',
       },
       users: {
         searchPlaceholder: 'جستجو با شناسه تلگرام یا @username',
@@ -977,6 +1004,26 @@ export class CopyService {
         emptyList: 'هیچ کاربری با این فیلتر یافت نشد.',
         referralCodeLabel: 'کد دعوت',
         invitedCountLabel: 'دعوت‌شده‌ها',
+        sentMessagesLabel: 'پیام‌های ارسال‌شده به کاربر',
+        loadMoreMessagesBtn: 'نمایش پیام‌های بیشتر',
+        noMessages: 'هنوز پیامی برای این کاربر ثبت نشده است.',
+        messageSentBadge: 'ارسال شد',
+        messageFailedBadge: 'ناموفق',
+        messageKinds: {
+          delivery: 'تحویل اشتراک',
+          config_notice: 'راهنمای کانفیگ',
+          product_delivery: 'پیام محصول',
+          refund: 'بازگشت وجه',
+          order_retry: 'تلاش مجدد سفارش',
+          manual_review: 'بررسی مدیریت',
+          receipt: 'وضعیت رسید',
+          reminder: 'یادآور انقضا/حجم',
+          admin_dm: 'پیام مستقیم ادمین',
+          campaign: 'پیام کمپین',
+          app_file: 'فایل اپلیکیشن',
+          system_notice: 'اعلان سیستمی',
+          bot_reply: 'پاسخ ربات',
+        },
       },
       settings: {
         introTitle: 'تنظیمات جامع سیستم، تست رایگان و عملیات',
@@ -1098,6 +1145,16 @@ export class CopyService {
         trialVolumeGb: 'حجم تست رایگان (گیگ)',
         trialDurationHours: 'مدت تست رایگان (ساعت)',
         trialServices: 'پیکربندی JSON پلن تست',
+        trialMaxTotalPerUser: 'سقف کل تست رایگان هر کاربر (۰ = بدون سقف جداگانه)',
+        trialProviderEnabled: 'مجاز برای تست رایگان',
+        trialProviderMaxClaims: 'سقف تعداد تست برای هر کاربر',
+        trialProviderVolumeGb: 'حجم تست این پنل (گیگ، اختیاری)',
+        trialProviderDurationHours: 'مدت تست این پنل (ساعت، اختیاری)',
+        trialProviderLabel: 'عنوان نمایشی دکمه (اختیاری)',
+        trialTunnelsSection: 'گروه‌ها / سرویس‌ها / اینباندهای مجاز (تونل‌ها)',
+        providerDeliveryNoticesTitle: 'یادداشت تکمیلی پس از خرید/تحویل برای هر پنل (اختیاری)',
+        providerDeliveryNoticesHint:
+          'ربات به‌طور خودکار کانفیگ‌ها و ضرایب مصرف (مثل x1.7) را شناسایی و به خریدار اعلام می‌کند؛ در صورت نیاز می‌توانید یادداشت تکمیلی اختصاصی هر پنل را هم اینجا بنویسید.',
         trialPrimaryPlanTitle: 'تنظیمات پلن تست سرویس‌دهنده اول',
         trialSecondaryPlanTitle: 'تنظیمات پلن تست سرویس‌دهنده دوم',
         adminChatIds: 'آیدی عددی ادمین‌ها برای دریافت رسید (با کاما)',
@@ -1255,6 +1312,8 @@ export class CopyService {
         trialProvider: 'ارائه‌دهنده پیش‌فرض برای صدور تست رایگان زمانی که سیاست روی «ارائه‌دهنده ثابت» است.',
         trialVolumeGb: 'حجم ترافیک اشتراک آزمایشی به گیگابایت.',
         trialDurationHours: 'مدت اعتبار اشتراک آزمایشی به ساعت.',
+        trialMaxTotalPerUser: 'حداکثر تعداد کل تست رایگانی که هر کاربر از تمام پنل‌ها می‌تواند دریافت کند (۰ یعنی فقط سهمیه هر پنل ملاک است).',
+        providerDeliveryNotices: 'متن تکمیلی اختیاری که در زمان تحویل اشتراک این پنل کنار راهنمای کانفیگ‌ها نمایش داده می‌شود.',
         trialServices: 'پیکربندی JSON سرویس/گروه برای تست رایگان (مثلاً {"services":[1]} یا {"group_ids":[1]}).',
         adminChatIds: 'آیدی عددی ادمین‌ها با کاما برای دریافت اعلان‌های سیستمی (رسیدهای واریزی فقط به کانال مدیریت تایید ارسال می‌شوند و پی‌وی ادمین‌ها اسپم نمی‌شود).',
         clientAppsField: 'برچسب، آیدی فایل تلگرام، لینک دانلود مستقیم و یادداشت اپلیکیشن برای هر سیستم‌عامل.',

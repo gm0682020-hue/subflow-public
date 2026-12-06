@@ -3,6 +3,7 @@ import {
   adminApi,
   type AdminUiCopy,
   type AdminUserListItem,
+  type AdminUserMessageRow,
   type ProviderCapabilityItem,
   type TelegramAdminEntry,
 } from '../api/client.js';
@@ -74,6 +75,8 @@ export interface AdminUserDetailPayload {
     note: string | null;
     createdAt?: number;
   }>;
+  messages?: AdminUserMessageRow[];
+  messagesTotal?: number;
 }
 
 export function UsersTab(props: {
@@ -126,6 +129,8 @@ export function UsersTab(props: {
   const [walletDelta, setWalletDelta] = useState('');
   const [walletReason, setWalletReason] = useState('');
   const [retryUsernames, setRetryUsernames] = useState<Record<number, string>>({});
+  const [extraMessages, setExtraMessages] = useState<AdminUserMessageRow[]>([]);
+  const [loadingMoreMessages, setLoadingMoreMessages] = useState(false);
   const [giftProductId, setGiftProductId] = useState<number>(props.products[0]?.id ?? 0);
   const [giftGb, setGiftGb] = useState('10');
   const [giftDays, setGiftDays] = useState('30');
@@ -197,7 +202,15 @@ export function UsersTab(props: {
     }
   };
 
+  useEffect(() => {
+    setExtraMessages([]);
+  }, [props.selectedUser?.user.id]);
+
   const uDetail = props.selectedUser;
+  const userMessages = uDetail
+    ? [...(uDetail.messages ?? []), ...extraMessages]
+    : [];
+  const totalUserMessages = uDetail?.messagesTotal ?? userMessages.length;
 
   return (
     <div class="stack-md">
@@ -976,6 +989,64 @@ export function UsersTab(props: {
                 </div>
               </div>
             )}
+
+            <div class="card stack-xs">
+              <div class="row-between">
+                <strong>{uiCopy.users.sentMessagesLabel}</strong>
+                <span class="badge mono">{fmtNum(totalUserMessages, loc)}</span>
+              </div>
+              {userMessages.length === 0 ? (
+                <span class="muted">{uiCopy.users.noMessages}</span>
+              ) : (
+                <div class="stack-xs">
+                  {userMessages.map((msg) => (
+                    <div key={msg.id} class="card stack-xs">
+                      <div class="row-between">
+                        <div class="row-wrap">
+                          <span class="badge">
+                            {uiCopy.users.messageKinds[msg.kind] ?? msg.kind}
+                          </span>
+                          <span
+                            class={`badge ${msg.deliveryStatus === 'sent' ? 'badge-ok' : 'badge-err'}`}
+                          >
+                            {msg.deliveryStatus === 'sent'
+                              ? uiCopy.users.messageSentBadge
+                              : uiCopy.users.messageFailedBadge}
+                          </span>
+                        </div>
+                        <span class="muted">{fmtTime(msg.createdAt, loc)}</span>
+                      </div>
+                      <div class="preline">{msg.text}</div>
+                      {msg.errorMessage && (
+                        <span class="muted ltr-code">{msg.errorMessage}</span>
+                      )}
+                    </div>
+                  ))}
+                  {userMessages.length < totalUserMessages && (
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      disabled={loadingMoreMessages}
+                      onClick={async () => {
+                        setLoadingMoreMessages(true);
+                        try {
+                          const res = await adminApi.getUserMessages(
+                            uDetail.user.id,
+                            50,
+                            userMessages.length,
+                          );
+                          setExtraMessages((prev) => [...prev, ...res.messages]);
+                        } finally {
+                          setLoadingMoreMessages(false);
+                        }
+                      }}
+                    >
+                      {uiCopy.users.loadMoreMessagesBtn}
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         )}
       </Modal>

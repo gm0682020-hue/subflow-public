@@ -192,40 +192,18 @@ export function createMiniAppRoutes(
   }
 
   function buildTrialOptions(userId: number) {
-    const settings = deps.settingsService.getAll();
-    const claimedProviders = deps.trialService.listActiveClaimedProviders(userId);
     const activeCatalog = deps.catalogService.listCatalog(true);
-
-    if (settings.trial_policy_mode !== 'choose_product') {
-      const targetKey =
-        settings.trial_provider_key ||
-        deps.registry.keys()[0] ||
-        activeCatalog[0]?.providerKey ||
-        '';
-      const matched = targetKey ? activeCatalog.find((p) => p.providerKey === targetKey) : undefined;
-      return [
-        {
-          productId: matched?.id ?? 0,
-          name: matched?.name ?? 'تست رایگان',
-          claimed: targetKey ? claimedProviders.includes(targetKey) : false,
-          available: Boolean(targetKey) && deps.registry.has(targetKey) && !deps.registry.isKillSwitched(targetKey),
-        },
-      ];
-    }
-
-    const seenProviders = new Set<string>();
-    const options: Array<{ productId: number; name: string; claimed: boolean; available: boolean }> = [];
-    for (const prod of activeCatalog) {
-      if (seenProviders.has(prod.providerKey)) continue;
-      seenProviders.add(prod.providerKey);
-      options.push({
-        productId: prod.id,
-        name: prod.name,
-        claimed: claimedProviders.includes(prod.providerKey),
-        available: !deps.registry.isKillSwitched(prod.providerKey),
-      });
-    }
-    return options;
+    const registeredKeys = deps.registry.keys();
+    const displayNames = new Map(
+      registeredKeys.map((k) => [k, deps.registry.get(k).capabilities.displayName]),
+    );
+    return deps.trialService.buildTrialOptionsForUser({
+      userId,
+      catalog: activeCatalog,
+      registeredProviderKeys: registeredKeys,
+      providerDisplayNames: displayNames,
+      isKillSwitched: (key) => deps.registry.isKillSwitched(key),
+    });
   }
 
   function buildBootstrapPayload(userId: number, clientCatalogEtag?: string) {
@@ -558,11 +536,20 @@ export function createMiniAppRoutes(
             : '✅ اشتراک شما با موفقیت فعال شد.',
           order.id,
         );
+        const configSummary = await deps.notifierService
+          .inspectDeliveryNotice(prov.subscription)
+          .catch(() => null);
+        const productDeliveryMessage = deps.notifierService.getProductDeliveryMessage({
+          orderId: order.id,
+          productId: prov.subscription.productId,
+        });
         const { providerKey: _pk, ...safeSub } = prov.subscription;
         return c.json({
           outcome: 'completed',
           orderId: order.id,
           subscription: safeSub,
+          configNotice: configSummary?.noticeText ?? null,
+          productDeliveryMessage,
           walletBalance: deps.walletService.getBalance(userId),
         });
       }
@@ -901,6 +888,7 @@ export function createMiniAppRoutes(
     const userId = c.get('userId');
     const body = (await c.req.json().catch(() => null)) as {
       productId?: unknown;
+      providerKey?: unknown;
     } | null;
     let preferredProviderKey: string | undefined;
     if (body?.productId !== undefined && body?.productId !== null) {
@@ -912,6 +900,12 @@ export function createMiniAppRoutes(
         return c.json({ error: { code: 'INVALID_PRODUCT', message: 'سرویس انتخاب‌شده فعال نیست.' } }, 400);
       }
       preferredProviderKey = prod.providerKey;
+    } else if (typeof body?.providerKey === 'string' && body.providerKey.trim()) {
+      const candidateKey = body.providerKey.trim();
+      if (!deps.registry.has(candidateKey)) {
+        return c.json({ error: { code: 'INVALID_PRODUCT', message: 'سرویس انتخاب‌شده یافت نشد.' } }, 400);
+      }
+      preferredProviderKey = candidateKey;
     }
     const res = await deps.trialService.claimFreeTrial(userId, preferredProviderKey);
     if (res.outcome === 'disabled') {
@@ -936,10 +930,14 @@ export function createMiniAppRoutes(
       res.subscription,
       '✅ تست رایگان شما با موفقیت فعال شد.',
     );
+    const configSummary = await deps.notifierService
+      .inspectDeliveryNotice(res.subscription)
+      .catch(() => null);
     const { providerKey: _pk, ...safeSub } = res.subscription;
     return c.json({
       outcome: 'completed',
       subscription: safeSub,
+      configNotice: configSummary?.noticeText ?? null,
       qrSvg: await deps.subscriptionService.generateQrSvg(res.subscription.subscriptionUrl),
     });
   });

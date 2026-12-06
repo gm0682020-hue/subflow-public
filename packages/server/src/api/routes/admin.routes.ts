@@ -24,6 +24,10 @@ import {
 } from '../../services/panel.service.js';
 import { executePanelEndpointSchema } from '../../providers/custom-http/schemas.js';
 import { SanaeiAdapter } from '../../providers/sanaei/adapter.js';
+import {
+  BackupRestoreError,
+  BackupRestoreService,
+} from '../../services/backup-restore.service.js';
 import { updatePromoSchema } from '../../services/promo.service.js';
 import {
   channelConfigSchema,
@@ -31,6 +35,8 @@ import {
   runtimeSettingsSchema,
   type RuntimeSettings,
 } from '../../services/settings.service.js';
+import { runWithMessageKind } from '../../services/user-message.service.js';
+import type { WalletTxCategory } from '../../services/wallet.service.js';
 import {
   ADMIN_SESSION_COOKIE,
   LEGACY_ADMIN_SESSION_COOKIE,
@@ -103,6 +109,9 @@ export function serializeAdminSettings(s: RuntimeSettings) {
     trial_instance_configs: s.trial_instance_configs,
     trial_volume_gb: s.trial_volume_gb,
     trial_duration_hours: s.trial_duration_hours,
+    trial_max_total_per_user: s.trial_max_total_per_user,
+    trial_provider_rules: s.trial_provider_rules,
+    provider_delivery_notices: s.provider_delivery_notices,
     trial_upstream_config: s.trial_solidlayer_plan_config,
     trial_secondary_plan_config: s.trial_pasargad_plan_config,
     trial_enabled: s.trial_enabled,
@@ -467,7 +476,16 @@ export function createAdminRoutes(
       backupDir: deps.backupDir,
       backupStatusFile: deps.backupStatusFile,
     });
-    return c.json({ backups });
+    const restoreSvc =
+      deps.backupRestoreService ??
+      new BackupRestoreService(deps.sqlite, deps.sqlite.name, { backupDir: deps.backupDir });
+    const latest = restoreSvc.findLatestAutoBackup();
+    return c.json({
+      backups: {
+        ...backups,
+        latestRestorable: latest?.name ?? null,
+      },
+    });
   });
 
   router.get('/providers', async (c) => {
@@ -1947,6 +1965,10 @@ export function createAdminRoutes(
     const orders = deps.orderService.listByUser(userId, 50);
     const receipts = deps.receiptService.listByUser(userId, 50);
     const hasActiveTrial = deps.trialService.hasActiveClaim(userId);
+    const msgPage = deps.userMessageService?.listByUser(userId, 50, 0) ?? {
+      messages: [],
+      total: 0,
+    };
     const tgAdmins = deps.telegramAdminService?.listAdmins() ?? [];
     const telegramAdminRecord = tgAdmins.find((a) => a.telegramUserId === userId && a.isActive === 1) ?? null;
     const completedPaid = orders.filter(
@@ -1970,7 +1992,23 @@ export function createAdminRoutes(
           completedPaid.length > 0 ? Math.round(totalSpentToman / completedPaid.length) : 0,
       },
       hasActiveTrial,
+      messages: msgPage.messages,
+      messagesTotal: msgPage.total,
     });
+  });
+
+  router.get('/users/:id/messages', (c) => {
+    const userId = parsePositiveId(c.req.param('id'));
+    if (!userId) return c.json({ error: { code: 'INVALID_ID', message: 'شناسه کاربر نامعتبر است.' } }, 400);
+    const user = deps.userService.getById(userId);
+    if (!user) return c.json({ error: { code: 'NOT_FOUND', message: 'کاربر یافت نشد.' } }, 404);
+    const limit = Math.min(200, Math.max(1, Number(c.req.query('limit') ?? 50)));
+    const offset = Math.max(0, Number(c.req.query('offset') ?? 0));
+    const page = deps.userMessageService?.listByUser(userId, limit, offset) ?? {
+      messages: [],
+      total: 0,
+    };
+    return c.json(page);
   });
 
   router.post('/users/:id/ban', async (c) => {
@@ -2125,7 +2163,9 @@ export function createAdminRoutes(
       return c.json({ error: { code: 'INVALID_PAYLOAD', message: 'متن پیام نمی‌تواند خالی باشد.' } }, 400);
     }
     try {
-      await deps.bot.api.sendMessage(userId, parsed.data.text);
+      await runWithMessageKind('admin_dm', () =>
+        deps.bot.api.sendMessage(userId, parsed.data.text),
+      );
       deps.auditService.record({
         adminUserId: c.get('admin').id,
         action: 'user.direct_message',
@@ -2171,10 +2211,13 @@ export function createAdminRoutes(
     const apisConfigured = enabledPanels.length > 0;
     const catalogConfigured = activeProducts.length > 0;
     const paymentsConfigured = activeCards.length > 0 || legacyCardConfigured;
+    const trialRulesConfigured = Object.values(s.trial_provider_rules ?? {}).some(
+      (r) => r.enabled !== false && (r.maxClaimsPerUser ?? 1) > 0,
+    );
     const trialConfigured =
       !s.trial_enabled ||
       Boolean(s.trial_provider_key.trim() && (apisConfigured || deps.registry.has(s.trial_provider_key))) ||
-      (s.trial_policy_mode === 'choose_product' && catalogConfigured);
+      (s.trial_policy_mode === 'choose_product' && (catalogConfigured || trialRulesConfigured));
 
     const steps = [
       { key: 'identity', done: identityConfigured, targetSubtab: 'setup' },
@@ -2618,6 +2661,9 @@ export function createAdminRoutes(
 
   router.get('/transactions', (c) => {
     const q = c.req.query('q') || undefined;
+    const categoryRaw = c.req.query('category');
+    const category: WalletTxCategory =
+      categoryRaw === 'deposits' || categoryRaw === 'in_app' ? categoryRaw : 'all';
     const type = (c.req.query('type') || undefined) as
       | 'receipt_topup'
       | 'order_debit'
@@ -2644,6 +2690,7 @@ export function createAdminRoutes(
     return c.json(
       deps.walletService.listAdminTransactions({
         q,
+        category,
         type,
         userId,
         minAmount,
@@ -2655,6 +2702,35 @@ export function createAdminRoutes(
         offset,
       }),
     );
+  });
+
+  router.delete('/transactions/:id', async (c) => {
+    const txId = parsePositiveId(c.req.param('id'));
+    if (!txId) {
+      return c.json({ error: { code: 'INVALID_ID', message: 'شناسه تراکنش نامعتبر است.' } }, 400);
+    }
+    const body = (await c.req.json().catch(() => null)) as { adjustBalance?: unknown } | null;
+    const adjustBalance =
+      body?.adjustBalance === true || c.req.query('adjustBalance') === 'true';
+    try {
+      const res = deps.walletService.deleteTransaction(txId, c.get('admin').id, {
+        adjustBalance,
+        ...extractReqMeta(c, trustProxy),
+      });
+      if (res.outcome === 'not_found') {
+        return c.json({ error: { code: 'NOT_FOUND', message: 'تراکنش مورد نظر یافت نشد.' } }, 404);
+      }
+      return c.json({
+        deleted: true,
+        txId,
+        balanceAfter: res.balanceAfter,
+      });
+    } catch (err) {
+      if (err instanceof AppError) {
+        return c.json({ error: { code: err.code, message: err.message } }, err.status as 400 | 409);
+      }
+      throw err;
+    }
   });
 
   // Bounded CSV exports with UTF-8 BOM & formula-injection escaping
@@ -2781,6 +2857,118 @@ export function createAdminRoutes(
       if (fs.existsSync(tmpPath)) {
         fs.unlinkSync(tmpPath);
       }
+    }
+  });
+
+  const getBackupRestoreService = () =>
+    deps.backupRestoreService ??
+    new BackupRestoreService(deps.sqlite, deps.sqlite.name, { backupDir: deps.backupDir });
+
+  router.post('/system/backups/restore-latest', async (c) => {
+    const meta = extractReqMeta(c, trustProxy);
+    const admin = c.get('admin');
+    try {
+      const result = await getBackupRestoreService().restoreFromLatest({
+        adminUserId: admin.id,
+        meta,
+      });
+      deps.auditService.record({
+        adminUserId: admin.id,
+        action: 'system.backup_restore',
+        targetType: 'database',
+        targetId: result.sourceName,
+        ...meta,
+        payload: {
+          sourceType: result.sourceType,
+          migrationsApplied: result.migrationsApplied,
+          preRestoreBackupPath: result.preRestoreBackupPath,
+        },
+      });
+      return c.json(result);
+    } catch (err) {
+      if (err instanceof BackupRestoreError) {
+        return c.json({ error: { code: err.code, message: err.message } }, err.statusCode);
+      }
+      throw err;
+    }
+  });
+
+  router.post('/system/backups/restore-file', async (c) => {
+    const parsed = z
+      .object({ fileName: z.string().trim().min(1).max(260) })
+      .safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: { code: 'INVALID_INPUT', message: 'نام فایل بکاپ نامعتبر است.' } }, 400);
+    }
+    const meta = extractReqMeta(c, trustProxy);
+    const admin = c.get('admin');
+    try {
+      const result = await getBackupRestoreService().restoreFromNamedFile({
+        fileName: parsed.data.fileName,
+        adminUserId: admin.id,
+        meta,
+      });
+      deps.auditService.record({
+        adminUserId: admin.id,
+        action: 'system.backup_restore',
+        targetType: 'database',
+        targetId: result.sourceName,
+        ...meta,
+        payload: {
+          sourceType: result.sourceType,
+          migrationsApplied: result.migrationsApplied,
+          preRestoreBackupPath: result.preRestoreBackupPath,
+        },
+      });
+      return c.json(result);
+    } catch (err) {
+      if (err instanceof BackupRestoreError) {
+        return c.json({ error: { code: err.code, message: err.message } }, err.statusCode);
+      }
+      throw err;
+    }
+  });
+
+  router.post('/system/backups/restore-upload', async (c) => {
+    const formData = await c.req.formData().catch(() => null);
+    if (!formData) {
+      return c.json({ error: { code: 'INVALID_FORM', message: 'فرمت ارسال فایل معتبر نیست.' } }, 400);
+    }
+    const uploaded = formData.get('file');
+    if (!(uploaded instanceof File)) {
+      return c.json({ error: { code: 'MISSING_FILE', message: 'فایل بکاپ انتخاب نشده است.' } }, 400);
+    }
+    if (uploaded.size > 128 * 1024 * 1024) {
+      return c.json({ error: { code: 'FILE_TOO_LARGE', message: 'حجم فایل بکاپ از سقف ۱۲۸ مگابایت بیشتر است.' } }, 413);
+    }
+    const bytes = Buffer.from(await uploaded.arrayBuffer());
+    const meta = extractReqMeta(c, trustProxy);
+    const admin = c.get('admin');
+    try {
+      const result = await getBackupRestoreService().restoreFromUploadedBuffer({
+        bytes,
+        fileName: uploaded.name || 'manual-backup.db',
+        adminUserId: admin.id,
+        meta,
+      });
+      deps.auditService.record({
+        adminUserId: admin.id,
+        action: 'system.backup_restore',
+        targetType: 'database',
+        targetId: result.sourceName,
+        ...meta,
+        payload: {
+          sourceType: result.sourceType,
+          migrationsApplied: result.migrationsApplied,
+          preRestoreBackupPath: result.preRestoreBackupPath,
+        },
+      });
+      return c.json(result);
+    } catch (err) {
+      if (err instanceof BackupRestoreError) {
+        return c.json({ error: { code: err.code, message: err.message } }, err.statusCode);
+      }
+      throw err;
     }
   });
 

@@ -113,6 +113,7 @@ export const products = sqliteTable(
     customPricePerDayToman: integer('custom_price_per_day_toman').notNull().default(0),
     customPricePerGbToman: integer('custom_price_per_gb_toman').notNull().default(0),
     providerConfigJson: text('provider_config_json').notNull().default('{}'),
+    deliveryMessageFa: text('delivery_message_fa'),
     sortOrder: integer('sort_order').notNull().default(0),
     isActive: integer('is_active').notNull().default(1),
     createdAt: integer('created_at').notNull(),
@@ -354,7 +355,7 @@ export const freeTrials = sqliteTable(
     resetByAdminId: integer('reset_by_admin_id'),
   },
   (table) => [
-    uniqueIndex('idx_free_trials_one_active_per_user_provider')
+    index('idx_free_trials_active_user_provider')
       .on(table.userId, table.providerKey)
       .where(sql`${table.resetAt} IS NULL`),
   ],
@@ -575,5 +576,25 @@ export const providerInstances = sqliteTable(
   (table) => [
     uniqueIndex('idx_provider_instances_key').on(table.instanceKey),
     index('idx_provider_instances_enabled').on(table.isEnabled, table.sortOrder),
+  ],
+);
+
+export const userMessages = sqliteTable(
+  'user_messages',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    userId: integer('user_id').notNull(),
+    kind: text('kind').notNull().default('bot_reply'),
+    method: text('method').notNull().default('sendMessage'),
+    text: text('text').notNull(),
+    deliveryStatus: text('delivery_status', { enum: ['sent', 'failed'] })
+      .notNull()
+      .default('sent'),
+    telegramMessageId: integer('telegram_message_id'),
+    errorMessage: text('error_message'),
+    createdAt: integer('created_at').notNull(),
+  },
+  (table) => [
+    index('idx_user_messages_user_created').on(table.userId, table.createdAt, table.id),
   ],
 );

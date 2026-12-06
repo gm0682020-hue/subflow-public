@@ -22,6 +22,7 @@ export function TransactionsTab(props: {
   const { uiCopy } = props;
   const loc = uiCopy.locale;
 
+  const [category, setCategory] = useState<'deposits' | 'in_app' | 'all'>('deposits');
   const [query, setQuery] = useState('');
   const [txType, setTxType] = useState('');
   const [userIdInput, setUserIdInput] = useState('');
@@ -31,6 +32,8 @@ export function TransactionsTab(props: {
   const [dateTo, setDateTo] = useState('');
   const [sortBy, setSortBy] = useState<'newest' | 'amount_desc' | 'amount_asc'>('newest');
   const [rows, setRows] = useState<AdminTransactionRow[]>([]);
+  const [deleteTarget, setDeleteTarget] = useState<AdminTransactionRow | null>(null);
+  const [deleteAdjustBalance, setDeleteAdjustBalance] = useState(false);
   const [summary, setSummary] = useState<{
     totalCount: number;
     totalCreditsToman: number;
@@ -67,6 +70,7 @@ export function TransactionsTab(props: {
       const nextOffset = append ? rows.length : 0;
       const res = await adminApi.getTransactions({
         q: query.trim() || undefined,
+        category,
         type: txType || undefined,
         userId: Number.isInteger(uidNum) && uidNum > 0 ? uidNum : undefined,
         minAmount: Number.isFinite(minNum) && minNum > 0 ? minNum : undefined,
@@ -88,7 +92,34 @@ export function TransactionsTab(props: {
 
   useEffect(() => {
     void load(false);
-  }, [txType, sortBy]);
+  }, [category, txType, sortBy]);
+
+  const scopedTypeEntries = Object.entries(uiCopy.transactions.types).filter(([k]) => {
+    if (category === 'deposits') {
+      return k === 'receipt_topup' || k === 'admin_credit' || k === 'referral_commission';
+    }
+    if (category === 'in_app') {
+      return k === 'order_debit' || k === 'order_refund' || k === 'admin_debit';
+    }
+    return true;
+  });
+
+  const handleConfirmDeleteTx = async () => {
+    if (!deleteTarget) return;
+    setLoading(true);
+    try {
+      await adminApi.deleteTransaction(deleteTarget.id, deleteAdjustBalance);
+      if (selectedTx?.id === deleteTarget.id) setSelectedTx(null);
+      setDeleteTarget(null);
+      setDeleteAdjustBalance(false);
+      props.setFeedback(uiCopy.transactions.deletedOk);
+      await load(false);
+    } catch (err) {
+      props.setFeedback(err instanceof Error ? err.message : 'Error', true);
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const byTypeList = summary.byType ?? [];
   const totalAbsByType = byTypeList.reduce((acc, item) => acc + item.absAmountToman, 0);
@@ -108,6 +139,39 @@ export function TransactionsTab(props: {
         >
           {uiCopy.users.exportLedgerCsvBtn}
         </a>
+      </div>
+
+      <div class="subtab-bar">
+        <button
+          type="button"
+          class={`btn btn-sm ${category === 'deposits' ? 'btn-primary' : ''}`}
+          onClick={() => {
+            setCategory('deposits');
+            setTxType('');
+          }}
+        >
+          {uiCopy.transactions.categoryDeposits}
+        </button>
+        <button
+          type="button"
+          class={`btn btn-sm ${category === 'in_app' ? 'btn-primary' : ''}`}
+          onClick={() => {
+            setCategory('in_app');
+            setTxType('');
+          }}
+        >
+          {uiCopy.transactions.categoryInApp}
+        </button>
+        <button
+          type="button"
+          class={`btn btn-sm ${category === 'all' ? 'btn-primary' : ''}`}
+          onClick={() => {
+            setCategory('all');
+            setTxType('');
+          }}
+        >
+          {uiCopy.transactions.categoryAll}
+        </button>
       </div>
 
       <div class="kpi-strip">
@@ -185,7 +249,7 @@ export function TransactionsTab(props: {
               onChange={(e) => setTxType((e.target as HTMLSelectElement).value)}
             >
               <option value="">{uiCopy.transactions.typeAll}</option>
-              {Object.entries(uiCopy.transactions.types).map(([k, v]) => (
+              {scopedTypeEntries.map(([k, v]) => (
                 <option key={k} value={k}>
                   {v}
                 </option>
@@ -271,6 +335,7 @@ export function TransactionsTab(props: {
                 <th>{uiCopy.transactions.colRef}</th>
                 <th>{uiCopy.transactions.colNote}</th>
                 <th>{uiCopy.transactions.colTime}</th>
+                <th>{uiCopy.cards.colActions}</th>
               </tr>
             </thead>
             <tbody>
@@ -318,11 +383,23 @@ export function TransactionsTab(props: {
                   </td>
                   <td>{tx.note ?? '—'}</td>
                   <td>{fmtTime(tx.createdAt, loc)}</td>
+                  <td>
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-danger"
+                      onClick={() => {
+                        setDeleteTarget(tx);
+                        setDeleteAdjustBalance(false);
+                      }}
+                    >
+                      {uiCopy.transactions.deleteBtn}
+                    </button>
+                  </td>
                 </tr>
               ))}
               {rows.length === 0 && (
                 <tr>
-                  <td colSpan={8}>
+                  <td colSpan={9}>
                     <div class="empty-box">{uiCopy.transactions.emptyList}</div>
                   </td>
                 </tr>
@@ -349,7 +426,40 @@ export function TransactionsTab(props: {
       >
         {selectedTx && (
           <div class="stack-sm">
-            <div class="kpi-strip">
+            <div class="subtab-bar">
+        <button
+          type="button"
+          class={`btn btn-sm ${category === 'deposits' ? 'btn-primary' : ''}`}
+          onClick={() => {
+            setCategory('deposits');
+            setTxType('');
+          }}
+        >
+          {uiCopy.transactions.categoryDeposits}
+        </button>
+        <button
+          type="button"
+          class={`btn btn-sm ${category === 'in_app' ? 'btn-primary' : ''}`}
+          onClick={() => {
+            setCategory('in_app');
+            setTxType('');
+          }}
+        >
+          {uiCopy.transactions.categoryInApp}
+        </button>
+        <button
+          type="button"
+          class={`btn btn-sm ${category === 'all' ? 'btn-primary' : ''}`}
+          onClick={() => {
+            setCategory('all');
+            setTxType('');
+          }}
+        >
+          {uiCopy.transactions.categoryAll}
+        </button>
+      </div>
+
+      <div class="kpi-strip">
               <div class="kpi">
                 <span class="muted">{uiCopy.transactions.colType}</span>
                 <strong>{uiCopy.transactions.types[selectedTx.type] ?? selectedTx.type}</strong>
@@ -393,6 +503,53 @@ export function TransactionsTab(props: {
                   <bdi dir="ltr">{`#${selectedTx.referenceId}`}</bdi>
                 </button>
               )}
+              <button
+                type="button"
+                class="btn btn-sm btn-danger"
+                onClick={() => {
+                  setDeleteTarget(selectedTx);
+                  setDeleteAdjustBalance(false);
+                }}
+              >
+                {uiCopy.transactions.deleteBtn}
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      <Modal
+        open={deleteTarget !== null}
+        onClose={() => setDeleteTarget(null)}
+        title={deleteTarget ? `${uiCopy.transactions.deleteConfirmTitle} #${deleteTarget.id}` : ''}
+        closeLabel={uiCopy.common.closeModal}
+      >
+        {deleteTarget && (
+          <div class="stack-sm">
+            <div class="row-between">
+              <span>{uiCopy.transactions.types[deleteTarget.type] ?? deleteTarget.type}</span>
+              <strong class="num">{`${fmtNum(deleteTarget.amountToman, loc)} ${uiCopy.toman}`}</strong>
+            </div>
+            <label class="row-inline">
+              <input
+                type="checkbox"
+                checked={deleteAdjustBalance}
+                onChange={(e) => setDeleteAdjustBalance((e.target as HTMLInputElement).checked)}
+              />
+              <span>{uiCopy.transactions.deleteAdjustBalanceCheck}</span>
+            </label>
+            <div class="row-wrap">
+              <button
+                type="button"
+                class="btn btn-danger"
+                disabled={loading}
+                onClick={() => void handleConfirmDeleteTx()}
+              >
+                {uiCopy.transactions.deleteBtn}
+              </button>
+              <button type="button" class="btn" onClick={() => setDeleteTarget(null)}>
+                {uiCopy.catalog.cancel}
+              </button>
             </div>
           </div>
         )}

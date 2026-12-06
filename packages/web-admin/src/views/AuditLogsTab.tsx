@@ -64,6 +64,8 @@ export function AuditLogsTab(props: {
   const [showAllSys, setShowAllSys] = useState(false);
   const [showAllAudit, setShowAllAudit] = useState(false);
   const [backupBusy, setBackupBusy] = useState(false);
+  const [restoreFile, setRestoreFile] = useState<File | null>(null);
+  const [uploadInputKey, setUploadInputKey] = useState(0);
   const sysSlice = showAllSys ? props.systemLogs : props.systemLogs.slice(0, 30);
   const auditSlice = showAllAudit ? props.auditLogs : props.auditLogs.slice(0, 30);
 
@@ -81,6 +83,67 @@ export function AuditLogsTab(props: {
         `${uiCopy.statusFeedback.actionOk} (${r.integrity}, ${formatBytes(r.sizeBytes, loc)})`,
       );
       await props.onReloadDatabase();
+    } catch (err) {
+      props.setFeedback(err instanceof Error ? err.message : 'Error', true);
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const finishRestoreSuccess = async (r: {
+    sourceName: string;
+    migrationsApplied: number;
+    counts: { users: number; orders: number };
+    swapScheduled: boolean;
+  }) => {
+    props.setFeedback(
+      `${uiCopy.metrics.backupRestoreDonePrefix}: ${r.sourceName} (+${fmtNum(r.migrationsApplied, loc)}, ${fmtNum(r.counts.users, loc)})`,
+    );
+    if (r.swapScheduled) {
+      await new Promise((resolve) => setTimeout(resolve, 600));
+    }
+    try {
+      await props.onReloadDatabase();
+    } catch {
+      window.location.reload();
+    }
+  };
+
+  const handleRestoreLatest = async () => {
+    if (!window.confirm(uiCopy.metrics.backupRestoreConfirmLatest)) return;
+    setBackupBusy(true);
+    try {
+      const r = await adminApi.restoreLatestBackup();
+      await finishRestoreSuccess(r);
+    } catch (err) {
+      props.setFeedback(err instanceof Error ? err.message : 'Error', true);
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const handleRestoreNamedFile = async (fileName: string) => {
+    if (!window.confirm(`${uiCopy.metrics.backupRestoreConfirmFile} (${fileName})`)) return;
+    setBackupBusy(true);
+    try {
+      const r = await adminApi.restoreBackupFile(fileName);
+      await finishRestoreSuccess(r);
+    } catch (err) {
+      props.setFeedback(err instanceof Error ? err.message : 'Error', true);
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const handleUploadRestore = async () => {
+    if (!restoreFile) return;
+    if (!window.confirm(`${uiCopy.metrics.backupRestoreConfirmUpload} (${restoreFile.name})`)) return;
+    setBackupBusy(true);
+    try {
+      const r = await adminApi.uploadAndRestoreBackup(restoreFile);
+      setRestoreFile(null);
+      setUploadInputKey((k) => k + 1);
+      await finishRestoreSuccess(r);
     } catch (err) {
       props.setFeedback(err instanceof Error ? err.message : 'Error', true);
     } finally {
@@ -434,6 +497,49 @@ export function AuditLogsTab(props: {
                   </div>
                 )}
 
+                <div class="card stack-sm">
+                  <strong>{uiCopy.metrics.backupRestoreTitle}</strong>
+                  <p class="muted">{uiCopy.metrics.backupRestoreDesc}</p>
+                  <div class="row-wrap">
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-danger"
+                      disabled={backupBusy || !props.backups.latestRestorable}
+                      onClick={() => void handleRestoreLatest()}
+                    >
+                      {uiCopy.metrics.backupRestoreLatestBtn}
+                    </button>
+                    {props.backups.latestRestorable && (
+                      <span class="badge">
+                        {`${uiCopy.metrics.backupRestoreLatestLabel}: `}
+                        <bdi dir="ltr" class="mono">
+                          {props.backups.latestRestorable}
+                        </bdi>
+                      </span>
+                    )}
+                  </div>
+                  <div class="row-wrap">
+                    <label class="stack-xs">
+                      <span class="muted">{uiCopy.metrics.backupRestoreUploadLabel}</span>
+                      <input
+                        key={uploadInputKey}
+                        type="file"
+                        accept=".db,.sqlite,.sqlite3,.gz"
+                        disabled={backupBusy}
+                        onChange={(e) => setRestoreFile(e.currentTarget.files?.[0] ?? null)}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-primary"
+                      disabled={backupBusy || !restoreFile}
+                      onClick={() => void handleUploadRestore()}
+                    >
+                      {uiCopy.metrics.backupRestoreUploadBtn}
+                    </button>
+                  </div>
+                </div>
+
                 {props.backups.files.length > 0 ? (
                   <div class="table-scroll">
                     <table class="table">
@@ -443,23 +549,41 @@ export function AuditLogsTab(props: {
                           <th>{uiCopy.metrics.colCategory}</th>
                           <th>{uiCopy.metrics.dbSizeLabel}</th>
                           <th>{uiCopy.audit.time}</th>
+                          <th>{uiCopy.metrics.backupRestoreColAction}</th>
                         </tr>
                       </thead>
                       <tbody>
-                        {props.backups.files.map((f) => (
-                          <tr key={f.name}>
-                            <td>
-                              <bdi dir="ltr" class="mono">
-                                {f.name}
-                              </bdi>
-                            </td>
-                            <td>
-                              <span class="badge">{f.category}</span>
-                            </td>
-                            <td class="num">{formatBytes(f.sizeBytes, loc)}</td>
-                            <td>{fmtTime(f.modifiedAtMs, loc)}</td>
-                          </tr>
-                        ))}
+                        {props.backups.files.map((f) => {
+                          const canRestore = f.restorable !== false && !/\.enc$/i.test(f.name);
+                          return (
+                            <tr key={f.name}>
+                              <td>
+                                <bdi dir="ltr" class="mono">
+                                  {f.name}
+                                </bdi>
+                              </td>
+                              <td>
+                                <span class="badge">{f.category}</span>
+                              </td>
+                              <td class="num">{formatBytes(f.sizeBytes, loc)}</td>
+                              <td>{fmtTime(f.modifiedAtMs, loc)}</td>
+                              <td>
+                                {canRestore ? (
+                                  <button
+                                    type="button"
+                                    class="btn btn-sm"
+                                    disabled={backupBusy}
+                                    onClick={() => void handleRestoreNamedFile(f.name)}
+                                  >
+                                    {uiCopy.metrics.backupRestoreRowBtn}
+                                  </button>
+                                ) : (
+                                  <span class="badge muted">{uiCopy.metrics.backupRestoreNotSupported}</span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>

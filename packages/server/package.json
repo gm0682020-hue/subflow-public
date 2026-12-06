@@ -1,6 +1,6 @@
 {
   "name": "@subflow/server",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "SubFlow backend server, Telegram bot, SQLite WAL store & upstream panel adapters",
   "license": "MIT",
   "author": "mamad pour",

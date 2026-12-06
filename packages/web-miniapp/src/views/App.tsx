@@ -379,7 +379,7 @@ export function App(props: { initialData: BootstrapPayload }) {
         walletCheckoutKeyRef.current = { sig: checkoutSig, key: crypto.randomUUID() };
       }
 
-      await miniappApi.payWithWallet({
+      const payRes = await miniappApi.payWithWallet({
         orderType,
         variantId: selectedPlan.variantId,
         productId: selectedPlan.variantId ? undefined : selectedPlan.productId,
@@ -393,6 +393,12 @@ export function App(props: { initialData: BootstrapPayload }) {
         idempotencyKey: walletCheckoutKeyRef.current.key,
       });
       walletCheckoutKeyRef.current = null;
+      const noticeParts = [payRes.configNotice, payRes.productDeliveryMessage].filter(
+        (x): x is string => Boolean(x && x.trim()),
+      );
+      if (noticeParts.length > 0) {
+        setStatusMsg(noticeParts.join('\n\n'));
+      }
       await refreshBootstrap();
       await navigate('subs');
     } catch (err) {
@@ -490,16 +496,18 @@ export function App(props: { initialData: BootstrapPayload }) {
     }
   };
 
-  const handleTrialClaim = async (productId?: number) => {
+  const handleTrialClaim = async (productId?: number, providerKey?: string) => {
     if (inFlightActionRef.current || busy) return;
     inFlightActionRef.current = true;
     setBusy(true);
     setErrorMsg(null);
     setStatusMsg(null);
     try {
-      const res = await miniappApi.claimTrial(productId);
+      const res = await miniappApi.claimTrial({ productId, providerKey });
       if (res.outcome === 'completed') {
-        setStatusMsg(copy.labels.trialSuccess);
+        setStatusMsg(
+          res.configNotice ? `${copy.labels.trialSuccess}\n\n${res.configNotice}` : copy.labels.trialSuccess,
+        );
         await refreshBootstrap();
         await navigate('subs');
       }

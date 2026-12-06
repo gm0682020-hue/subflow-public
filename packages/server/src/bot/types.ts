@@ -5,6 +5,7 @@ import type { AppDeliveryService } from '../services/app-delivery.service.js';
 import type { AssuranceService } from '../services/assurance.service.js';
 import type { AuditService } from '../services/audit.service.js';
 import type { AuthService } from '../services/auth.service.js';
+import type { BackupRestoreService } from '../services/backup-restore.service.js';
 import type { CardPoolService } from '../services/card-pool.service.js';
 import type { CatalogService } from '../services/catalog.service.js';
 import type { ChannelService } from '../services/channel.service.js';
@@ -26,6 +27,7 @@ import type { SystemLogService } from '../services/system-log.service.js';
 import type { SystemUpdateService } from '../services/system-update.service.js';
 import type { TelegramAdminService } from '../services/telegram-admin.service.js';
 import type { TrialService } from '../services/trial.service.js';
+import type { UserMessageService } from '../services/user-message.service.js';
 import type { UserService } from '../services/user.service.js';
 import type { WalletService } from '../services/wallet.service.js';
 
@@ -35,6 +37,7 @@ export interface AppServices {
   panelManagerService?: PanelManagerService;
   authService: AuthService;
   auditService: AuditService;
+  backupRestoreService?: BackupRestoreService;
   settingsService: SettingsService;
   channelService: ChannelService;
   cardPoolService?: CardPoolService;
@@ -45,6 +48,7 @@ export interface AppServices {
   telegramAdminService?: TelegramAdminService;
   promoService?: PromoService;
   campaignService?: CampaignService;
+  userMessageService?: UserMessageService;
   userService: UserService;
   catalogService: CatalogService;
   pricingService: PricingService;

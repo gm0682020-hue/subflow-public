@@ -1122,6 +1122,10 @@ body {
   color: var(--accent);
   text-decoration: underline;
 }
+.preline {
+  white-space: pre-line;
+  word-break: break-word;
+}
 
 @media (prefers-reduced-motion: reduce) {
   *,

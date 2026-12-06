@@ -57,53 +57,74 @@ export async function handleTrialClaim(
     return;
   }
 
-  const claimedProviders = deps.trialService.listActiveClaimedProviders(userId);
   const activeCatalog = deps.catalogService.listCatalog(true);
+  const registeredKeys = deps.registry.keys();
+  const displayNames = new Map(
+    registeredKeys.map((k) => [k, deps.registry.get(k).capabilities.displayName]),
+  );
+  const options = deps.trialService.buildTrialOptionsForUser({
+    userId,
+    catalog: activeCatalog,
+    registeredProviderKeys: registeredKeys,
+    providerDisplayNames: displayNames,
+    isKillSwitched: (key) => deps.registry.isKillSwitched(key),
+  });
 
-  if (cfg.trial_policy_mode === 'choose_product' && activeCatalog.length > 0) {
-    const options: Array<{ id: number; name: string; claimed: boolean; available: boolean }> = [];
-    for (const prod of activeCatalog) {
-      options.push({
-        id: prod.id,
-        name: prod.name,
-        claimed: claimedProviders.includes(prod.providerKey),
-        available: !deps.registry.isKillSwitched(prod.providerKey),
-      });
+  if (cfg.trial_policy_mode === 'choose_product') {
+    if (options.length === 0) {
+      const kb = new InlineKeyboard();
+      addStyledInlineButton(kb, '⬅️ بازگشت', 'nav:home');
+      await replyFn('در حال حاضر سرویسی برای تست رایگان فعال نیست.', kb);
+      return;
     }
 
     const kb = new InlineKeyboard();
     for (const opt of options) {
+      const specText = `${opt.volumeGb} گیگ • ${opt.durationHours} ساعت`;
       if (opt.claimed) {
-        addStyledInlineButton(kb, `✅ ${opt.name} (دریافت شده)`, `trial:claimed:${opt.id}`);
+        const countTag = opt.maxClaims > 1 ? ` (${opt.claimedCount}/${opt.maxClaims})` : '';
+        addStyledInlineButton(
+          kb,
+          `✅ ${opt.name}${countTag} (دریافت شده)`,
+          opt.productId ? `trial:claimed:${opt.productId}` : `trial:claimed:0`,
+        );
       } else if (!opt.available) {
-        addStyledInlineButton(kb, `⏸ ${opt.name} (موقتاً متوقف)`, `trial:unavailable:${opt.id}`);
+        addStyledInlineButton(
+          kb,
+          `⏸ ${opt.name} (موقتاً متوقف)`,
+          opt.productId ? `trial:unavailable:${opt.productId}` : `trial:unavailable:0`,
+        );
       } else {
-        addStyledInlineButton(kb, `🎁 ${opt.name}`, `trial:prod:${opt.id}`, 'success');
+        const quotaTag = opt.maxClaims > 1 ? ` (${opt.remainingClaims}/${opt.maxClaims} مانده)` : '';
+        const action = opt.productId
+          ? `trial:prod:${opt.productId}`
+          : `trial:prov:${opt.providerKey}`;
+        addStyledInlineButton(kb, `🎁 ${opt.name}${quotaTag} — ${specText}`, action, 'success');
       }
       kb.row();
     }
     addStyledInlineButton(kb, '⬅️ بازگشت', 'nav:home');
     await replyFn(
-      `برای هر سرویس می‌توانید یک تست رایگان (${cfg.trial_volume_gb} گیگ • ${cfg.trial_duration_hours} ساعت) دریافت کنید:`,
+      'برای دریافت تست رایگان، سرویس مورد نظر را انتخاب کنید:',
       kb,
     );
     return;
   }
 
-  const targetKey = cfg.trial_provider_key || deps.registry.keys()[0] || '';
-  if (!targetKey || !deps.registry.has(targetKey)) {
+  const singleOpt = options[0];
+  if (!singleOpt) {
     const kb = new InlineKeyboard();
     addStyledInlineButton(kb, '⬅️ بازگشت', 'nav:home');
     await replyFn('در حال حاضر سرویس فعالی برای تست رایگان پیکربندی نشده است.', kb);
     return;
   }
-  if (claimedProviders.includes(targetKey)) {
+  if (singleOpt.claimed) {
     const kb = new InlineKeyboard();
     addStyledInlineButton(kb, '⬅️ بازگشت', 'nav:home');
-    await replyFn('شما قبلاً از تست رایگان استفاده کرده‌اید.', kb);
+    await replyFn('سهمیه تست رایگان شما در این سرویس تکمیل شده است.', kb);
     return;
   }
-  await executeTrialClaim(userId, replyFn, deps, targetKey);
+  await executeTrialClaim(userId, replyFn, deps, singleOpt.providerKey);
 }
 
 export function registerTrialHandlers(bot: Bot, deps: AppServices): void {
@@ -144,6 +165,23 @@ export function registerTrialHandlers(bot: Bot, deps: AppServices): void {
       (text, kb) => ctx.reply(text, kb ? { reply_markup: kb } : undefined),
       deps,
       prod.providerKey,
+    );
+  });
+
+  bot.callbackQuery(/^trial:prov:([a-zA-Z0-9_-]{1,40})$/, async (ctx) => {
+    await ctx.answerCallbackQuery();
+    const providerKey = ctx.match[1]!;
+    if (!deps.registry.has(providerKey)) {
+      await safeEditMessageText(ctx, 'سرویس انتخاب‌شده یافت نشد.');
+      return;
+    }
+    const label = deps.registry.get(providerKey).capabilities.displayName;
+    await safeEditMessageText(ctx, `⏳ در حال بررسی درخواست تست رایگان «${label}»...`);
+    await executeTrialClaim(
+      ctx.from.id,
+      (text, kb) => ctx.reply(text, kb ? { reply_markup: kb } : undefined),
+      deps,
+      providerKey,
     );
   });
 }

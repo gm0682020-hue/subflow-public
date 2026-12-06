@@ -2,12 +2,18 @@ import { and, eq, isNull, lt, or } from 'drizzle-orm';
 import { InputFile, InlineKeyboard, type Bot } from 'grammy';
 import { scrubSecretString } from '../core/logging/logger.js';
 import type { AppDatabase } from '../db/index.js';
-import { orders } from '../db/schema.js';
+import { orders, products } from '../db/schema.js';
+import type { SafeProviderUrlOptions } from '../providers/http-helpers.js';
 import type { ChannelService } from './channel.service.js';
 import type { ReceiptService } from './receipt.service.js';
 import type { SettingsService } from './settings.service.js';
+import {
+  inspectSubscriptionConfigs,
+  type SubscriptionConfigSummary,
+} from './subscription-config-inspector.js';
 import type { SubscriptionService } from './subscription.service.js';
 import type { TelegramAdminService } from './telegram-admin.service.js';
+import { runWithMessageKind, type OutgoingMessageKind } from './user-message.service.js';
 import type { UserService } from './user.service.js';
 
 export function formatToman(amount: number): string {
@@ -18,6 +24,7 @@ export class NotifierService {
   private channelService?: ChannelService;
   private telegramAdminService?: TelegramAdminService;
   private db?: AppDatabase;
+  private urlPolicy?: SafeProviderUrlOptions;
 
   constructor(
     private readonly bot: Bot,
@@ -37,6 +44,23 @@ export class NotifierService {
 
   attachDb(db: AppDatabase): void {
     this.db = db;
+  }
+
+  setUrlPolicy(urlPolicy: SafeProviderUrlOptions): void {
+    this.urlPolicy = urlPolicy;
+  }
+
+  async inspectDeliveryNotice(subscription: {
+    subscriptionUrl: string;
+    providerKey?: string | null;
+  }): Promise<SubscriptionConfigSummary> {
+    const cfg = this.settingsService.getAll();
+    const key = subscription.providerKey?.trim() || '';
+    const customNoticeFa = key ? cfg.provider_delivery_notices?.[key] : undefined;
+    return inspectSubscriptionConfigs(subscription.subscriptionUrl, {
+      customNoticeFa,
+      urlPolicy: this.urlPolicy,
+    });
   }
 
   private claimDeliveryLock(orderId?: number | null): boolean {
@@ -110,16 +134,43 @@ export class NotifierService {
     return out;
   }
 
+  getProductDeliveryMessage(subscription: {
+    orderId?: number | null;
+    productId?: number | null;
+  }): string | null {
+    if (!this.db) return null;
+    let productId = subscription.productId ?? null;
+    if (!productId && subscription.orderId) {
+      const ord = this.db
+        .select({ productId: orders.productId })
+        .from(orders)
+        .where(eq(orders.id, subscription.orderId))
+        .get();
+      productId = ord?.productId ?? null;
+    }
+    if (!productId) return null;
+    const prod = this.db
+      .select({ deliveryMessageFa: products.deliveryMessageFa })
+      .from(products)
+      .where(eq(products.id, productId))
+      .get();
+    const trimmed = prod?.deliveryMessageFa?.trim();
+    return trimmed ? trimmed : null;
+  }
+
   async notifyUserText(
     userId: number,
     text: string,
     replyMarkup?: InlineKeyboard,
+    kind: OutgoingMessageKind = 'system_notice',
   ): Promise<void> {
     try {
-      await this.bot.api.sendMessage(userId, text, {
-        parse_mode: 'HTML',
-        ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
-      });
+      await runWithMessageKind(kind, () =>
+        this.bot.api.sendMessage(userId, text, {
+          parse_mode: 'HTML',
+          ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
+        }),
+      );
     } catch {
       // Non-fatal if user blocked bot
     }
@@ -139,7 +190,13 @@ export class NotifierService {
 
   async deliverSubscriptionToUser(
     userId: number,
-    subscription: { orderId?: number | null; label: string; subscriptionUrl: string },
+    subscription: {
+      orderId?: number | null;
+      productId?: number | null;
+      label: string;
+      subscriptionUrl: string;
+      providerKey?: string | null;
+    },
     prefixText?: string,
     deliveryOrderId?: number,
   ): Promise<boolean> {
@@ -148,7 +205,7 @@ export class NotifierService {
       return false;
     }
 
-    const caption = [
+    const baseCaption = [
       prefixText ?? '✅ اشتراک شما با موفقیت فعال شد.',
       `<b>پلن:</b> ${this.escapeHtml(subscription.label)}`,
       '',
@@ -156,14 +213,42 @@ export class NotifierService {
       `<code>${this.escapeHtml(subscription.subscriptionUrl)}</code>`,
     ].join('\n');
 
+    const configSummary = await this.inspectDeliveryNotice(subscription).catch(() => null);
+    const noticeHtml = configSummary?.noticeHtml ?? null;
+    const productDeliveryMsg = this.getProductDeliveryMessage({
+      orderId: effectiveOrderId,
+      productId: subscription.productId ?? null,
+    });
+    const combinedCaption = noticeHtml ? `${baseCaption}\n\n${noticeHtml}` : baseCaption;
+    // Telegram enforces a strict 1024-character limit on photo captions; split cleanly when long.
+    const fitsInCaption = combinedCaption.length <= 980;
+    const photoCaption = fitsInCaption ? combinedCaption : baseCaption;
+
+    const sendExtraMessages = async () => {
+      if (noticeHtml && !fitsInCaption) {
+        await this.notifyUserText(userId, noticeHtml, undefined, 'config_notice');
+      }
+      if (productDeliveryMsg) {
+        await this.notifyUserText(
+          userId,
+          this.escapeHtml(productDeliveryMsg),
+          undefined,
+          'product_delivery',
+        );
+      }
+    };
+
     try {
       const qrPng = await this.subscriptionService.generateQrPngBuffer(
         subscription.subscriptionUrl,
       );
-      await this.bot.api.sendPhoto(userId, new InputFile(qrPng, 'subscription-qr.png'), {
-        caption,
-        parse_mode: 'HTML',
-      });
+      await runWithMessageKind('delivery', () =>
+        this.bot.api.sendPhoto(userId, new InputFile(qrPng, 'subscription-qr.png'), {
+          caption: photoCaption,
+          parse_mode: 'HTML',
+        }),
+      );
+      await sendExtraMessages();
       this.markOrderDelivered(effectiveOrderId);
       return true;
     } catch (photoErr: unknown) {
@@ -174,7 +259,20 @@ export class NotifierService {
         return false;
       }
       try {
-        await this.bot.api.sendMessage(userId, caption, { parse_mode: 'HTML' });
+        await runWithMessageKind('delivery', () =>
+          this.bot.api.sendMessage(userId, baseCaption, { parse_mode: 'HTML' }),
+        );
+        if (noticeHtml) {
+          await this.notifyUserText(userId, noticeHtml, undefined, 'config_notice');
+        }
+        if (productDeliveryMsg) {
+          await this.notifyUserText(
+            userId,
+            this.escapeHtml(productDeliveryMsg),
+            undefined,
+            'product_delivery',
+          );
+        }
         this.markOrderDelivered(effectiveOrderId);
         return true;
       } catch (msgErr: unknown) {
@@ -189,7 +287,9 @@ export class NotifierService {
   }
 
   async sendAppFileToUser(userId: number, fileId: string, caption: string): Promise<void> {
-    await this.bot.api.sendDocument(userId, fileId, { caption });
+    await runWithMessageKind('app_file', () =>
+      this.bot.api.sendDocument(userId, fileId, { caption }),
+    );
   }
 
   private getReceiptChannelTargets(): string[] {
@@ -385,7 +485,7 @@ export class NotifierService {
           ]
         : []),
     ];
-    await this.notifyUserText(order.userId, lines.join('\n'), kb);
+    await this.notifyUserText(order.userId, lines.join('\n'), kb, 'order_retry');
   }
 
   async notifyOrderManualReviewNeeded(order: {
@@ -398,7 +498,7 @@ export class NotifierService {
       '',
       'در میانه عملیات تمدید اختلال ارتباطی با سرور رخ داده است. برای جلوگیری از تمدید تکراری یا خطا، تیم پشتیبانی وضعیت نهایی را بررسی و اشتراک یا مبلغ را برایتان اعمال می‌کند.',
     ];
-    await this.notifyUserText(order.userId, lines.join('\n'), kb);
+    await this.notifyUserText(order.userId, lines.join('\n'), kb, 'manual_review');
   }
 
   async notifyOrderRefunded(params: {
@@ -462,7 +562,7 @@ export class NotifierService {
             `<b>دلیل:</b> ${friendlyReason}`,
           ];
 
-    await this.notifyUserText(order.userId, lines.join('\n'), kb);
+    await this.notifyUserText(order.userId, lines.join('\n'), kb, 'refund');
   }
 
   async alertAdminsProvisionFailure(orderId: number, userId: number, error: string): Promise<void> {

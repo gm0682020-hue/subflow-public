@@ -1,6 +1,6 @@
 {
   "name": "@subflow/web-admin",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "SubFlow RTL Web Admin Dashboard (Preact)",
   "license": "MIT",
   "author": "mamad pour",

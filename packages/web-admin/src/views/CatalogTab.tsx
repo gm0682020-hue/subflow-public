@@ -13,6 +13,7 @@ interface ProductFormState {
   editId: number;
   name: string;
   description: string;
+  deliveryMessageFa: string;
   providerKey: string;
   pricingMode: 'fixed_variants' | 'custom_builder' | 'both';
   minDays: string;
@@ -44,6 +45,7 @@ function emptyProductForm(defaultProviderKey: string): ProductFormState {
     editId: 0,
     name: '',
     description: '',
+    deliveryMessageFa: '',
     providerKey: defaultProviderKey,
     pricingMode: 'both',
     minDays: '1',
@@ -188,6 +190,7 @@ export function CatalogTab(props: {
       editId: p.id,
       name: p.name,
       description: p.description,
+      deliveryMessageFa: p.deliveryMessageFa ?? '',
       providerKey: p.providerKey,
       pricingMode: p.pricingMode,
       minDays: String(p.minDays),
@@ -831,6 +834,24 @@ export function CatalogTab(props: {
                 onInput={(e) => setProdForm({ ...prodForm, description: (e.target as HTMLInputElement).value })}
               />
             </Field>
+          </div>
+          <Field
+            label={uiCopy.catalog.deliveryMessageLabel}
+            tip={uiCopy.catalog.deliveryMessageTip}
+          >
+            <textarea
+              class="textarea"
+              rows={3}
+              value={prodForm.deliveryMessageFa}
+              onInput={(e) =>
+                setProdForm({
+                  ...prodForm,
+                  deliveryMessageFa: (e.target as HTMLTextAreaElement).value,
+                })
+              }
+            />
+          </Field>
+          <div class="grid grid-2">
             <Field label={uiCopy.catalog.provider} tip={uiCopy.tooltips.productProvider}>
               <select
                 class="select ltr-code"
@@ -1131,6 +1152,7 @@ export function CatalogTab(props: {
                     const body = {
                       name: prodForm.name.trim(),
                       description: prodForm.description.trim(),
+                      deliveryMessageFa: prodForm.deliveryMessageFa.trim() || null,
                       providerKey: activeProviderKey,
                       pricingMode: prodForm.pricingMode,
                       minDays: Number(normalizeDigitsInput(prodForm.minDays)) || 1,

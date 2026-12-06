@@ -389,7 +389,7 @@ export function SecondaryViews(props: {
   onStartRenewForSub: (subId: number) => Promise<void>;
   onResetSubscriptionLink?: (subId: number) => Promise<void>;
   onSubmitTopupForm: (form: FormData) => Promise<void>;
-  onClaimTrial: (productId?: number) => Promise<void>;
+  onClaimTrial: (productId?: number, providerKey?: string) => Promise<void>;
   onSendAppToTelegram: (os: OsKey) => Promise<void>;
 }) {
   const { copy, user, config, catalog, referral } = props.data;
@@ -656,8 +656,16 @@ export function SecondaryViews(props: {
           ) : (
             <div class="stack-sm item-divider">
               {trialOptions.map((opt) => (
-                <div key={opt.productId || opt.name} class="row-between item-divider">
-                  <strong>{opt.name}</strong>
+                <div key={opt.providerKey || String(opt.productId ?? opt.name)} class="row-between item-divider">
+                  <div class="stack-xs">
+                    <strong>{opt.name}</strong>
+                    <span class="muted num">
+                      {formatFaNumber(opt.volumeGb, loc)} {copy.labels.gb} •{' '}
+                      {formatFaNumber(opt.durationHours, loc)} {copy.labels.hours}
+                      {opt.maxClaims > 1 &&
+                        ` • ${formatFaNumber(opt.remainingClaims, loc)}/${formatFaNumber(opt.maxClaims, loc)} ${copy.labels.trialQuotaRemaining}`}
+                    </span>
+                  </div>
                   {opt.claimed ? (
                     <span class="badge badge-ok">{copy.labels.claimedBadge}</span>
                   ) : !opt.available ? (
@@ -667,7 +675,7 @@ export function SecondaryViews(props: {
                       small
                       primary
                       disabled={props.busy}
-                      onClick={() => props.onClaimTrial(opt.productId || undefined)}
+                      onClick={() => props.onClaimTrial(opt.productId || undefined, opt.providerKey)}
                     >
                       {copy.actions.claimTrial}
                     </Button>

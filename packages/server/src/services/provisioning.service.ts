@@ -13,7 +13,7 @@ import {
 } from '../providers/resilience.js';
 import type { ProviderSubscriptionResult } from '../providers/types.js';
 import type { CatalogService } from './catalog.service.js';
-import type { SettingsService } from './settings.service.js';
+import { resolveTrialProviderRule, type SettingsService } from './settings.service.js';
 
 export type ProvisionFailureKind =
   | 'permanent_refundable'
@@ -196,14 +196,17 @@ export class ProvisioningService {
             : providerKey === 'pasargad'
               ? runtimeSettings.trial_pasargad_plan_config
               : runtimeSettings.trial_provider_config;
-      const durationHours = runtimeSettings.trial_duration_hours;
+      const rule = resolveTrialProviderRule(runtimeSettings, providerKey);
+      const trafficGb =
+        order.requestedGb !== null && order.requestedGb > 0 ? order.requestedGb : rule.volumeGb;
+      const durationHours = rule.durationHours;
       return {
         providerKey,
-        trafficGb: runtimeSettings.trial_volume_gb,
+        trafficGb,
         durationSeconds: durationHours * 3600,
         durationDays: Math.max(1, Math.ceil(durationHours / 24)),
         providerConfig,
-        label: `تست رایگان (${runtimeSettings.trial_volume_gb} گیگ / ${durationHours} ساعت)`,
+        label: `تست رایگان (${trafficGb} گیگ / ${durationHours} ساعت)`,
       };
     }
 

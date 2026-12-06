@@ -7,6 +7,7 @@ import { auditLogs, products, subscriptions, users } from '../db/schema.js';
 import type { ProviderRegistry } from '../providers/registry.js';
 import type { ProviderLiveStatus } from '../providers/types.js';
 import type { SettingsService } from './settings.service.js';
+import { runWithMessageKind } from './user-message.service.js';
 
 export interface SubscriptionView {
   id: number;
@@ -314,10 +315,12 @@ export class SubscriptionService {
       const kb = new InlineKeyboard().text('🔄 تمدید سریع', `renew:sub:${sub.id}`);
       const sendReminder = async (text: string): Promise<boolean> => {
         try {
-          await bot.api.sendMessage(sub.userId, text, {
-            parse_mode: 'HTML',
-            reply_markup: kb,
-          });
+          await runWithMessageKind('reminder', () =>
+            bot.api.sendMessage(sub.userId, text, {
+              parse_mode: 'HTML',
+              reply_markup: kb,
+            }),
+          );
           return true;
         } catch (err: unknown) {
           const msg = err instanceof Error ? err.message : String(err);

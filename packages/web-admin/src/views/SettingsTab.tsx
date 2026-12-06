@@ -178,6 +178,29 @@ export function SettingsTab(props: {
     });
   };
 
+  const setProviderTrialRule = (
+    providerKey: string,
+    patch: Partial<{
+      enabled: boolean;
+      maxClaimsPerUser: number;
+      volumeGb: number | undefined;
+      durationHours: number | undefined;
+      displayLabel: string;
+    }>,
+  ) => {
+    const allRules =
+      (settingsObj.trial_provider_rules as Record<string, Record<string, unknown>> | undefined) ??
+      {};
+    const prev = allRules[providerKey] ?? { enabled: true, maxClaimsPerUser: 1 };
+    const nextRule: Record<string, unknown> = { ...prev, ...patch };
+    if (patch.volumeGb === undefined && 'volumeGb' in patch) delete nextRule.volumeGb;
+    if (patch.durationHours === undefined && 'durationHours' in patch) delete nextRule.durationHours;
+    props.onChangeSettings({
+      ...settingsObj,
+      trial_provider_rules: { ...allRules, [providerKey]: nextRule },
+    });
+  };
+
   return (
     <div class="stack-md">
       <div class="page-intro">
@@ -958,6 +981,21 @@ export function SettingsTab(props: {
                 }
               />
             </Field>
+            <Field label={uiCopy.settings.trialMaxTotalPerUser} tip={uiCopy.tooltips.trialMaxTotalPerUser}>
+              <input
+                class="input num"
+                type="number"
+                min={0}
+                max={100}
+                value={Number(settingsObj.trial_max_total_per_user ?? 0)}
+                onInput={(e) =>
+                  props.onChangeSettings({
+                    ...settingsObj,
+                    trial_max_total_per_user: Math.max(0, Number((e.target as HTMLInputElement).value) || 0),
+                  })
+                }
+              />
+            </Field>
           </div>
 
           <div class="check-inline">
@@ -1002,33 +1040,124 @@ export function SettingsTab(props: {
               const selectedArr = Array.isArray(curCfg[fieldName])
                 ? (curCfg[fieldName] as unknown[]).map(Number)
                 : [];
+              const allRules =
+                (settingsObj.trial_provider_rules as Record<string, Record<string, unknown>> | undefined) ??
+                {};
+              const pRule = allRules[prov.providerKey] ?? {};
+              const ruleEnabled = pRule.enabled !== false;
+              const ruleMaxClaims =
+                typeof pRule.maxClaimsPerUser === 'number' ? pRule.maxClaimsPerUser : 1;
+              const ruleVolGb = typeof pRule.volumeGb === 'number' ? String(pRule.volumeGb) : '';
+              const ruleDurHours =
+                typeof pRule.durationHours === 'number' ? String(pRule.durationHours) : '';
+              const ruleLabel = typeof pRule.displayLabel === 'string' ? pRule.displayLabel : '';
 
               return (
                 <div key={prov.providerKey} class="card stack-sm">
-                  <span class="field-label">
-                    <strong>{`${prov.displayName} (${prov.providerKey})`}</strong>
-                    <HelpTip text={uiCopy.tooltips.trialServices} />
-                  </span>
+                  <div class="row-between">
+                    <span class="field-label">
+                      <strong>{`${prov.displayName} (${prov.providerKey})`}</strong>
+                      <HelpTip text={uiCopy.tooltips.trialServices} />
+                    </span>
+                    <label class="row-inline">
+                      <input
+                        type="checkbox"
+                        checked={ruleEnabled}
+                        onChange={(e) =>
+                          setProviderTrialRule(prov.providerKey, {
+                            enabled: (e.target as HTMLInputElement).checked,
+                          })
+                        }
+                      />
+                      <span>{uiCopy.settings.trialProviderEnabled}</span>
+                    </label>
+                  </div>
+
+                  <div class="metrics-grid">
+                    <Field label={uiCopy.settings.trialProviderMaxClaims}>
+                      <input
+                        class="input num"
+                        type="number"
+                        min={0}
+                        max={20}
+                        value={ruleMaxClaims}
+                        onInput={(e) =>
+                          setProviderTrialRule(prov.providerKey, {
+                            maxClaimsPerUser: Math.max(
+                              0,
+                              Math.min(20, Number((e.target as HTMLInputElement).value) || 0),
+                            ),
+                          })
+                        }
+                      />
+                    </Field>
+                    <Field label={uiCopy.settings.trialProviderVolumeGb}>
+                      <input
+                        class="input num"
+                        type="number"
+                        min={1}
+                        max={100}
+                        placeholder={String(settingsObj.trial_volume_gb ?? 1)}
+                        value={ruleVolGb}
+                        onInput={(e) => {
+                          const raw = (e.target as HTMLInputElement).value.trim();
+                          setProviderTrialRule(prov.providerKey, {
+                            volumeGb: raw ? Math.max(1, Number(raw)) : undefined,
+                          });
+                        }}
+                      />
+                    </Field>
+                    <Field label={uiCopy.settings.trialProviderDurationHours}>
+                      <input
+                        class="input num"
+                        type="number"
+                        min={1}
+                        max={720}
+                        placeholder={String(settingsObj.trial_duration_hours ?? 24)}
+                        value={ruleDurHours}
+                        onInput={(e) => {
+                          const raw = (e.target as HTMLInputElement).value.trim();
+                          setProviderTrialRule(prov.providerKey, {
+                            durationHours: raw ? Math.max(1, Number(raw)) : undefined,
+                          });
+                        }}
+                      />
+                    </Field>
+                    <Field label={uiCopy.settings.trialProviderLabel}>
+                      <input
+                        class="input"
+                        value={ruleLabel}
+                        onInput={(e) =>
+                          setProviderTrialRule(prov.providerKey, {
+                            displayLabel: (e.target as HTMLInputElement).value,
+                          })
+                        }
+                      />
+                    </Field>
+                  </div>
 
                   {opts.length > 0 && (
-                    <div class="checkbox-grid">
-                      {opts.map((opt) => {
-                        const numId = Number(opt.id);
-                        return (
-                          <label key={opt.id} class="checkbox-pill">
-                            <input
-                              type="checkbox"
-                              checked={selectedArr.includes(numId)}
-                              onChange={() =>
-                                toggleInstanceTrialOption(prov.providerKey, fieldName, numId)
-                              }
-                            />
-                            <bdi dir="ltr" class="ltr-code">
-                              #{opt.id}: {opt.name}
-                            </bdi>
-                          </label>
-                        );
-                      })}
+                    <div class="stack-xs">
+                      <span class="muted">{uiCopy.settings.trialTunnelsSection}</span>
+                      <div class="checkbox-grid">
+                        {opts.map((opt) => {
+                          const numId = Number(opt.id);
+                          return (
+                            <label key={opt.id} class="checkbox-pill">
+                              <input
+                                type="checkbox"
+                                checked={selectedArr.includes(numId)}
+                                onChange={() =>
+                                  toggleInstanceTrialOption(prov.providerKey, fieldName, numId)
+                                }
+                              />
+                              <bdi dir="ltr" class="ltr-code">
+                                #{opt.id}: {opt.name}
+                              </bdi>
+                            </label>
+                          );
+                        })}
+                      </div>
                     </div>
                   )}
 
@@ -1852,6 +1981,43 @@ export function SettingsTab(props: {
                     <span class="muted">{uiCopy.settings.botTextExamples.replacement}</span>
                   </Field>
                 </div>
+                {props.providers.length > 0 && (
+                  <div class="card stack-sm">
+                    <span class="field-label">
+                      <strong>{uiCopy.settings.providerDeliveryNoticesTitle}</strong>
+                      <HelpTip text={uiCopy.tooltips.providerDeliveryNotices} />
+                    </span>
+                    <span class="muted">{uiCopy.settings.providerDeliveryNoticesHint}</span>
+                    <div class="grid">
+                      {props.providers.map((prov) => {
+                        const notices =
+                          (settingsObj.provider_delivery_notices as Record<string, string> | undefined) ??
+                          {};
+                        return (
+                          <Field
+                            key={prov.providerKey}
+                            label={`${prov.displayName} (${prov.providerKey})`}
+                          >
+                            <textarea
+                              class="textarea"
+                              rows={2}
+                              value={notices[prov.providerKey] ?? ''}
+                              onInput={(e) => {
+                                const val = (e.target as HTMLTextAreaElement).value;
+                                const next = { ...notices, [prov.providerKey]: val };
+                                if (!val.trim()) delete next[prov.providerKey];
+                                props.onChangeSettings({
+                                  ...settingsObj,
+                                  provider_delivery_notices: next,
+                                });
+                              }}
+                            />
+                          </Field>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
                 <strong>{uiCopy.settings.botMenuLabelsTitle}</strong>
                 <div class="grid">
                   {uiCopy.settings.botMenuItems.map((item) => (
