@@ -7,6 +7,7 @@ import { bindBotHandlers, createTelegramBot, createTelegramDispatcher } from './
 import type { AppServices } from './bot/types.js';
 import {
   isAppConfigured,
+  loadDotEnvIfPresent,
   loadEnv,
   loadSetupEnv,
   parseAdminIdsList,
@@ -48,36 +49,6 @@ import { TrialService } from './services/trial.service.js';
 import { UserService } from './services/user.service.js';
 import { WalletService } from './services/wallet.service.js';
 import { createSetupHttpApp } from './setup/setup.routes.js';
-
-function loadDotEnvIfPresent(envFilePath: string): void {
-  if (!fs.existsSync(envFilePath)) return;
-  let content = '';
-  try {
-    content = fs.readFileSync(envFilePath, 'utf8');
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException | undefined)?.code;
-    if (code === 'EACCES' || code === 'EPERM') {
-      // systemd EnvironmentFile= already injected variables as root before dropping privileges.
-      return;
-    }
-    throw err;
-  }
-  const lines = content.split(/\r?\n/);
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('#')) continue;
-    const eq = trimmed.indexOf('=');
-    if (eq <= 0) continue;
-    const key = trimmed.slice(0, eq).trim();
-    let val = trimmed.slice(eq + 1).trim();
-    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
-      val = val.slice(1, -1);
-    }
-    if (process.env[key] === undefined) {
-      process.env[key] = val;
-    }
-  }
-}
 
 function buildRuntimeApp(env: AppEnv, envFilePath?: string) {
   const conn = openDatabase(env.DATABASE_PATH);

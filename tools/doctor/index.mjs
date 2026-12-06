@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
@@ -64,47 +64,60 @@ function parseEnv(filePath) {
 
 function cmdVersion(bin, versionArgs = ['--version']) {
   if (!/^[a-zA-Z0-9._-]+$/.test(bin)) return null;
-  try {
-    return execFileSync(bin, versionArgs, { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'pipe'] })
-      .trim()
-      .split(/\r?\n/)[0];
-  } catch {
-    if (process.platform === 'win32') {
-      try {
-        const candidates = execFileSync('where.exe', [bin], {
+  const probeBins = [
+    bin,
+    ...(process.platform !== 'win32' ? [`/usr/sbin/${bin}`, `/sbin/${bin}`] : []),
+  ];
+  for (const candidate of probeBins) {
+    try {
+      const res = spawnSync(candidate, versionArgs, {
+        encoding: 'utf8',
+        timeout: 3000,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      if (!res.error && res.status === 0) {
+        const combined = (res.stdout || res.stderr || '').trim();
+        if (combined) return combined.split(/\r?\n/)[0];
+      }
+    } catch {
+      // try next candidate
+    }
+  }
+  if (process.platform === 'win32') {
+    try {
+      const candidates = execFileSync('where.exe', [bin], {
+        encoding: 'utf8',
+        timeout: 2000,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      })
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const exeTarget = candidates.find((p) => /\.exe$/i.test(p));
+      if (exeTarget) {
+        return execFileSync(exeTarget, versionArgs, {
           encoding: 'utf8',
-          timeout: 2000,
+          timeout: 3000,
           stdio: ['ignore', 'pipe', 'pipe'],
         })
-          .split(/\r?\n/)
-          .map((s) => s.trim())
-          .filter(Boolean);
-        const exeTarget = candidates.find((p) => /\.exe$/i.test(p));
-        if (exeTarget) {
-          return execFileSync(exeTarget, versionArgs, {
-            encoding: 'utf8',
-            timeout: 3000,
-            stdio: ['ignore', 'pipe', 'pipe'],
-          })
-            .trim()
-            .split(/\r?\n/)[0];
-        }
-        const cmdTarget = candidates.find((p) => /\.(cmd|bat)$/i.test(p));
-        if (cmdTarget) {
-          return execFileSync('cmd.exe', ['/d', '/c', cmdTarget, ...versionArgs], {
-            encoding: 'utf8',
-            timeout: 3000,
-            stdio: ['ignore', 'pipe', 'pipe'],
-          })
-            .trim()
-            .split(/\r?\n/)[0];
-        }
-      } catch {
-        return null;
+          .trim()
+          .split(/\r?\n/)[0];
       }
+      const cmdTarget = candidates.find((p) => /\.(cmd|bat)$/i.test(p));
+      if (cmdTarget) {
+        return execFileSync('cmd.exe', ['/d', '/c', cmdTarget, ...versionArgs], {
+          encoding: 'utf8',
+          timeout: 3000,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        })
+          .trim()
+          .split(/\r?\n/)[0];
+      }
+    } catch {
+      return null;
     }
-    return null;
   }
+  return null;
 }
 
 function checkPortFree(host, port) {
@@ -134,17 +147,17 @@ async function main() {
   push('node_runtime', major >= 22 ? 'PASS' : 'FAIL', `Node.js ${process.versions.node} (required >= 22)`);
 
   // 2. Core & optional tooling
-  for (const [bin, req] of [
-    ['npm', true],
-    ['git', true],
-    ['curl', false],
-    ['sqlite3', false],
-    ['nginx', false],
-    ['cloudflared', false],
-    ['cf', false],
-    ['wrangler', false],
+  for (const [bin, req, vArgs] of [
+    ['npm', true, ['--version']],
+    ['git', true, ['--version']],
+    ['curl', false, ['--version']],
+    ['sqlite3', false, ['--version']],
+    ['nginx', false, ['-v']],
+    ['cloudflared', false, ['--version']],
+    ['cf', false, ['--version']],
+    ['wrangler', false, ['--version']],
   ]) {
-    const v = cmdVersion(bin);
+    const v = cmdVersion(bin, vArgs);
     push(`bin_${bin}`, v ? 'PASS' : req ? 'FAIL' : 'WARN', v || 'not found in PATH');
   }
 

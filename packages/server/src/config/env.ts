@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 
@@ -151,6 +152,34 @@ export function parseAdminIdsList(raw?: string): number[] {
     }
   }
   return out;
+}
+
+export function loadDotEnvIfPresent(envFilePath: string): void {
+  if (!fs.existsSync(envFilePath)) return;
+  let content = '';
+  try {
+    content = fs.readFileSync(envFilePath, 'utf8');
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    if (code === 'EACCES' || code === 'EPERM') {
+      return;
+    }
+    throw err;
+  }
+  for (const line of content.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const eq = trimmed.indexOf('=');
+    if (eq <= 0) continue;
+    const key = trimmed.slice(0, eq).trim();
+    let val = trimmed.slice(eq + 1).trim();
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+      val = val.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+    }
+    if (process.env[key] === undefined) {
+      process.env[key] = val;
+    }
+  }
 }
 
 export function resolveBackupPaths(env: Pick<AppEnv, 'DATABASE_PATH' | 'BACKUP_DIR' | 'BACKUP_STATUS_FILE'>) {

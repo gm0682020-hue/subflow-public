@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { count } from 'drizzle-orm';
 import { hashPassword } from '../core/security/crypto.js';
+import { loadDotEnvIfPresent } from '../config/env.js';
 import { openDatabase, type AppDatabase } from './index.js';
 import { adminUsers, settings } from './schema.js';
 
@@ -218,6 +219,7 @@ if (
   process.argv[1]?.endsWith('seed.ts') ||
   process.argv[1]?.endsWith('seed.js')
 ) {
+  loadDotEnvIfPresent(process.env.ENV_FILE || '.env');
   const dbPath = process.env.DATABASE_PATH || './data/app.db';
   const conn = openDatabase(dbPath);
   try {
