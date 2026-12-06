@@ -1,6 +1,6 @@
 {
   "name": "subflow",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Self-hosted Telegram Bot, Zero-Leak Mini App & RTL Web Admin Control Panel for subscription billing across MH-Sanaei 3x-ui, PasarGuard, SolidLayer, and Custom HTTP APIs.",
   "license": "MIT",
   "author": {

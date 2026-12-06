@@ -51,7 +51,9 @@ export interface MiniAppCopy {
     | 'fixedPackageMode'
     | 'confirmContinue'
     | 'topupShortfall'
-    | 'resetLink',
+    | 'resetLink'
+    | 'walletConfirmBtn'
+    | 'walletCancelBtn',
     string
   >;
   labels: Record<
@@ -110,16 +112,22 @@ export interface MiniAppCopy {
     | 'faqTitle'
     | 'faqEmpty'
     | 'trialQuotaRemaining'
-    | 'configNoticeTitle',
+    | 'configNoticeTitle'
+    | 'prePurchaseNoticeTitle',
     string
   >;
   texts: {
     welcome: string;
     cardInstructions: string;
+    cardSubmitReceiptHint: string;
     supportMessage: string;
     faqIntro: string;
     replacementRenewalWarning: string;
     referralMessage: string;
+    buyChooseServiceTitle: string;
+    buyChooseServiceIntro: string;
+    checkoutSummaryFooter: string;
+    walletConfirmPrompt: string;
   };
   username: {
     sectionTitle: string;
@@ -150,6 +158,7 @@ export interface CatalogProduct {
   id: number;
   name: string;
   description: string;
+  prePurchaseNotice?: string | null;
   available?: boolean;
   pricingMode: 'fixed_variants' | 'custom_builder' | 'both';
   minDays: number;
@@ -229,6 +238,7 @@ export interface BootstrapPayload {
   catalog: CatalogProduct[];
   config: {
     cardlessMode?: boolean;
+    walletConfirmMode?: 'always' | 'when_notice_present' | 'off';
     supportTelegram: string;
     faqItems?: FaqItem[];
     trialEnabled: boolean;

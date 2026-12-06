@@ -59,6 +59,7 @@ export class NotifierService {
     const customNoticeFa = key ? cfg.provider_delivery_notices?.[key] : undefined;
     return inspectSubscriptionConfigs(subscription.subscriptionUrl, {
       customNoticeFa,
+      multiplierNoteTemplate: cfg.bot_texts.delivery_multiplier_note,
       urlPolicy: this.urlPolicy,
     });
   }

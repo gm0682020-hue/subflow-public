@@ -113,6 +113,7 @@ export const products = sqliteTable(
     customPricePerDayToman: integer('custom_price_per_day_toman').notNull().default(0),
     customPricePerGbToman: integer('custom_price_per_gb_toman').notNull().default(0),
     providerConfigJson: text('provider_config_json').notNull().default('{}'),
+    prePurchaseMessageFa: text('pre_purchase_message_fa'),
     deliveryMessageFa: text('delivery_message_fa'),
     sortOrder: integer('sort_order').notNull().default(0),
     isActive: integer('is_active').notNull().default(1),

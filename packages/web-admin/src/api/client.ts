@@ -515,6 +515,8 @@ export interface AdminUiCopy {
     | 'newProductToggleBtn'
     | 'editingProductBanner'
     | 'saveChangesBtn'
+    | 'prePurchaseMessageLabel'
+    | 'prePurchaseMessageTip'
     | 'deliveryMessageLabel'
     | 'deliveryMessageTip',
     string
@@ -730,6 +732,12 @@ export interface AdminUiCopy {
     trialTunnelsSection: string;
     providerDeliveryNoticesTitle: string;
     providerDeliveryNoticesHint: string;
+    providerPrePurchaseNoticesTitle: string;
+    providerPrePurchaseNoticesHint: string;
+    walletConfirmModeLabel: string;
+    walletConfirmModeAlways: string;
+    walletConfirmModeNotice: string;
+    walletConfirmModeOff: string;
     trialPrimaryPlanTitle: string;
     trialSecondaryPlanTitle: string;
     adminChatIds: string;
@@ -757,7 +765,16 @@ export interface AdminUiCopy {
     botTextsTitle: string;
     welcomeText: string;
     cardText: string;
+    cardReceiptHintText: string;
     supportText: string;
+    buyServiceTitleText: string;
+    buyServiceIntroText: string;
+    checkoutFooterText: string;
+    walletConfirmPromptText: string;
+    walletConfirmButtonText: string;
+    walletCancelButtonText: string;
+    orderProcessingText: string;
+    deliveryMultiplierNoteText: string;
     replacementWarningText: string;
     shopButtonLabel: string;
     botMenuLabelsTitle: string;
@@ -778,8 +795,17 @@ export interface AdminUiCopy {
     botTextExamples: {
       welcome: string;
       card: string;
+      cardReceiptHint: string;
       support: string;
       faqIntro: string;
+      buyServiceTitle: string;
+      buyServiceIntro: string;
+      checkoutFooter: string;
+      walletConfirmPrompt: string;
+      walletConfirmButton: string;
+      walletCancelButton: string;
+      orderProcessing: string;
+      deliveryMultiplierNote: string;
       replacement: string;
     };
     botMenuItems: Array<{ key: string; label: string; example: string }>;
@@ -858,6 +884,7 @@ export interface AdminUiCopy {
     | 'trialDurationHours'
     | 'trialMaxTotalPerUser'
     | 'providerDeliveryNotices'
+    | 'providerPrePurchaseNotices'
     | 'trialServices'
     | 'adminChatIds'
     | 'clientAppsField'
@@ -1401,6 +1428,7 @@ export interface AdminProduct {
   customPricePerDayToman: number;
   customPricePerGbToman: number;
   providerConfig: Record<string, unknown>;
+  prePurchaseMessageFa?: string;
   deliveryMessageFa?: string;
   sortOrder: number;
   isActive: boolean;

@@ -13,6 +13,7 @@ interface ProductFormState {
   editId: number;
   name: string;
   description: string;
+  prePurchaseMessageFa: string;
   deliveryMessageFa: string;
   providerKey: string;
   pricingMode: 'fixed_variants' | 'custom_builder' | 'both';
@@ -45,6 +46,7 @@ function emptyProductForm(defaultProviderKey: string): ProductFormState {
     editId: 0,
     name: '',
     description: '',
+    prePurchaseMessageFa: '',
     deliveryMessageFa: '',
     providerKey: defaultProviderKey,
     pricingMode: 'both',
@@ -190,6 +192,7 @@ export function CatalogTab(props: {
       editId: p.id,
       name: p.name,
       description: p.description,
+      prePurchaseMessageFa: p.prePurchaseMessageFa ?? '',
       deliveryMessageFa: p.deliveryMessageFa ?? '',
       providerKey: p.providerKey,
       pricingMode: p.pricingMode,
@@ -836,6 +839,22 @@ export function CatalogTab(props: {
             </Field>
           </div>
           <Field
+            label={uiCopy.catalog.prePurchaseMessageLabel}
+            tip={uiCopy.catalog.prePurchaseMessageTip}
+          >
+            <textarea
+              class="textarea"
+              rows={3}
+              value={prodForm.prePurchaseMessageFa}
+              onInput={(e) =>
+                setProdForm({
+                  ...prodForm,
+                  prePurchaseMessageFa: (e.target as HTMLTextAreaElement).value,
+                })
+              }
+            />
+          </Field>
+          <Field
             label={uiCopy.catalog.deliveryMessageLabel}
             tip={uiCopy.catalog.deliveryMessageTip}
           >
@@ -1152,6 +1171,7 @@ export function CatalogTab(props: {
                     const body = {
                       name: prodForm.name.trim(),
                       description: prodForm.description.trim(),
+                      prePurchaseMessageFa: prodForm.prePurchaseMessageFa.trim() || null,
                       deliveryMessageFa: prodForm.deliveryMessageFa.trim() || null,
                       providerKey: activeProviderKey,
                       pricingMode: prodForm.pricingMode,

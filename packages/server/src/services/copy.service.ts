@@ -44,6 +44,8 @@ export interface MiniAppCopyBundle {
     confirmContinue: string;
     topupShortfall: string;
     resetLink: string;
+    walletConfirmBtn: string;
+    walletCancelBtn: string;
   };
   labels: {
     balance: string;
@@ -102,14 +104,20 @@ export interface MiniAppCopyBundle {
     faqEmpty: string;
     trialQuotaRemaining: string;
     configNoticeTitle: string;
+    prePurchaseNoticeTitle: string;
   };
   texts: {
     welcome: string;
     cardInstructions: string;
+    cardSubmitReceiptHint: string;
     supportMessage: string;
     faqIntro: string;
     replacementRenewalWarning: string;
     referralMessage: string;
+    buyChooseServiceTitle: string;
+    buyChooseServiceIntro: string;
+    checkoutSummaryFooter: string;
+    walletConfirmPrompt: string;
   };
   username: {
     sectionTitle: string;
@@ -209,6 +217,8 @@ export class CopyService {
         confirmContinue: 'تایید و ادامه',
         topupShortfall: 'شارژ کسری کیف پول',
         resetLink: 'تغییر لینک اشتراک',
+        walletConfirmBtn: bot_texts.wallet_confirm_button || '✅ تایید نهایی و پرداخت',
+        walletCancelBtn: bot_texts.wallet_cancel_button || '↩️ بازگشت / تغییر',
       },
       labels: {
         balance: 'موجودی کیف پول',
@@ -268,14 +278,22 @@ export class CopyService {
         faqEmpty: 'هنوز سوالی ثبت نشده است.',
         trialQuotaRemaining: 'باقی‌مانده',
         configNoticeTitle: 'راهنمای کانفیگ‌ها و مصرف',
+        prePurchaseNoticeTitle: 'نکات پیش از خرید این سرویس',
       },
       texts: {
         welcome: bot_texts.welcome,
         cardInstructions: bot_texts.card_instructions,
+        cardSubmitReceiptHint:
+          bot_texts.card_submit_receipt_hint || 'لطفاً اکنون تصویر رسید پرداخت را ارسال کنید.',
         supportMessage: bot_texts.support_message,
         faqIntro: bot_texts.faq_intro || 'برای مشاهده پاسخ هر سوال، روی آن بزنید:',
         replacementRenewalWarning: bot_texts.replacement_renewal_warning,
         referralMessage: bot_texts.referral_message,
+        buyChooseServiceTitle:
+          bot_texts.buy_choose_service_title || 'سرویس مورد نظر خود را انتخاب کنید:',
+        buyChooseServiceIntro: bot_texts.buy_choose_service_intro || '',
+        checkoutSummaryFooter: bot_texts.checkout_summary_footer || '',
+        walletConfirmPrompt: bot_texts.wallet_confirm_prompt,
       },
       username: {
         sectionTitle: 'نام کاربری اشتراک',
@@ -908,6 +926,9 @@ export class CopyService {
         newProductToggleBtn: 'افزودن محصول جدید +',
         editingProductBanner: 'در حال ویرایش این محصول',
         saveChangesBtn: 'ذخیره تغییرات',
+        prePurchaseMessageLabel: 'نکات پیش از خرید و تایید پرداخت این محصول (اختیاری)',
+        prePurchaseMessageTip:
+          'در صفحه محصول، پیش‌فاکتور، پیام کوچک تایید پرداخت کیف پول و صفحه کارت‌به‌کارت پیش از پرداخت کاربر نمایش داده می‌شود (کاملاً اختیاری).',
         deliveryMessageLabel: 'پیام اختصاصی پس از تحویل این محصول (اختیاری)',
         deliveryMessageTip: 'در صورت تکمیل، بلافاصله بعد از تحویل اشتراک این محصول، این پیام در تلگرام برای کاربر ارسال می‌شود (کاملاً اختیاری).',
       },
@@ -1154,7 +1175,14 @@ export class CopyService {
         trialTunnelsSection: 'گروه‌ها / سرویس‌ها / اینباندهای مجاز (تونل‌ها)',
         providerDeliveryNoticesTitle: 'یادداشت تکمیلی پس از خرید/تحویل برای هر پنل (اختیاری)',
         providerDeliveryNoticesHint:
-          'ربات به‌طور خودکار کانفیگ‌ها و ضرایب مصرف (مثل x1.7) را شناسایی و به خریدار اعلام می‌کند؛ در صورت نیاز می‌توانید یادداشت تکمیلی اختصاصی هر پنل را هم اینجا بنویسید.',
+          'ربات در صورت نیاز توضیح کوتاه ضریب مصرف را نمایش می‌دهد و می‌توانید یادداشت اختیاری هر پنل پس از تحویل را اینجا بنویسید.',
+        providerPrePurchaseNoticesTitle: 'نکات پیش از خرید و تایید پرداخت هر پنل (اختیاری)',
+        providerPrePurchaseNoticesHint:
+          'این متن در پیش‌فاکتور، پیام کوچک تایید پرداخت کیف پول و صفحه کارت‌به‌کارت نمایش داده می‌شود تا کاربر پیش از پرداخت شرایط پنل (مثلاً ضریب مصرف یا کاربر هم‌زمان) را بداند.',
+        walletConfirmModeLabel: 'پیام تایید نهایی پیش از کسر کیف پول',
+        walletConfirmModeAlways: 'همیشه نمایش داده شود (پیشنهادی)',
+        walletConfirmModeNotice: 'فقط وقتی محصول/پنل نکات پیش‌خرید دارد',
+        walletConfirmModeOff: 'خاموش (کسر مستقیم بدون پیام تایید)',
         trialPrimaryPlanTitle: 'تنظیمات پلن تست سرویس‌دهنده اول',
         trialSecondaryPlanTitle: 'تنظیمات پلن تست سرویس‌دهنده دوم',
         adminChatIds: 'آیدی عددی ادمین‌ها برای دریافت رسید (با کاما)',
@@ -1182,7 +1210,16 @@ export class CopyService {
         botTextsTitle: 'متن‌ها و دکمه‌های قابل شخصی‌سازی ربات و مینی‌اپ (همراه با مثال پیش‌فرض)',
         welcomeText: 'متن خوش‌آمدگویی (/start)',
         cardText: 'متن راهنمای کارت به کارت',
+        cardReceiptHintText: 'متن راهنمای ارسال رسید پس از شماره کارت',
         supportText: 'متن دکمه پشتیبانی',
+        buyServiceTitleText: 'عنوان صفحه انتخاب سرویس («خرید اشتراک»)',
+        buyServiceIntroText: 'توضیح معرفی سرویس‌ها و ضریب زیر انتخاب سرویس (مخفی در صورت خالی بودن)',
+        checkoutFooterText: 'متن راهنمای پایین پیش‌فاکتور (اختیاری)',
+        walletConfirmPromptText: 'متن پیام کوچک تایید پرداخت کیف پول (متغیرها: {product} {gb} {days} {amount} {balance} {username} {notice})',
+        walletConfirmButtonText: 'متن دکمه تایید نهایی پرداخت کیف پول',
+        walletCancelButtonText: 'متن دکمه بازگشت در تایید پرداخت',
+        orderProcessingText: 'متن پیام انتظار هنگام ساخت اشتراک (متغیر: {orderId})',
+        deliveryMultiplierNoteText: 'متن کوتاه توضیح ضریب مصرف پس از تحویل (متغیرها: {multiplier} {percent} — خالی = بدون پیام)',
         replacementWarningText: 'هشدار تغییر لینک هنگام تمدید',
         shopButtonLabel: 'عنوان دکمه ورود به فروشگاه (WebApp)',
         botMenuLabelsTitle: 'برچسب دکمه‌های منوی اصلی ربات و مینی‌اپ',
@@ -1192,8 +1229,17 @@ export class CopyService {
         botTextExamples: {
           welcome: 'پیش‌فرض: به پنل کاربری SubFlow خوش آمدید. از منوی زیر گزینه مورد نظر را انتخاب کنید.',
           card: 'پیش‌فرض: لطفاً مبلغ دقیق را به شماره کارت زیر واریز کرده و تصویر رسید بانکی را ارسال کنید.',
+          cardReceiptHint: 'پیش‌فرض: لطفاً اکنون تصویر رسید پرداخت را ارسال کنید.',
           support: 'پیش‌فرض: برای ارتباط با پشتیبانی از دکمه زیر استفاده کنید.',
           faqIntro: 'پیش‌فرض: برای مشاهده پاسخ هر سوال، روی آن بزنید:',
+          buyServiceTitle: 'پیش‌فرض: سرویس مورد نظر خود را انتخاب کنید:',
+          buyServiceIntro: 'مثال: توضیح تفاوت سرویس فول‌تانل و مستقیم و قانون ضریب سرورها بلافاصله بعد از زدن «خرید اشتراک» نمایش داده می‌شود.',
+          checkoutFooter: 'مثال: نکته یا راهنمای کوتاه پایین پیش‌فاکتور خرید و تمدید.',
+          walletConfirmPrompt: 'پیش‌فرض: 🔔 پیش از پرداخت نهایی از کیف پول، مشخصات و شرایط زیر را بررسی و تایید کنید...',
+          walletConfirmButton: 'پیش‌فرض: ✅ تایید نهایی و پرداخت',
+          walletCancelButton: 'پیش‌فرض: ↩️ بازگشت / تغییر',
+          orderProcessing: 'پیش‌فرض: ⏳ سفارش #{orderId} ثبت شد. در حال ساخت و تحویل اشتراک...',
+          deliveryMultiplierNote: 'پیش‌فرض: ⚠️ توجه: در صورت وجود سرورهای دارای علامت ضریب (مثل x{multiplier}) در لیست، مصرف آن سرورها حدود {percent}٪ بیشتر محاسبه می‌شود...',
           replacement: 'پیش‌فرض: توجه: تمدید روی این سرویس باعث تغییر لینک اشتراک قبلی و دریافت لینک جدید خواهد شد. آیا ادامه می‌دهید؟',
         },
         botMenuItems: [
@@ -1313,7 +1359,8 @@ export class CopyService {
         trialVolumeGb: 'حجم ترافیک اشتراک آزمایشی به گیگابایت.',
         trialDurationHours: 'مدت اعتبار اشتراک آزمایشی به ساعت.',
         trialMaxTotalPerUser: 'حداکثر تعداد کل تست رایگانی که هر کاربر از تمام پنل‌ها می‌تواند دریافت کند (۰ یعنی فقط سهمیه هر پنل ملاک است).',
-        providerDeliveryNotices: 'متن تکمیلی اختیاری که در زمان تحویل اشتراک این پنل کنار راهنمای کانفیگ‌ها نمایش داده می‌شود.',
+        providerDeliveryNotices: 'متن تکمیلی اختیاری که در زمان تحویل اشتراک این پنل نمایش داده می‌شود.',
+        providerPrePurchaseNotices: 'شرایط یا هشدار پیش از خرید که در پیش‌فاکتور، تایید پرداخت و صفحه کارت‌به‌کارت برای این پنل نمایش داده می‌شود.',
         trialServices: 'پیکربندی JSON سرویس/گروه برای تست رایگان (مثلاً {"services":[1]} یا {"group_ids":[1]}).',
         adminChatIds: 'آیدی عددی ادمین‌ها با کاما برای دریافت اعلان‌های سیستمی (رسیدهای واریزی فقط به کانال مدیریت تایید ارسال می‌شوند و پی‌وی ادمین‌ها اسپم نمی‌شود).',
         clientAppsField: 'برچسب، آیدی فایل تلگرام، لینک دانلود مستقیم و یادداشت اپلیکیشن برای هر سیستم‌عامل.',

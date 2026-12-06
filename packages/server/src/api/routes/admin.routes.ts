@@ -111,6 +111,8 @@ export function serializeAdminSettings(s: RuntimeSettings) {
     trial_duration_hours: s.trial_duration_hours,
     trial_max_total_per_user: s.trial_max_total_per_user,
     trial_provider_rules: s.trial_provider_rules,
+    wallet_confirm_mode: s.wallet_confirm_mode,
+    provider_pre_purchase_notices: s.provider_pre_purchase_notices,
     provider_delivery_notices: s.provider_delivery_notices,
     trial_upstream_config: s.trial_solidlayer_plan_config,
     trial_secondary_plan_config: s.trial_pasargad_plan_config,

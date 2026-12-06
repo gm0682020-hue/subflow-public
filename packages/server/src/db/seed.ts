@@ -72,6 +72,8 @@ export const DEFAULT_SETTINGS: Record<string, unknown> = {
   trial_duration_hours: 24,
   trial_max_total_per_user: 0,
   trial_provider_rules: {},
+  wallet_confirm_mode: 'always',
+  provider_pre_purchase_notices: {},
   provider_delivery_notices: {},
   trial_solidlayer_plan_config: { services: [] },
   trial_pasargad_plan_config: {
@@ -102,6 +104,17 @@ export const DEFAULT_SETTINGS: Record<string, unknown> = {
     menu_support: 'پشتیبانی',
     menu_faq: 'سوالات متداول',
     menu_referral: 'دعوت دوستان',
+    buy_choose_service_title: 'سرویس مورد نظر خود را انتخاب کنید:',
+    buy_choose_service_intro: '',
+    checkout_summary_footer: '',
+    wallet_confirm_prompt:
+      '🔔 پیش از پرداخت نهایی از کیف پول، مشخصات و شرایط زیر را بررسی و تایید کنید:\n\nسرویس: {product}\nبسته: {gb} گیگ • {days} روز\nنام کاربری: {username}\nمبلغ قابل کسر: {amount} تومان',
+    wallet_confirm_button: '✅ تایید نهایی و پرداخت',
+    wallet_cancel_button: '↩️ بازگشت / تغییر',
+    card_submit_receipt_hint: 'لطفاً اکنون تصویر رسید پرداخت را ارسال کنید.',
+    order_processing_message: '⏳ سفارش #{orderId} ثبت شد. در حال ساخت و تحویل اشتراک...',
+    delivery_multiplier_note:
+      '⚠️ توجه: در صورت وجود سرورهای دارای علامت ضریب (مثل x{multiplier}) در لیست، مصرف آن سرورها حدود {percent}٪ بیشتر و بقیه سرورها با نرخ عادی (x1) محاسبه می‌شود؛ نام و لیست سرورها ممکن است توسط پنل به‌روزرسانی شوند.',
   },
   bot_button_emoji_ids: {},
   happ_apps: {

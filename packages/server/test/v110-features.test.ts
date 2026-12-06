@@ -19,7 +19,12 @@ import { NotifierService } from '../src/services/notifier.service.js';
 import { OrderService } from '../src/services/order.service.js';
 import { ProvisioningService } from '../src/services/provisioning.service.js';
 import { ReceiptService } from '../src/services/receipt.service.js';
-import { SettingsService } from '../src/services/settings.service.js';
+import {
+  buildWalletConfirmMessageText,
+  resolvePrePurchaseNotice,
+  SettingsService,
+  shouldConfirmWalletCheckout,
+} from '../src/services/settings.service.js';
 import {
   extractTrafficMultiplier,
   parseSubscriptionPayload,
@@ -120,7 +125,15 @@ test('Subscription config inspector detects PasarGuard 1.7x tunnel multipliers a
   assert.equal(summaryPg.multiplierGroups[0]!.extraPercent, 70);
   assert.equal(summaryPg.multiplierGroups[0]!.count, 3);
   assert.ok(summaryPg.multiplierGroups[0]!.labels[0]!.includes('[1..3]'));
-  assert.ok(summaryPg.noticeHtml?.includes('۷۰٪') || summaryPg.noticeHtml?.includes('70'));
+  assert.ok(summaryPg.noticeHtml?.includes('۷۰') || summaryPg.noticeHtml?.includes('70'));
+  assert.equal(summaryPg.noticeHtml?.includes('Fastly1'), false);
+  assert.equal(summaryPg.noticeHtml?.includes('NL > Tun'), false);
+
+  // Custom concise multiplier template or disabling notice via empty string
+  const customTplSummary = summarizeParsedConfigs(parsedPg, null, 'ضریب {multiplier}x (+{percent}%)');
+  assert.equal(customTplSummary.noticeText, 'ضریب 1.7x (+70%)');
+  const suppressedSummary = summarizeParsedConfigs(parsedPg, null, '');
+  assert.equal(suppressedSummary.noticeText, null);
 
   // Base64-encoded plain URI subscription without multipliers (SolidLayer / standard)
   const plainUris = [
@@ -135,7 +148,74 @@ test('Subscription config inspector detects PasarGuard 1.7x tunnel multipliers a
   const summarySl = summarizeParsedConfigs(parsedSl);
   assert.equal(summarySl.baseCount, 2);
   assert.equal(summarySl.multiplierGroups.length, 0);
-  assert.match(summarySl.noticeText ?? '', /بدون ضریب اضافه/);
+  assert.equal(summarySl.noticeText, null);
+
+  const summarySlCustom = summarizeParsedConfigs(parsedSl, 'یادداشت سفارشی پنل');
+  assert.equal(summarySlCustom.noticeText, 'ℹ️ یادداشت سفارشی پنل');
+});
+
+test('Pre-purchase notices, wallet confirmation modes, and customizable service-intro copy work across Catalog and Settings', () => {
+  const conn = createTestDb();
+  try {
+    const registry = new ProviderRegistry();
+    registry.register(createStubAdapter('pasargad'));
+    registry.register(createStubAdapter('solidlayer'));
+    const settingsService = new SettingsService(conn.db);
+    const catalogService = new CatalogService(conn.db, registry, settingsService);
+
+    const pPasar = catalogService.createProduct(
+      {
+        providerKey: 'pasargad',
+        name: 'مستقیم',
+        prePurchaseMessageFa: 'این سرویس ۱ کاربر هم‌زمان دارد.',
+      },
+      1,
+    );
+    const pSolid = catalogService.createProduct({ providerKey: 'solidlayer', name: 'فول‌تانل' }, 1);
+    assert.equal(catalogService.listCatalog(true).find((p) => p.id === pPasar.id)?.prePurchaseMessageFa, 'این سرویس ۱ کاربر هم‌زمان دارد.');
+
+    settingsService.updateMany(
+      {
+        wallet_confirm_mode: 'when_notice_present',
+        provider_pre_purchase_notices: {
+          pasargad: 'شامل سرورهای ۱× و تونل با ضریب بالاتر.',
+        },
+      },
+      1,
+    );
+
+    const cfg = settingsService.getAll();
+    const fullProdPasar = catalogService.listCatalog(true).find((p) => p.id === pPasar.id)!;
+    const fullProdSolid = catalogService.listCatalog(true).find((p) => p.id === pSolid.id)!;
+
+    const noticePasar = resolvePrePurchaseNotice(cfg, { product: fullProdPasar });
+    const noticeSolid = resolvePrePurchaseNotice(cfg, { product: fullProdSolid });
+    assert.ok(noticePasar?.includes('۱ کاربر هم‌زمان'));
+    assert.ok(noticePasar?.includes('ضریب بالاتر'));
+    assert.equal(noticeSolid, null);
+
+    // when_notice_present triggers confirmation only when resolved notice is non-empty
+    assert.equal(shouldConfirmWalletCheckout(cfg, noticePasar), true);
+    assert.equal(shouldConfirmWalletCheckout(cfg, noticeSolid), false);
+
+    const confirmMsg = buildWalletConfirmMessageText(
+      cfg,
+      {
+        product: 'مستقیم',
+        gb: 50,
+        days: 30,
+        amount: '150,000',
+        balance: '300,000',
+        username: 'ali_2026',
+      },
+      noticePasar,
+    );
+    assert.ok(confirmMsg.includes('150,000'));
+    assert.ok(confirmMsg.includes('ali_2026'));
+    assert.ok(confirmMsg.includes('۱ کاربر هم‌زمان'));
+  } finally {
+    conn.close();
+  }
 });
 
 test('UserMessageService + NotifierService capture outgoing individual messages & deliver optional product message', async () => {
@@ -437,11 +517,12 @@ test('BackupRestoreService validates backups, restores latest or manual .db.gz, 
     INSERT INTO provider_instances (instance_key, adapter_type, display_name, base_url, credentials_enc, config_json, is_enabled, sort_order, created_at, updated_at)
     VALUES ('solidlayer', 'solidlayer', 'Solid', 'https://example.com', 'enc', '{}', 1, 0, 1700000000000, 1700000000000);
   `);
-  // Revert 0012 state inside legacy backup to verify auto-upgrade rebuilds missing 0012 schema + settings!
+  // Revert 0012 & 0013 state inside legacy backup to verify auto-upgrade rebuilds missing schema + settings!
   legacyConn.sqlite.exec(`
     DROP TABLE IF EXISTS user_messages;
     ALTER TABLE products DROP COLUMN delivery_message_fa;
-    DELETE FROM __drizzle_migrations WHERE rowid = (SELECT MAX(rowid) FROM __drizzle_migrations);
+    ALTER TABLE products DROP COLUMN pre_purchase_message_fa;
+    DELETE FROM __drizzle_migrations WHERE created_at >= 1796600000000;
   `);
   legacyConn.sqlite.pragma('wal_checkpoint(TRUNCATE)');
   legacyConn.sqlite.pragma('journal_mode = DELETE');

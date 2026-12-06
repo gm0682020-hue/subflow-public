@@ -176,6 +176,10 @@ body {
   white-space: pre-line;
 }
 
+.pre-line {
+  white-space: pre-line;
+}
+
 .badge-ok {
   background: var(--status-success-bg);
   color: var(--status-success-fg);

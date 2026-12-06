@@ -6,7 +6,12 @@ import { AppError } from '../../core/domain/errors.js';
 import { logger } from '../../core/logging/logger.js';
 import type { CopyService } from '../../services/copy.service.js';
 import { handlePaidOrderProvisionFailure } from '../../services/order-failure.js';
-import { osPlatformSchema, renderReferralInviteMessage } from '../../services/settings.service.js';
+import {
+  osPlatformSchema,
+  renderReferralInviteMessage,
+  resolvePrePurchaseNotice,
+  type SettingsService,
+} from '../../services/settings.service.js';
 import { createMiniAppAuthMiddleware, type MiniAppEnv } from '../middleware/miniapp-auth.js';
 import {
   createSlidingRateLimiter,
@@ -161,11 +166,13 @@ export function createMiniAppRoutes(
     };
   }
 
-  function sanitizeCatalogForUser() {
+  function sanitizeCatalogForUser(settingsOverride?: ReturnType<SettingsService['getAll']>) {
+    const cfg = settingsOverride ?? deps.settingsService.getAll();
     return deps.catalogService.listCatalog(true).map((p) => ({
       id: p.id,
       name: p.name,
       description: p.description,
+      prePurchaseNotice: resolvePrePurchaseNotice(cfg, { product: p }),
       available: !deps.registry.isKillSwitched(p.providerKey),
       pricingMode: p.pricingMode,
       minDays: p.minDays,
@@ -255,9 +262,10 @@ export function createMiniAppRoutes(
       walletBalance,
       openTicket,
       maintenance,
-      catalog: sanitizeCatalogForUser(),
+      catalog: sanitizeCatalogForUser(settings),
       config: {
         cardlessMode,
+        walletConfirmMode: settings.wallet_confirm_mode,
         supportTelegram: settings.support_telegram,
         faqItems: settings.faq_items,
         trialEnabled: settings.trial_enabled,

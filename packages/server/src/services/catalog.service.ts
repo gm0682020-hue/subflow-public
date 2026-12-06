@@ -24,6 +24,7 @@ export const createProductSchema = z.object({
   customPricePerDayToman: z.number().int().min(0).default(0),
   customPricePerGbToman: z.number().int().min(0).default(0),
   providerConfig: z.record(z.string(), z.unknown()).default({}),
+  prePurchaseMessageFa: z.string().trim().max(2000).nullable().optional(),
   deliveryMessageFa: z.string().trim().max(2000).nullable().optional(),
   sortOrder: z.number().int().default(0),
   isActive: z.boolean().default(true),
@@ -150,6 +151,7 @@ export class CatalogService {
         customPricePerDayToman: p.customPricePerDayToman,
         customPricePerGbToman: p.customPricePerGbToman,
         providerConfig,
+        prePurchaseMessageFa: p.prePurchaseMessageFa ?? '',
         deliveryMessageFa: p.deliveryMessageFa ?? '',
         allowCustomUsername: providerConfig.allowCustomUsername !== false,
         supportsCustomPackages: caps
@@ -290,6 +292,7 @@ export class CatalogService {
         customPricePerDayToman: data.customPricePerDayToman,
         customPricePerGbToman: data.customPricePerGbToman,
         providerConfigJson: JSON.stringify(validatedConfig),
+        prePurchaseMessageFa: data.prePurchaseMessageFa?.trim() || null,
         deliveryMessageFa: data.deliveryMessageFa?.trim() || null,
         sortOrder: data.sortOrder,
         isActive: data.isActive ? 1 : 0,
@@ -384,6 +387,9 @@ export class CatalogService {
           ? { customPricePerGbToman: patch.customPricePerGbToman }
           : {}),
         ...(nextConfig !== undefined ? { providerConfigJson: JSON.stringify(nextConfig) } : {}),
+        ...(patch.prePurchaseMessageFa !== undefined
+          ? { prePurchaseMessageFa: patch.prePurchaseMessageFa?.trim() || null }
+          : {}),
         ...(patch.deliveryMessageFa !== undefined
           ? { deliveryMessageFa: patch.deliveryMessageFa?.trim() || null }
           : {}),

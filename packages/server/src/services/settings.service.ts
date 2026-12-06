@@ -150,6 +150,43 @@ export const botTextsSchema = z.object({
   menu_cooperation: z.string().optional().default(''),
   menu_faq: z.string().trim().min(1).max(40).default(DEFAULT_BOT_MENU_LABELS.FAQ),
   menu_referral: z.string().trim().min(1).max(40).default(DEFAULT_BOT_MENU_LABELS.REFERRAL),
+  buy_choose_service_title: z
+    .string()
+    .trim()
+    .min(1)
+    .max(200)
+    .default('سرویس مورد نظر خود را انتخاب کنید:'),
+  buy_choose_service_intro: z.string().trim().max(2000).default(''),
+  checkout_summary_footer: z.string().trim().max(1000).default(''),
+  wallet_confirm_prompt: z
+    .string()
+    .trim()
+    .min(1)
+    .max(1200)
+    .default(
+      '🔔 پیش از پرداخت نهایی از کیف پول، مشخصات و شرایط زیر را بررسی و تایید کنید:\n\nسرویس: {product}\nبسته: {gb} گیگ • {days} روز\nنام کاربری: {username}\nمبلغ قابل کسر: {amount} تومان',
+    ),
+  wallet_confirm_button: z.string().trim().min(1).max(60).default('✅ تایید نهایی و پرداخت'),
+  wallet_cancel_button: z.string().trim().min(1).max(60).default('↩️ بازگشت / تغییر'),
+  card_submit_receipt_hint: z
+    .string()
+    .trim()
+    .min(1)
+    .max(500)
+    .default('لطفاً اکنون تصویر رسید پرداخت را ارسال کنید.'),
+  order_processing_message: z
+    .string()
+    .trim()
+    .min(1)
+    .max(400)
+    .default('⏳ سفارش #{orderId} ثبت شد. در حال ساخت و تحویل اشتراک...'),
+  delivery_multiplier_note: z
+    .string()
+    .trim()
+    .max(1000)
+    .default(
+      '⚠️ توجه: در صورت وجود سرورهای دارای علامت ضریب (مثل x{multiplier}) در لیست، مصرف آن سرورها حدود {percent}٪ بیشتر و بقیه سرورها با نرخ عادی (x1) محاسبه می‌شود؛ نام و لیست سرورها ممکن است توسط پنل به‌روزرسانی شوند.',
+    ),
 });
 
 export type BotMenuLabelsMap = {
@@ -207,6 +244,73 @@ export function renderReferralInviteMessage(template: string, percent: number): 
   return template;
 }
 
+export function renderCheckoutTemplate(
+  template: string,
+  vars: Record<string, string | number | null | undefined>,
+): string {
+  return template
+    .replace(/\{([a-zA-Z0-9_]+)\}/g, (match, key: string) => {
+      if (!(key in vars)) return match;
+      const val = vars[key];
+      return val === null || val === undefined ? '' : String(val);
+    })
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+export function resolvePrePurchaseNotice(
+  cfg: RuntimeSettings,
+  opts: {
+    product?: { prePurchaseMessageFa?: string | null; providerKey?: string | null } | null;
+    providerKey?: string | null;
+  },
+): string | null {
+  const prodMsg = opts.product?.prePurchaseMessageFa?.trim() || '';
+  const resolvedProviderKey = (opts.providerKey ?? opts.product?.providerKey ?? '').trim();
+  const provMsg = resolvedProviderKey
+    ? (cfg.provider_pre_purchase_notices?.[resolvedProviderKey]?.trim() || '')
+    : '';
+  const parts: string[] = [];
+  if (prodMsg) parts.push(prodMsg);
+  if (provMsg && provMsg !== prodMsg) parts.push(provMsg);
+  return parts.length > 0 ? parts.join('\n') : null;
+}
+
+export function shouldConfirmWalletCheckout(
+  cfg: RuntimeSettings,
+  prePurchaseNotice: string | null,
+): boolean {
+  if (cfg.wallet_confirm_mode === 'off') return false;
+  if (cfg.wallet_confirm_mode === 'when_notice_present') {
+    return Boolean(prePurchaseNotice?.trim());
+  }
+  return true;
+}
+
+export function buildWalletConfirmMessageText(
+  cfg: RuntimeSettings,
+  vars: {
+    product: string;
+    gb: number | string;
+    days: number | string;
+    amount: string;
+    balance: string;
+    username: string;
+  },
+  prePurchaseNotice: string | null,
+): string {
+  const tpl = cfg.bot_texts.wallet_confirm_prompt;
+  const noticeBlock = prePurchaseNotice?.trim() || '';
+  const rendered = renderCheckoutTemplate(tpl, {
+    ...vars,
+    notice: noticeBlock,
+  });
+  if (/\{notice\}/i.test(tpl) || !noticeBlock) {
+    return rendered;
+  }
+  return `${rendered}\n\n📌 ${noticeBlock}`;
+}
+
 export const runtimeSettingsSchema = z.object({
   brand_name: z.string().trim().max(60).default(''),
   brand_title: z.string().trim().max(80).default(''),
@@ -244,6 +348,8 @@ export const runtimeSettingsSchema = z.object({
   trial_duration_hours: z.number().int().min(1).max(720),
   trial_max_total_per_user: z.number().int().min(0).max(100).default(0),
   trial_provider_rules: z.record(z.string(), trialProviderRuleSchema).default({}),
+  wallet_confirm_mode: z.enum(['always', 'when_notice_present', 'off']).default('always'),
+  provider_pre_purchase_notices: z.record(z.string(), z.string().trim().max(1000)).default({}),
   provider_delivery_notices: z.record(z.string(), z.string().trim().max(600)).default({}),
   trial_solidlayer_plan_config: solidlayerPlanParamsSchema,
   trial_pasargad_plan_config: pasargadProviderConfigSchema.default({

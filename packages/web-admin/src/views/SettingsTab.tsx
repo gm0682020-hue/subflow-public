@@ -1940,6 +1940,133 @@ export function SettingsTab(props: {
                     />
                     <span class="muted">{uiCopy.settings.botTextExamples.card}</span>
                   </Field>
+                  <Field
+                    label={uiCopy.settings.cardReceiptHintText}
+                    tip={uiCopy.settings.botTextExamples.cardReceiptHint}
+                  >
+                    <input
+                      class="input"
+                      placeholder={uiCopy.settings.botTextExamples.cardReceiptHint}
+                      value={bt.card_submit_receipt_hint ?? ''}
+                      onInput={(e) =>
+                        updateBt('card_submit_receipt_hint', (e.target as HTMLInputElement).value)
+                      }
+                    />
+                    <span class="muted">{uiCopy.settings.botTextExamples.cardReceiptHint}</span>
+                  </Field>
+                  <Field
+                    label={uiCopy.settings.buyServiceTitleText}
+                    tip={uiCopy.settings.botTextExamples.buyServiceTitle}
+                  >
+                    <input
+                      class="input"
+                      placeholder={uiCopy.settings.botTextExamples.buyServiceTitle}
+                      value={bt.buy_choose_service_title ?? ''}
+                      onInput={(e) =>
+                        updateBt('buy_choose_service_title', (e.target as HTMLInputElement).value)
+                      }
+                    />
+                    <span class="muted">{uiCopy.settings.botTextExamples.buyServiceTitle}</span>
+                  </Field>
+                  <Field
+                    label={uiCopy.settings.buyServiceIntroText}
+                    tip={uiCopy.settings.botTextExamples.buyServiceIntro}
+                  >
+                    <textarea
+                      class="textarea"
+                      rows={4}
+                      placeholder={uiCopy.settings.botTextExamples.buyServiceIntro}
+                      value={bt.buy_choose_service_intro ?? ''}
+                      onInput={(e) =>
+                        updateBt('buy_choose_service_intro', (e.target as HTMLTextAreaElement).value)
+                      }
+                    />
+                    <span class="muted">{uiCopy.settings.botTextExamples.buyServiceIntro}</span>
+                  </Field>
+                  <Field
+                    label={uiCopy.settings.checkoutFooterText}
+                    tip={uiCopy.settings.botTextExamples.checkoutFooter}
+                  >
+                    <textarea
+                      class="textarea"
+                      rows={2}
+                      placeholder={uiCopy.settings.botTextExamples.checkoutFooter}
+                      value={bt.checkout_summary_footer ?? ''}
+                      onInput={(e) =>
+                        updateBt('checkout_summary_footer', (e.target as HTMLTextAreaElement).value)
+                      }
+                    />
+                    <span class="muted">{uiCopy.settings.botTextExamples.checkoutFooter}</span>
+                  </Field>
+                  <Field
+                    label={uiCopy.settings.walletConfirmPromptText}
+                    tip={uiCopy.settings.botTextExamples.walletConfirmPrompt}
+                  >
+                    <textarea
+                      class="textarea"
+                      rows={4}
+                      placeholder={uiCopy.settings.botTextExamples.walletConfirmPrompt}
+                      value={bt.wallet_confirm_prompt ?? ''}
+                      onInput={(e) =>
+                        updateBt('wallet_confirm_prompt', (e.target as HTMLTextAreaElement).value)
+                      }
+                    />
+                    <span class="muted">{uiCopy.settings.botTextExamples.walletConfirmPrompt}</span>
+                  </Field>
+                  <Field
+                    label={uiCopy.settings.walletConfirmButtonText}
+                    tip={uiCopy.settings.botTextExamples.walletConfirmButton}
+                  >
+                    <input
+                      class="input"
+                      placeholder={uiCopy.settings.botTextExamples.walletConfirmButton}
+                      value={bt.wallet_confirm_button ?? ''}
+                      onInput={(e) =>
+                        updateBt('wallet_confirm_button', (e.target as HTMLInputElement).value)
+                      }
+                    />
+                  </Field>
+                  <Field
+                    label={uiCopy.settings.walletCancelButtonText}
+                    tip={uiCopy.settings.botTextExamples.walletCancelButton}
+                  >
+                    <input
+                      class="input"
+                      placeholder={uiCopy.settings.botTextExamples.walletCancelButton}
+                      value={bt.wallet_cancel_button ?? ''}
+                      onInput={(e) =>
+                        updateBt('wallet_cancel_button', (e.target as HTMLInputElement).value)
+                      }
+                    />
+                  </Field>
+                  <Field
+                    label={uiCopy.settings.orderProcessingText}
+                    tip={uiCopy.settings.botTextExamples.orderProcessing}
+                  >
+                    <input
+                      class="input"
+                      placeholder={uiCopy.settings.botTextExamples.orderProcessing}
+                      value={bt.order_processing_message ?? ''}
+                      onInput={(e) =>
+                        updateBt('order_processing_message', (e.target as HTMLInputElement).value)
+                      }
+                    />
+                  </Field>
+                  <Field
+                    label={uiCopy.settings.deliveryMultiplierNoteText}
+                    tip={uiCopy.settings.botTextExamples.deliveryMultiplierNote}
+                  >
+                    <textarea
+                      class="textarea"
+                      rows={2}
+                      placeholder={uiCopy.settings.botTextExamples.deliveryMultiplierNote}
+                      value={bt.delivery_multiplier_note ?? ''}
+                      onInput={(e) =>
+                        updateBt('delivery_multiplier_note', (e.target as HTMLTextAreaElement).value)
+                      }
+                    />
+                    <span class="muted">{uiCopy.settings.botTextExamples.deliveryMultiplierNote}</span>
+                  </Field>
                   <Field label={uiCopy.settings.supportText} tip={uiCopy.settings.botTextExamples.support}>
                     <textarea
                       class="textarea"
@@ -1981,6 +2108,61 @@ export function SettingsTab(props: {
                     <span class="muted">{uiCopy.settings.botTextExamples.replacement}</span>
                   </Field>
                 </div>
+                <div class="card stack-sm">
+                  <Field label={uiCopy.settings.walletConfirmModeLabel}>
+                    <select
+                      class="select"
+                      value={(settingsObj.wallet_confirm_mode as string) ?? 'always'}
+                      onChange={(e) =>
+                        props.onChangeSettings({
+                          ...settingsObj,
+                          wallet_confirm_mode: (e.target as HTMLSelectElement).value,
+                        })
+                      }
+                    >
+                      <option value="always">{uiCopy.settings.walletConfirmModeAlways}</option>
+                      <option value="when_notice_present">{uiCopy.settings.walletConfirmModeNotice}</option>
+                      <option value="off">{uiCopy.settings.walletConfirmModeOff}</option>
+                    </select>
+                  </Field>
+                </div>
+                {props.providers.length > 0 && (
+                  <div class="card stack-sm">
+                    <span class="field-label">
+                      <strong>{uiCopy.settings.providerPrePurchaseNoticesTitle}</strong>
+                      <HelpTip text={uiCopy.tooltips.providerPrePurchaseNotices} />
+                    </span>
+                    <span class="muted">{uiCopy.settings.providerPrePurchaseNoticesHint}</span>
+                    <div class="grid">
+                      {props.providers.map((prov) => {
+                        const preNotices =
+                          (settingsObj.provider_pre_purchase_notices as Record<string, string> | undefined) ??
+                          {};
+                        return (
+                          <Field
+                            key={prov.providerKey}
+                            label={`${prov.displayName} (${prov.providerKey})`}
+                          >
+                            <textarea
+                              class="textarea"
+                              rows={3}
+                              value={preNotices[prov.providerKey] ?? ''}
+                              onInput={(e) => {
+                                const val = (e.target as HTMLTextAreaElement).value;
+                                const next = { ...preNotices, [prov.providerKey]: val };
+                                if (!val.trim()) delete next[prov.providerKey];
+                                props.onChangeSettings({
+                                  ...settingsObj,
+                                  provider_pre_purchase_notices: next,
+                                });
+                              }}
+                            />
+                          </Field>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
                 {props.providers.length > 0 && (
                   <div class="card stack-sm">
                     <span class="field-label">

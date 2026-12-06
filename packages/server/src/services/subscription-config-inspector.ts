@@ -273,9 +273,13 @@ export function compactConfigLabels(labels: string[], maxItems = 8): string[] {
   return head;
 }
 
+const DEFAULT_MULTIPLIER_NOTE_TEMPLATE =
+  '⚠️ توجه: در صورت وجود سرورهای دارای علامت ضریب (مثل x{multiplier}) در لیست، مصرف آن سرورها حدود {percent}٪ بیشتر و بقیه سرورها با نرخ عادی (x1) محاسبه می‌شود؛ نام و لیست سرورها ممکن است توسط پنل به‌روزرسانی شوند.';
+
 export function summarizeParsedConfigs(
   configs: ParsedSubscriptionConfig[],
   customNoticeFa?: string | null,
+  multiplierNoteTemplate?: string | null,
 ): SubscriptionConfigSummary {
   const custom = customNoticeFa?.trim() ? customNoticeFa.trim() : null;
   const baseConfigs = configs.filter((c) => c.multiplier <= 1);
@@ -300,49 +304,20 @@ export function summarizeParsedConfigs(
   const htmlLines: string[] = [];
   const plainLines: string[] = [];
 
-  if (configs.length > 0) {
-    htmlLines.push(`📋 <b>راهنمای کانفیگ‌های اشتراک شما (${configs.length} کانفیگ فعال):</b>`);
-    plainLines.push(`راهنمای کانفیگ‌های اشتراک شما (${configs.length} کانفیگ فعال):`);
-
-    if (multiplierGroups.length > 0) {
-      if (baseConfigs.length > 0) {
-        const listStr = baseLabels.join(' ، ');
-        htmlLines.push(
-          `• <b>عادی بدون ضریب (${baseConfigs.length} مورد — نرخ پایه ۱×):</b> ${escapeHtml(listStr)}`,
-        );
-        plainLines.push(
-          `• عادی بدون ضریب (${baseConfigs.length} مورد — نرخ پایه ۱×): ${listStr}`,
-        );
-      }
-
-      for (const grp of multiplierGroups) {
-        const listStr = grp.labels.join(' ، ');
-        const extraDesc =
-          grp.extraPercent > 0 ? ` — ${grp.extraPercent}٪ مصرف بیشتر` : '';
-        htmlLines.push(
-          `• <b>تونل ضریب ${grp.multiplier}× (${grp.count} مورد${extraDesc}):</b> ${escapeHtml(listStr)}`,
-        );
-        plainLines.push(
-          `• تونل ضریب ${grp.multiplier}× (${grp.count} مورد${extraDesc}): ${listStr}`,
-        );
-      }
-
-      const exampleMult = multiplierGroups[0]!;
-      const warningPlain =
-        `⚠️ توجه: فقط کانفیگ‌های بدون ضریب (یا x1) با نرخ اصلی حجم شما محاسبه می‌شوند؛ استفاده از کانفیگ‌های تونل دارای علامت ضریب (مثل x${exampleMult.multiplier}) معادل ${exampleMult.extraPercent}٪ حجم بیشتری مصرف می‌کند.`;
-      htmlLines.push(escapeHtml(warningPlain));
-      plainLines.push(warningPlain);
-    } else {
-      const sampleStr =
-        baseConfigs.length <= 6
-          ? ` (${baseLabels.join(' ، ')})`
-          : '';
-      htmlLines.push(
-        `• همه کانفیگ‌های این اشتراک بدون ضریب اضافه (نرخ پایه ۱×) محاسبه می‌شوند${escapeHtml(sampleStr)}.`,
-      );
-      plainLines.push(
-        `• همه کانفیگ‌های این اشتراک بدون ضریب اضافه (نرخ پایه ۱×) محاسبه می‌شوند${sampleStr}.`,
-      );
+  // Keep delivery notice brief & rule-based without enumerating volatile server names/locations.
+  if (multiplierGroups.length > 0) {
+    const rawTpl =
+      multiplierNoteTemplate === undefined || multiplierNoteTemplate === null
+        ? DEFAULT_MULTIPLIER_NOTE_TEMPLATE
+        : multiplierNoteTemplate;
+    const trimmedTpl = rawTpl.trim();
+    if (trimmedTpl) {
+      const exampleMult = multiplierGroups[multiplierGroups.length - 1] ?? multiplierGroups[0]!;
+      const notePlain = trimmedTpl
+        .replace(/\{multiplier\}/gi, String(exampleMult.multiplier))
+        .replace(/\{percent\}/gi, String(exampleMult.extraPercent));
+      htmlLines.push(escapeHtml(notePlain));
+      plainLines.push(notePlain);
     }
   }
 
@@ -439,6 +414,7 @@ export async function inspectSubscriptionConfigs(
   subscriptionUrl: string,
   opts: {
     customNoticeFa?: string | null;
+    multiplierNoteTemplate?: string | null;
     urlPolicy?: SafeProviderUrlOptions;
     fetchImpl?: typeof fetch;
     timeoutMs?: number;
@@ -448,5 +424,5 @@ export async function inspectSubscriptionConfigs(
   if (/^https?:\/\//i.test(subscriptionUrl.trim())) {
     configs = await fetchSubscriptionConfigs(subscriptionUrl.trim(), opts);
   }
-  return summarizeParsedConfigs(configs, opts.customNoticeFa);
+  return summarizeParsedConfigs(configs, opts.customNoticeFa, opts.multiplierNoteTemplate);
 }

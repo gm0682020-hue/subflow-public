@@ -5,6 +5,15 @@
 All notable changes to SubFlow are documented in this file.
 This project follows [Semantic Versioning](https://semver.org/).
 
+## [1.1.1] - 2026-12-06
+
+### Added
+- **Customizable Pre-Purchase Notices & Service Comparison Intro:** Added `products.pre_purchase_message_fa` (Migration `0013`), `provider_pre_purchase_notices` per panel, `buy_choose_service_title` + `buy_choose_service_intro` under "Choose Service" in both Telegram Bot and Mini App, and `checkout_summary_footer` inside checkout invoices.
+- **Configurable Wallet Two-Step Confirmation & Full Checkout Copy Control:** Added `wallet_confirm_mode` (`always` | `when_notice_present` | `off`) and customizable templates (`wallet_confirm_prompt` with `{product}`, `{gb}`, `{days}`, `{amount}`, `{balance}`, `{username}`, `{notice}`, `wallet_confirm_button`, `wallet_cancel_button`, `card_submit_receipt_hint`, `order_processing_message`) across Bot (`buy.ts`, `renew.ts`), Mini App (`App.tsx`, `SecondaryViews.tsx`), and Web Admin (`SettingsTab.tsx`, `CatalogTab.tsx`).
+
+### Changed
+- **Concise, Provider-Resilient Post-Delivery Multiplier Note:** Replaced enumerating specific config/location names inside post-delivery messages with a brief, customizable general rule (`bot_texts.delivery_multiplier_note`) so notices never go stale as upstream providers add or rename nodes.
+
 ## [1.1.0] - 2026-12-06
 
 ### Added

@@ -3,6 +3,12 @@ import { AppError, ProviderUnavailableError } from '../../core/domain/errors.js'
 import { formatToman } from '../../services/notifier.service.js';
 import { handlePaidOrderProvisionFailure } from '../../services/order-failure.js';
 import type { ProvisionResult } from '../../services/provisioning.service.js';
+import {
+  buildWalletConfirmMessageText,
+  renderCheckoutTemplate,
+  resolvePrePurchaseNotice,
+  shouldConfirmWalletCheckout,
+} from '../../services/settings.service.js';
 import { addStyledInlineButton } from '../keyboards/styled.js';
 import { safeEditMessageText } from '../safe-edit.js';
 import type { AppServices } from '../types.js';
@@ -121,6 +127,10 @@ export async function renderPurchaseCheckoutSummary(
     );
   }
 
+  const cfg = deps.settingsService.getAll();
+  const preNotice = resolvePrePurchaseNotice(cfg, { product });
+  const footer = cfg.bot_texts.checkout_summary_footer?.trim();
+
   const text = [
     `<b>${title}</b>`,
     `حجم: ${draft.gb} گیگابایت`,
@@ -131,6 +141,8 @@ export async function renderPurchaseCheckoutSummary(
     ...promoLines,
     `مبلغ قابل پرداخت: <b>${formatToman(draft.amountToman)} تومان</b>`,
     `موجودی کیف پول شما: ${formatToman(balance)} تومان`,
+    ...(preNotice ? ['', `📌 <b>نکات پیش از خرید این سرویس:</b>`, escapeHtml(preNotice)] : []),
+    ...(footer ? ['', escapeHtml(footer)] : []),
     ...(balance < draft.amountToman
       ? ['', 'موجودی کیف پول برای پرداخت آنی کافی نیست؛ برای پرداخت دکمه «💳 پرداخت» را بزنید.']
       : []),
@@ -147,7 +159,7 @@ export async function showBuyProducts(
   if (cfg.maintenance_mode_enabled) {
     const kb = new InlineKeyboard();
     addStyledInlineButton(kb, '⬅️ بازگشت', 'nav:home');
-    await replyFn(cfg.maintenance_message_fa, kb);
+    await replyFn(escapeHtml(cfg.maintenance_message_fa), kb);
     return;
   }
   const catalog = deps.catalogService
@@ -168,7 +180,12 @@ export async function showBuyProducts(
     kb.row();
   }
   addStyledInlineButton(kb, '⬅️ بازگشت', 'nav:home');
-  await replyFn('سرویس مورد نظر خود را انتخاب کنید:', kb);
+  const chooseTitle = cfg.bot_texts.buy_choose_service_title?.trim() || 'سرویس مورد نظر خود را انتخاب کنید:';
+  const chooseIntro = cfg.bot_texts.buy_choose_service_intro?.trim() || '';
+  const body = chooseIntro
+    ? `<b>${escapeHtml(chooseTitle)}</b>\n\n${escapeHtml(chooseIntro)}`
+    : `<b>${escapeHtml(chooseTitle)}</b>`;
+  await replyFn(body, kb);
 }
 
 async function executePurchaseCardPrompt(
@@ -204,6 +221,8 @@ async function executePurchaseCardPrompt(
       : null;
   const finalPayAmount = promoEval ? promoEval.finalAmountToman : quote.amountToman;
   const cfg = deps.settingsService.getAll();
+  const product = deps.catalogService.getProductById(quote.productId);
+  const preNotice = resolvePrePurchaseNotice(cfg, { product, providerKey: quote.providerKey });
   const pickedCard = deps.cardPoolService
     ? deps.cardPoolService.selectCardForTicket()
     : cfg.payment_card_number.trim()
@@ -243,7 +262,8 @@ async function executePurchaseCardPrompt(
 
   const msg = pickedCard
     ? [
-        cfg.bot_texts.card_instructions,
+        ...(preNotice ? [`📌 <b>نکات پیش از خرید:</b>`, escapeHtml(preNotice), ''] : []),
+        escapeHtml(cfg.bot_texts.card_instructions),
         '',
         `<b>مبلغ دقیق:</b> ${formatToman(finalPayAmount)} تومان`,
         ...(draft.desiredUsername
@@ -252,9 +272,10 @@ async function executePurchaseCardPrompt(
         `<b>شماره کارت:</b> <code>${escapeHtml(pickedCard.cardNumber)}</code>`,
         `<b>به نام:</b> ${escapeHtml(pickedCard.cardHolder)}`,
         '',
-        'لطفاً اکنون <b>تصویر رسید پرداخت</b> را ارسال کنید.',
+        escapeHtml(cfg.bot_texts.card_submit_receipt_hint),
       ].join('\n')
     : [
+        ...(preNotice ? [`📌 <b>نکات پیش از خرید:</b>`, escapeHtml(preNotice), ''] : []),
         `<b>مبلغ سفارش:</b> ${formatToman(finalPayAmount)} تومان`,
         ...(draft.desiredUsername
           ? [`<b>نام کاربری اشتراک:</b> \u2066<code>${escapeHtml(draft.desiredUsername)}</code>\u2069`]
@@ -309,7 +330,7 @@ export function registerBuyHandlers(bot: Bot, deps: AppServices): void {
     await ctx.answerCallbackQuery();
     deps.userService.setBotState(ctx.from.id, null);
     await showBuyProducts(
-      (text, kb) => ctx.reply(text, kb ? { reply_markup: kb } : undefined),
+      (text, kb) => ctx.reply(text, { parse_mode: 'HTML', ...(kb ? { reply_markup: kb } : {}) }),
       deps,
     );
   });
@@ -393,7 +414,8 @@ export function registerBuyHandlers(bot: Bot, deps: AppServices): void {
   bot.callbackQuery('buy:back', async (ctx) => {
     await ctx.answerCallbackQuery();
     await showBuyProducts(
-      (text, kb) => safeEditMessageText(ctx, text, kb ? { reply_markup: kb } : undefined),
+      (text, kb) =>
+        safeEditMessageText(ctx, text, { parse_mode: 'HTML', ...(kb ? { reply_markup: kb } : {}) }),
       deps,
     );
   });
@@ -594,10 +616,60 @@ export function registerBuyHandlers(bot: Bot, deps: AppServices): void {
       return;
     }
     await showBuyProducts(
-      (text, kb) => safeEditMessageText(ctx, text, kb ? { reply_markup: kb } : undefined),
+      (text, kb) =>
+        safeEditMessageText(ctx, text, { parse_mode: 'HTML', ...(kb ? { reply_markup: kb } : {}) }),
       deps,
     );
   });
+
+  async function executeWalletCheckoutFromState(
+    ctx: {
+      answerCallbackQuery: (arg?: string | { text?: string; show_alert?: boolean }) => Promise<unknown>;
+      callbackQuery: { id: string; message?: { message_id?: number } };
+      editMessageText: (text: string, opts?: Record<string, unknown>) => Promise<unknown>;
+      reply: (text: string) => Promise<unknown>;
+    },
+    userId: number,
+    state: {
+      productId: number;
+      variantId?: number;
+      days: number;
+      gb: number;
+      amountToman: number;
+      desiredUsername?: string;
+      promoCode?: string;
+    },
+  ) {
+    const cfg = deps.settingsService.getAll();
+    await ctx.answerCallbackQuery('در حال پردازش...');
+    try {
+      const msgId = ctx.callbackQuery.message?.message_id;
+      const stableKey = msgId
+        ? `bot-wallet:${userId}:msg:${msgId}:p:${state.productId}:d:${state.days}:g:${state.gb}:a:${state.amountToman}:u:${state.desiredUsername ?? ''}`
+        : `bot-wallet:${ctx.callbackQuery.id}`;
+      const order = deps.orderService.createWalletOrder({
+        userId,
+        orderType: 'purchase',
+        productId: state.productId,
+        variantId: state.variantId,
+        days: state.days,
+        gb: state.gb,
+        desiredUsername: state.desiredUsername,
+        promoCode: state.promoCode,
+        expectedAmountToman: state.amountToman,
+        idempotencyKey: stableKey,
+      });
+      deps.userService.setBotState(userId, null);
+      const processingText =
+        renderCheckoutTemplate(cfg.bot_texts.order_processing_message, { orderId: order.id }) ||
+        `⏳ سفارش #${order.id} ثبت شد. در حال ساخت اشتراک...`;
+      await ctx.editMessageText(processingText);
+      const res = await deps.provisioningService.executeOrder(order.id);
+      await finalizeBotWalletPurchase(userId, order.id, res, deps);
+    } catch (err) {
+      await ctx.reply(err instanceof AppError ? err.message : 'خطا در ثبت سفارش');
+    }
+  }
 
   bot.callbackQuery(/^buy:paychoice:(wallet|card)$/, async (ctx) => {
     const mode = ctx.match[1];
@@ -664,31 +736,77 @@ export function registerBuyHandlers(bot: Bot, deps: AppServices): void {
         return;
       }
 
-      await ctx.answerCallbackQuery('در حال پردازش...');
-      try {
-        const msgId = ctx.callbackQuery.message?.message_id;
-        const stableKey = msgId
-          ? `bot-wallet:${userId}:msg:${msgId}:p:${state.productId}:d:${state.days}:g:${state.gb}:a:${state.amountToman}:u:${state.desiredUsername ?? ''}`
-          : `bot-wallet:${ctx.callbackQuery.id}`;
-        const order = deps.orderService.createWalletOrder({
-          userId,
-          orderType: 'purchase',
-          productId: state.productId,
-          variantId: state.variantId,
-          days: state.days,
-          gb: state.gb,
-          desiredUsername: state.desiredUsername,
-          promoCode: state.promoCode,
-          expectedAmountToman: state.amountToman,
-          idempotencyKey: stableKey,
+      const cfg = deps.settingsService.getAll();
+      const preNotice = resolvePrePurchaseNotice(cfg, { product });
+      if (shouldConfirmWalletCheckout(cfg, preNotice)) {
+        await ctx.answerCallbackQuery();
+        const balance = deps.walletService.getBalance(userId);
+        const confirmText = buildWalletConfirmMessageText(
+          cfg,
+          {
+            product: product.name,
+            gb: state.gb,
+            days: state.days,
+            amount: formatToman(state.amountToman),
+            balance: formatToman(balance),
+            username: state.desiredUsername || 'تولید تصادفی خودکار',
+          },
+          preNotice,
+        );
+        const kb = new InlineKeyboard();
+        addStyledInlineButton(
+          kb,
+          cfg.bot_texts.wallet_confirm_button || '✅ تایید نهایی و پرداخت',
+          'buy:payconfirm:wallet',
+          'success',
+        );
+        kb.row();
+        addStyledInlineButton(
+          kb,
+          cfg.bot_texts.wallet_cancel_button || '↩️ بازگشت / تغییر',
+          'buy:back:preview',
+        );
+        await safeEditMessageText(ctx, escapeHtml(confirmText), {
+          parse_mode: 'HTML',
+          reply_markup: kb,
         });
-        deps.userService.setBotState(userId, null);
-        await ctx.editMessageText(`⏳ سفارش #${order.id} ثبت شد. در حال ساخت اشتراک...`);
-        const res = await deps.provisioningService.executeOrder(order.id);
-        await finalizeBotWalletPurchase(userId, order.id, res, deps);
-      } catch (err) {
-        await ctx.reply(err instanceof AppError ? err.message : 'خطا در ثبت سفارش');
+        return;
       }
+
+      await executeWalletCheckoutFromState(ctx, userId, state);
+    } finally {
+      inFlightPurchases.delete(userId);
+    }
+  });
+
+  bot.callbackQuery('buy:payconfirm:wallet', async (ctx) => {
+    const userId = ctx.from.id;
+    if (inFlightPurchases.has(userId)) {
+      await ctx.answerCallbackQuery({ text: 'سفارش شما در حال پردازش است؛ لطفاً چند لحظه صبر کنید.' });
+      return;
+    }
+    inFlightPurchases.add(userId);
+    try {
+      const state = deps.userService.getBotState(userId);
+      if (!state || state.flow !== 'custom_username') {
+        await ctx.answerCallbackQuery({ text: 'زمان پیش‌فاکتور منقضی شد. دوباره بسته را انتخاب کنید.', show_alert: true });
+        return;
+      }
+      const product = deps.catalogService.getProductById(state.productId);
+      if (!product || !product.isActiveBool) {
+        await ctx.answerCallbackQuery({ text: 'این سرویس در دسترس نیست.', show_alert: true });
+        return;
+      }
+      if (state.desiredUsername) {
+        const chk = await deps.provisioningService
+          .checkUsernameAvailability(product.providerKey, state.desiredUsername)
+          .catch(() => null);
+        if (chk && !chk.available) {
+          await ctx.answerCallbackQuery({ text: chk.reason ?? 'این نام کاربری قابل استفاده نیست.', show_alert: true });
+          return;
+        }
+      }
+      await executeWalletCheckoutFromState(ctx, userId, state);
     } finally {
       inFlightPurchases.delete(userId);
     }
@@ -724,7 +842,11 @@ export function registerBuyHandlers(bot: Bot, deps: AppServices): void {
           expectedAmountToman,
           idempotencyKey: stableKey,
         });
-        await ctx.editMessageText(`⏳ سفارش #${order.id} ثبت شد. در حال ساخت اشتراک...`);
+        const processingTxt =
+          renderCheckoutTemplate(deps.settingsService.getAll().bot_texts.order_processing_message, {
+            orderId: order.id,
+          }) || `⏳ سفارش #${order.id} ثبت شد. در حال ساخت اشتراک...`;
+        await ctx.editMessageText(processingTxt);
         const res = await deps.provisioningService.executeOrder(order.id);
         await finalizeBotWalletPurchase(userId, order.id, res, deps);
       } catch (err) {
@@ -783,7 +905,11 @@ export function registerBuyHandlers(bot: Bot, deps: AppServices): void {
           expectedAmountToman,
           idempotencyKey: stableKey,
         });
-        await ctx.editMessageText(`⏳ سفارش #${order.id} ثبت شد. در حال ساخت اشتراک...`);
+        const processingTxt =
+          renderCheckoutTemplate(deps.settingsService.getAll().bot_texts.order_processing_message, {
+            orderId: order.id,
+          }) || `⏳ سفارش #${order.id} ثبت شد. در حال ساخت اشتراک...`;
+        await ctx.editMessageText(processingTxt);
         const res = await deps.provisioningService.executeOrder(order.id);
         await finalizeBotWalletPurchase(userId, order.id, res, deps);
       } catch (err) {

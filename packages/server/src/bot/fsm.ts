@@ -3,6 +3,7 @@ import { InlineKeyboard, type Bot, type Context } from 'grammy';
 import { AppError } from '../core/domain/errors.js';
 import { scrubSecretString } from '../core/logging/logger.js';
 import { formatToman } from '../services/notifier.service.js';
+import { resolvePrePurchaseNotice } from '../services/settings.service.js';
 import type { ResolvedTelegramAdmin } from '../services/telegram-admin.service.js';
 import type { BotState } from '../services/user.service.js';
 import {
@@ -704,6 +705,13 @@ export function registerConversationAndMenuRouter(bot: Bot, deps: AppServices): 
           }
 
           const balance = deps.walletService.getBalance(user.id);
+          const cfg = deps.settingsService.getAll();
+          const prod = deps.catalogService.getProductById(quote.productId);
+          const preNotice = resolvePrePurchaseNotice(cfg, {
+            product: prod,
+            providerKey: quote.providerKey,
+          });
+          const footer = cfg.bot_texts.checkout_summary_footer?.trim();
           const kb = new InlineKeyboard();
           const subPart = state.targetSubscriptionId ?? 0;
 
@@ -732,6 +740,8 @@ export function registerConversationAndMenuRouter(bot: Bot, deps: AppServices): 
               `حجم: ${quote.gb} گیگابایت`,
               `مبلغ قابل پرداخت: <b>${formatToman(quote.amountToman)} تومان</b>`,
               `موجودی کیف پول شما: ${formatToman(balance)} تومان`,
+              ...(preNotice ? ['', `📌 <b>نکات پیش از پرداخت:</b>`, escapeHtml(preNotice)] : []),
+              ...(footer ? ['', escapeHtml(footer)] : []),
               ...(balance < quote.amountToman ? ['', 'موجودی کیف پول برای پرداخت آنی کافی نیست.'] : []),
             ].join('\n'),
             { parse_mode: 'HTML', reply_markup: kb },
@@ -863,7 +873,8 @@ export function registerConversationAndMenuRouter(bot: Bot, deps: AppServices): 
 
     if (resolvedAction === 'BUY') {
       await showBuyProducts(
-        (text, kb) => ctx.reply(text, kb ? { reply_markup: kb } : undefined),
+        (text, kb) =>
+          ctx.reply(text, { parse_mode: 'HTML', ...(kb ? { reply_markup: kb } : {}) }),
         deps,
       );
       return;

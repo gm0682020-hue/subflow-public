@@ -156,7 +156,7 @@ export async function promptTopupCardPayment(
         `<b>شماره کارت:</b> <code>${escapeHtml(card.cardNumber)}</code>`,
         `<b>به نام:</b> ${escapeHtml(card.cardHolder)}`,
         '',
-        'اکنون <b>تصویر رسید پرداخت</b> را ارسال کنید.',
+        escapeHtml(cfg.bot_texts.card_submit_receipt_hint),
       ]
     : [
         `<b>مبلغ شارژ:</b> ${formatToman(amountToman)} تومان`,

@@ -7,6 +7,12 @@ import type { ProvisionResult } from '../../services/provisioning.service.js';
 import { addStyledInlineButton } from '../keyboards/styled.js';
 import { safeEditMessageText } from '../safe-edit.js';
 import type { AppServices } from '../types.js';
+import {
+  buildWalletConfirmMessageText,
+  renderCheckoutTemplate,
+  resolvePrePurchaseNotice,
+  shouldConfirmWalletCheckout,
+} from '../../services/settings.service.js';
 
 function escapeHtml(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -209,6 +215,10 @@ export function registerRenewHandlers(bot: Bot, deps: AppServices): void {
       return;
     }
 
+    const cfg = deps.settingsService.getAll();
+    const prod = deps.catalogService.getProductById(variant.productId);
+    const preNotice = resolvePrePurchaseNotice(cfg, { product: prod, providerKey: variant.providerKey });
+    const footer = cfg.bot_texts.checkout_summary_footer?.trim();
     const balance = deps.walletService.getBalance(ctx.from.id);
     const kb = new InlineKeyboard();
     if (balance >= variant.priceToman) {
@@ -243,28 +253,38 @@ export function registerRenewHandlers(bot: Bot, deps: AppServices): void {
       `<b>تعرفه:</b> ${escapeHtml(variant.productName)} — ${escapeHtml(variant.name)}`,
       `<b>مبلغ:</b> ${formatToman(variant.priceToman)} تومان`,
       `<b>موجودی کیف پول:</b> ${formatToman(balance)} تومان`,
+      ...(preNotice ? ['', `📌 <b>نکات پیش از پرداخت:</b>`, escapeHtml(preNotice)] : []),
+      ...(footer ? ['', escapeHtml(footer)] : []),
     ].join('\n');
 
     await safeEditMessageText(ctx, text, { parse_mode: 'HTML', reply_markup: kb });
   });
 
-  bot.callbackQuery(/^renew:pay:wallet:(\d+):(\d+)(?::(\d+):(\d+))?$/, async (ctx) => {
-    const userId = ctx.from.id;
+  async function executeRenewVariantWalletOrder(
+    ctx: {
+      answerCallbackQuery: (arg?: string | { text?: string; show_alert?: boolean }) => Promise<unknown>;
+      callbackQuery: { id: string; message?: { message_id?: number } };
+      editMessageText: (text: string, opts?: Record<string, unknown>) => Promise<unknown>;
+      reply: (text: string) => Promise<unknown>;
+    },
+    userId: number,
+    subId: number,
+    variantId: number,
+    expectedAmountToman: number | undefined,
+    ack: boolean,
+  ) {
     if (inFlightRenewals.has(userId)) {
       await ctx.answerCallbackQuery('در حال پردازش تمدید قبلی هستید؛ کمی صبر کنید...');
       return;
     }
     inFlightRenewals.add(userId);
     await ctx.answerCallbackQuery('در حال تمدید...');
-    const subId = Number(ctx.match[1]);
-    const variantId = Number(ctx.match[2]);
-    const expectedAmountToman = ctx.match[3] ? Number(ctx.match[3]) : undefined;
-    const ack = ctx.match[4] === '1';
     const msgId = ctx.callbackQuery.message?.message_id;
     const stableKey = msgId
       ? `bot-renew:${userId}:msg:${msgId}:s:${subId}:v:${variantId}:a:${expectedAmountToman ?? ''}`
       : `bot-renew:${ctx.callbackQuery.id}`;
     try {
+      const cfg = deps.settingsService.getAll();
       const order = deps.orderService.createWalletOrder({
         userId,
         orderType: 'renew',
@@ -274,7 +294,10 @@ export function registerRenewHandlers(bot: Bot, deps: AppServices): void {
         renewalWarningAcknowledged: ack,
         idempotencyKey: stableKey,
       });
-      await ctx.editMessageText(`⏳ سفارش تمدید #${order.id} ثبت شد. در حال بروزرسانی...`);
+      const processingText =
+        renderCheckoutTemplate(cfg.bot_texts.order_processing_message, { orderId: order.id }) ||
+        `⏳ سفارش تمدید #${order.id} ثبت شد. در حال بروزرسانی...`;
+      await ctx.editMessageText(processingText);
       const res = await deps.provisioningService.executeOrder(order.id);
       await finalizeBotWalletRenew(userId, order.id, res, deps);
     } catch (err) {
@@ -282,6 +305,75 @@ export function registerRenewHandlers(bot: Bot, deps: AppServices): void {
     } finally {
       inFlightRenewals.delete(userId);
     }
+  }
+
+  bot.callbackQuery(/^renew:pay:wallet:(\d+):(\d+)(?::(\d+):(\d+))?$/, async (ctx) => {
+    const userId = ctx.from.id;
+    const subId = Number(ctx.match[1]);
+    const variantId = Number(ctx.match[2]);
+    const expectedAmountToman = ctx.match[3] ? Number(ctx.match[3]) : undefined;
+    const ack = ctx.match[4] === '1';
+
+    const cfg = deps.settingsService.getAll();
+    const sub = deps.subscriptionService.getByIdForUser(subId, userId);
+    const variant = deps.catalogService.getVariantById(variantId);
+    const prod = variant ? deps.catalogService.getProductById(variant.productId) : null;
+    const preNotice = resolvePrePurchaseNotice(cfg, {
+      product: prod,
+      providerKey: variant?.providerKey ?? sub?.providerKey,
+    });
+    if (sub && variant && shouldConfirmWalletCheckout(cfg, preNotice)) {
+      await ctx.answerCallbackQuery();
+      const amt = expectedAmountToman ?? variant.priceToman;
+      const balance = deps.walletService.getBalance(userId);
+      const confirmText = buildWalletConfirmMessageText(
+        cfg,
+        {
+          product: `${variant.productName} (${variant.name})`,
+          gb: variant.trafficGb,
+          days: variant.durationDays,
+          amount: formatToman(amt),
+          balance: formatToman(balance),
+          username: sub.label,
+        },
+        preNotice,
+      );
+      const kb = new InlineKeyboard();
+      addStyledInlineButton(
+        kb,
+        cfg.bot_texts.wallet_confirm_button || '✅ تایید نهایی و پرداخت',
+        `renew:cfmw:${subId}:${variantId}:${amt}:${ack ? 1 : 0}`,
+        'success',
+      );
+      kb.row();
+      addStyledInlineButton(
+        kb,
+        cfg.bot_texts.wallet_cancel_button || '↩️ بازگشت / تغییر',
+        `renew:var:${subId}:${variantId}:${ack ? 1 : 0}`,
+      );
+      await safeEditMessageText(ctx, escapeHtml(confirmText), {
+        parse_mode: 'HTML',
+        reply_markup: kb,
+      });
+      return;
+    }
+
+    await executeRenewVariantWalletOrder(ctx, userId, subId, variantId, expectedAmountToman, ack);
+  });
+
+  bot.callbackQuery(/^renew:cfmw:(\d+):(\d+):(\d+):(\d+)$/, async (ctx) => {
+    const subId = Number(ctx.match[1]);
+    const variantId = Number(ctx.match[2]);
+    const expectedAmountToman = Number(ctx.match[3]);
+    const ack = ctx.match[4] === '1';
+    await executeRenewVariantWalletOrder(
+      ctx,
+      ctx.from.id,
+      subId,
+      variantId,
+      expectedAmountToman,
+      ack,
+    );
   });
 
   bot.callbackQuery(/^renew:pay:card:(\d+):(\d+)(?::(\d+):(\d+))?$/, async (ctx) => {
@@ -304,6 +396,11 @@ export function registerRenewHandlers(bot: Bot, deps: AppServices): void {
         return;
       }
       const cfg = deps.settingsService.getAll();
+      const prod = deps.catalogService.getProductById(quote.productId);
+      const preNotice = resolvePrePurchaseNotice(cfg, {
+        product: prod,
+        providerKey: quote.providerKey,
+      });
       const pickedCard = deps.cardPoolService?.selectCardForTicket();
       const cardNumber = pickedCard?.cardNumber ?? cfg.payment_card_number;
       const cardHolder = pickedCard?.cardHolder ?? cfg.payment_card_holder;
@@ -323,13 +420,14 @@ export function registerRenewHandlers(bot: Bot, deps: AppServices): void {
       });
 
       const msg = [
-        cfg.bot_texts.card_instructions,
+        ...(preNotice ? [`📌 <b>نکات پیش از پرداخت:</b>`, escapeHtml(preNotice), ''] : []),
+        escapeHtml(cfg.bot_texts.card_instructions),
         '',
         `<b>مبلغ دقیق:</b> ${formatToman(quote.amountToman)} تومان`,
         `<b>شماره کارت:</b> <code>${escapeHtml(cardNumber)}</code>`,
         `<b>به نام:</b> ${escapeHtml(cardHolder)}`,
         '',
-        'لطفاً <b>تصویر رسید پرداخت</b> را ارسال کنید (یا /cancel بزنید).',
+        `${escapeHtml(cfg.bot_texts.card_submit_receipt_hint)} (یا /cancel بزنید)`,
       ].join('\n');
 
       await ctx.editMessageText(msg, { parse_mode: 'HTML' });
@@ -337,6 +435,56 @@ export function registerRenewHandlers(bot: Bot, deps: AppServices): void {
       await ctx.editMessageText(err instanceof AppError ? err.message : 'اطلاعات تمدید معتبر نیست.');
     }
   });
+
+  async function executeCustomRenewWalletOrder(
+    ctx: {
+      answerCallbackQuery: (arg?: string | { text?: string; show_alert?: boolean }) => Promise<unknown>;
+      callbackQuery: { id: string; message?: { message_id?: number } };
+      editMessageText: (text: string, opts?: Record<string, unknown>) => Promise<unknown>;
+      reply: (text: string) => Promise<unknown>;
+    },
+    userId: number,
+    productId: number,
+    subId: number,
+    days: number,
+    gb: number,
+    expectedAmountToman: number,
+  ) {
+    if (inFlightRenewals.has(userId)) {
+      await ctx.answerCallbackQuery('در حال پردازش تمدید قبلی هستید؛ کمی صبر کنید...');
+      return;
+    }
+    inFlightRenewals.add(userId);
+    await ctx.answerCallbackQuery('در حال تمدید...');
+    const msgId = ctx.callbackQuery.message?.message_id;
+    const stableKey = msgId
+      ? `bot-crenew:${userId}:msg:${msgId}:s:${subId}:p:${productId}:d:${days}:g:${gb}:a:${expectedAmountToman}`
+      : `bot-crenew:${ctx.callbackQuery.id}`;
+    try {
+      const cfg = deps.settingsService.getAll();
+      const order = deps.orderService.createWalletOrder({
+        userId,
+        orderType: 'renew',
+        productId,
+        days,
+        gb,
+        expectedAmountToman,
+        targetSubscriptionId: subId,
+        renewalWarningAcknowledged: true,
+        idempotencyKey: stableKey,
+      });
+      const processingText =
+        renderCheckoutTemplate(cfg.bot_texts.order_processing_message, { orderId: order.id }) ||
+        `⏳ سفارش تمدید #${order.id} ثبت شد. در حال بروزرسانی...`;
+      await ctx.editMessageText(processingText);
+      const res = await deps.provisioningService.executeOrder(order.id);
+      await finalizeBotWalletRenew(userId, order.id, res, deps);
+    } catch (err) {
+      await ctx.reply(err instanceof AppError ? err.message : 'خطا در تمدید');
+    } finally {
+      inFlightRenewals.delete(userId);
+    }
+  }
 
   bot.callbackQuery(/^renew:cpay:(wallet|card):(\d+):(\d+):(\d+):(\d+):(\d+)$/, async (ctx) => {
     const userId = ctx.from.id;
@@ -348,36 +496,57 @@ export function registerRenewHandlers(bot: Bot, deps: AppServices): void {
     const expectedAmountToman = Number(ctx.match[6]);
 
     if (mode === 'wallet') {
-      if (inFlightRenewals.has(userId)) {
-        await ctx.answerCallbackQuery('در حال پردازش تمدید قبلی هستید؛ کمی صبر کنید...');
+      const cfg = deps.settingsService.getAll();
+      const sub = deps.subscriptionService.getByIdForUser(subId, userId);
+      const prod = deps.catalogService.getProductById(productId);
+      const preNotice = resolvePrePurchaseNotice(cfg, {
+        product: prod,
+        providerKey: prod?.providerKey ?? sub?.providerKey,
+      });
+      if (sub && prod && shouldConfirmWalletCheckout(cfg, preNotice)) {
+        await ctx.answerCallbackQuery();
+        const balance = deps.walletService.getBalance(userId);
+        const confirmText = buildWalletConfirmMessageText(
+          cfg,
+          {
+            product: prod.name,
+            gb,
+            days,
+            amount: formatToman(expectedAmountToman),
+            balance: formatToman(balance),
+            username: sub.label,
+          },
+          preNotice,
+        );
+        const kb = new InlineKeyboard();
+        addStyledInlineButton(
+          kb,
+          cfg.bot_texts.wallet_confirm_button || '✅ تایید نهایی و پرداخت',
+          `renew:cfmc:${productId}:${subId}:${days}:${gb}:${expectedAmountToman}`,
+          'success',
+        );
+        kb.row();
+        addStyledInlineButton(
+          kb,
+          cfg.bot_texts.wallet_cancel_button || '↩️ بازگشت / تغییر',
+          `renew:sub:${subId}`,
+        );
+        await safeEditMessageText(ctx, escapeHtml(confirmText), {
+          parse_mode: 'HTML',
+          reply_markup: kb,
+        });
         return;
       }
-      inFlightRenewals.add(userId);
-      await ctx.answerCallbackQuery('در حال تمدید...');
-      const msgId = ctx.callbackQuery.message?.message_id;
-      const stableKey = msgId
-        ? `bot-crenew:${userId}:msg:${msgId}:s:${subId}:p:${productId}:d:${days}:g:${gb}:a:${expectedAmountToman}`
-        : `bot-crenew:${ctx.callbackQuery.id}`;
-      try {
-        const order = deps.orderService.createWalletOrder({
-          userId,
-          orderType: 'renew',
-          productId,
-          days,
-          gb,
-          expectedAmountToman,
-          targetSubscriptionId: subId,
-          renewalWarningAcknowledged: true,
-          idempotencyKey: stableKey,
-        });
-        await ctx.editMessageText(`⏳ سفارش تمدید #${order.id} ثبت شد. در حال بروزرسانی...`);
-        const res = await deps.provisioningService.executeOrder(order.id);
-        await finalizeBotWalletRenew(userId, order.id, res, deps);
-      } catch (err) {
-        await ctx.reply(err instanceof AppError ? err.message : 'خطا در تمدید');
-      } finally {
-        inFlightRenewals.delete(userId);
-      }
+
+      await executeCustomRenewWalletOrder(
+        ctx,
+        userId,
+        productId,
+        subId,
+        days,
+        gb,
+        expectedAmountToman,
+      );
       return;
     }
 
@@ -394,6 +563,11 @@ export function registerRenewHandlers(bot: Bot, deps: AppServices): void {
         return;
       }
       const cfg = deps.settingsService.getAll();
+      const prod = deps.catalogService.getProductById(productId);
+      const preNotice = resolvePrePurchaseNotice(cfg, {
+        product: prod,
+        providerKey: quote.providerKey,
+      });
       const pickedCard = deps.cardPoolService?.selectCardForTicket();
       const cardNumber = pickedCard?.cardNumber ?? cfg.payment_card_number;
       const cardHolder = pickedCard?.cardHolder ?? cfg.payment_card_holder;
@@ -411,17 +585,30 @@ export function registerRenewHandlers(bot: Bot, deps: AppServices): void {
         cardHolderSnapshot: cardHolder,
       });
       const msg = [
-        cfg.bot_texts.card_instructions,
+        ...(preNotice ? [`📌 <b>نکات پیش از پرداخت:</b>`, escapeHtml(preNotice), ''] : []),
+        escapeHtml(cfg.bot_texts.card_instructions),
         '',
         `<b>مبلغ دقیق:</b> ${formatToman(quote.amountToman)} تومان`,
         `<b>شماره کارت:</b> <code>${escapeHtml(cardNumber)}</code>`,
         `<b>به نام:</b> ${escapeHtml(cardHolder)}`,
         '',
-        'لطفاً <b>تصویر رسید پرداخت</b> را ارسال کنید (یا /cancel بزنید).',
+        `${escapeHtml(cfg.bot_texts.card_submit_receipt_hint)} (یا /cancel بزنید)`,
       ].join('\n');
       await ctx.editMessageText(msg, { parse_mode: 'HTML' });
     } catch (err) {
       await ctx.editMessageText(err instanceof AppError ? err.message : 'اطلاعات تمدید معتبر نیست.');
     }
+  });
+
+  bot.callbackQuery(/^renew:cfmc:(\d+):(\d+):(\d+):(\d+):(\d+)$/, async (ctx) => {
+    await executeCustomRenewWalletOrder(
+      ctx,
+      ctx.from.id,
+      Number(ctx.match[1]),
+      Number(ctx.match[2]),
+      Number(ctx.match[3]),
+      Number(ctx.match[4]),
+      Number(ctx.match[5]),
+    );
   });
 }

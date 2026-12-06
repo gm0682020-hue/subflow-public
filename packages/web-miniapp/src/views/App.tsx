@@ -55,6 +55,7 @@ export function App(props: { initialData: BootstrapPayload }) {
 
   const [selectedPlan, setSelectedPlan] = useState<PendingSelection | null>(null);
   const [payMode, setPayMode] = useState<'choose' | 'card'>('choose');
+  const [walletConfirmOpen, setWalletConfirmOpen] = useState(false);
   const [renewSubId, setRenewSubId] = useState<number | null>(null);
   const [renewCompatibleProductIds, setRenewCompatibleProductIds] = useState<number[] | null>(null);
   const [renewPreservesUrl, setRenewPreservesUrl] = useState<boolean>(true);
@@ -349,14 +350,54 @@ export function App(props: { initialData: BootstrapPayload }) {
     await Promise.all([ensureSecondary(), fetchCustomQuote(prod.id, alignedDays, alignedGb)]);
   };
 
-  const handleWalletPay = async () => {
+  const formatWalletConfirmText = (plan: PendingSelection, payableAmount: number, usernameLabel: string): string => {
+    const tpl = copy.texts.walletConfirmPrompt || '';
+    const notice = plan.prePurchaseNotice?.trim() || '';
+    const vars: Record<string, string> = {
+      product: plan.title,
+      gb: formatFaNumber(plan.gb, loc),
+      days: formatFaNumber(plan.days, loc),
+      amount: formatFaNumber(payableAmount, loc),
+      balance: formatFaNumber(user.walletBalance, loc),
+      username: usernameLabel,
+      notice,
+    };
+    const rendered = tpl
+      .replace(/\{([a-zA-Z0-9_]+)\}/g, (match, key) => (key in vars ? vars[key]! : match))
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+    if (!notice || /\{notice\}/i.test(tpl)) return rendered;
+    return rendered;
+  };
+
+  const handleWalletPay = async (skipConfirm = false) => {
     if (!selectedPlan || inFlightActionRef.current || busy) return;
-    inFlightActionRef.current = true;
-    setBusy(true);
     setErrorMsg(null);
     setStatusMsg(null);
+    const orderType: 'purchase' | 'renew' = tab === 'renew' ? 'renew' : 'purchase';
+
+    if (!skipConfirm) {
+      const preNotice = selectedPlan.prePurchaseNotice?.trim() || '';
+      const mode = config.walletConfirmMode ?? 'always';
+      const needsConfirm = mode === 'always' || (mode === 'when_notice_present' && Boolean(preNotice));
+      if (needsConfirm) {
+        if (orderType === 'purchase' && selectedPlan.allowCustomUsername !== false) {
+          setBusy(true);
+          try {
+            const uCheck = await verifyDesiredUsernameIfCustom(selectedPlan.productId);
+            if (!uCheck.ok) return;
+          } finally {
+            setBusy(false);
+          }
+        }
+        setWalletConfirmOpen(true);
+        return;
+      }
+    }
+
+    inFlightActionRef.current = true;
+    setBusy(true);
     try {
-      const orderType: 'purchase' | 'renew' = tab === 'renew' ? 'renew' : 'purchase';
       const uCheck =
         orderType === 'purchase' && selectedPlan.allowCustomUsername !== false
           ? await verifyDesiredUsernameIfCustom(selectedPlan.productId)
@@ -726,6 +767,14 @@ export function App(props: { initialData: BootstrapPayload }) {
         <>
           {(tab === 'buy' || renewSubId !== null) && !selectedPlan && !customProduct && (
             <>
+              {tab === 'buy' && (
+                <Card>
+                  <strong>{copy.texts.buyChooseServiceTitle}</strong>
+                  {copy.texts.buyChooseServiceIntro.trim() && (
+                    <p class="muted m0 pre-line">{copy.texts.buyChooseServiceIntro}</p>
+                  )}
+                </Card>
+              )}
               {(tab === 'renew' && renewCompatibleProductIds !== null
                 ? catalog.filter((prod) => renewCompatibleProductIds.includes(prod.id))
                 : catalog
@@ -738,6 +787,9 @@ export function App(props: { initialData: BootstrapPayload }) {
                     {isProviderDisabled && <span class="badge badge-err">{copy.labels.providerStopped}</span>}
                   </div>
                   {prod.description && <span class="muted">{prod.description}</span>}
+                  {prod.prePurchaseNotice?.trim() && (
+                    <div class="badge badge-warn banner pre-line">{prod.prePurchaseNotice}</div>
+                  )}
 
                   {!isProviderDisabled && prod.pricingMode !== 'fixed_variants' && (
                     <Button primary onClick={() => openCustomBuilder(prod)}>
@@ -754,6 +806,7 @@ export function App(props: { initialData: BootstrapPayload }) {
                           class="variant-tile"
                           onClick={() => {
                             resetUsernameDraft();
+                            setWalletConfirmOpen(false);
                             setSelectedPlan({
                               title: `${prod.name} — ${formatFaNumber(v.trafficGb, loc)} ${copy.labels.gb} ${formatFaNumber(v.durationDays, loc)} ${copy.labels.days}`,
                               productId: prod.id,
@@ -762,6 +815,7 @@ export function App(props: { initialData: BootstrapPayload }) {
                               gb: v.trafficGb,
                               amountToman: v.priceToman,
                               allowCustomUsername: prod.allowCustomUsername !== false,
+                              prePurchaseNotice: prod.prePurchaseNotice ?? null,
                             });
                             setPayMode('choose');
                           }}
@@ -807,6 +861,7 @@ export function App(props: { initialData: BootstrapPayload }) {
               onConfirm={() => {
                 if (!liveQuote) return;
                 resetUsernameDraft();
+                setWalletConfirmOpen(false);
                 setSelectedPlan({
                   title: `${customProduct.name} (${liveQuote.gb} ${copy.labels.gb} / ${liveQuote.days} ${copy.labels.days})`,
                   productId: customProduct.id,
@@ -814,6 +869,7 @@ export function App(props: { initialData: BootstrapPayload }) {
                   gb: liveQuote.gb,
                   amountToman: liveQuote.amountToman,
                   allowCustomUsername: customProduct.allowCustomUsername !== false,
+                  prePurchaseNotice: customProduct.prePurchaseNotice ?? null,
                 });
                 setCustomProduct(null);
                 setPayMode('choose');
@@ -959,6 +1015,17 @@ export function App(props: { initialData: BootstrapPayload }) {
                 )}
               </div>
 
+              {selectedPlan.prePurchaseNotice?.trim() && (
+                <div class="badge badge-warn banner stack-xs">
+                  <strong>{copy.labels.prePurchaseNoticeTitle}</strong>
+                  <span>{selectedPlan.prePurchaseNotice}</span>
+                </div>
+              )}
+
+              {copy.texts.checkoutSummaryFooter?.trim() && (
+                <p class="muted m0 pre-line">{copy.texts.checkoutSummaryFooter}</p>
+              )}
+
               {(() => {
                 const payableAmount = appliedPromo
                   ? appliedPromo.finalAmountToman
@@ -967,7 +1034,7 @@ export function App(props: { initialData: BootstrapPayload }) {
                   <Button
                     primary
                     disabled={busy || usernameBusy || renewBlockedByAck}
-                    onClick={handleWalletPay}
+                    onClick={() => void handleWalletPay(false)}
                   >
                     {copy.actions.payFromWallet} ({formatFaNumber(payableAmount, loc)}{' '}
                     {copy.labels.toman})
@@ -990,11 +1057,57 @@ export function App(props: { initialData: BootstrapPayload }) {
                   </Button>
                 );
               })()}
-              <Button small onClick={() => setSelectedPlan(null)}>
+              <Button
+                small
+                onClick={() => {
+                  setWalletConfirmOpen(false);
+                  setSelectedPlan(null);
+                }}
+              >
                 {copy.actions.back}
               </Button>
             </Card>
           )}
+
+          {selectedPlan && payMode === 'choose' && walletConfirmOpen && (() => {
+            const payableAmount = appliedPromo
+              ? appliedPromo.finalAmountToman
+              : selectedPlan.amountToman;
+            const unameDisplay =
+              tab === 'buy' && selectedPlan.allowCustomUsername !== false && usernameMode === 'custom' && customUsernameInput.trim()
+                ? customUsernameInput.trim()
+                : '—';
+            const confirmMsg = formatWalletConfirmText(selectedPlan, payableAmount, unameDisplay);
+            return (
+              <div class="modal-backdrop" onClick={() => setWalletConfirmOpen(false)}>
+                <div class="modal-box" onClick={(e) => e.stopPropagation()}>
+                  <p class="m0 pre-line">{confirmMsg}</p>
+                  {selectedPlan.prePurchaseNotice?.trim() &&
+                    !/\{notice\}/i.test(copy.texts.walletConfirmPrompt || '') && (
+                      <div class="badge badge-warn banner stack-xs">
+                        <strong>{copy.labels.prePurchaseNoticeTitle}</strong>
+                        <span>{selectedPlan.prePurchaseNotice}</span>
+                      </div>
+                    )}
+                  <div class="grid-2">
+                    <Button
+                      primary
+                      disabled={busy}
+                      onClick={() => {
+                        setWalletConfirmOpen(false);
+                        void handleWalletPay(true);
+                      }}
+                    >
+                      {copy.actions.walletConfirmBtn}
+                    </Button>
+                    <Button disabled={busy} onClick={() => setWalletConfirmOpen(false)}>
+                      {copy.actions.walletCancelBtn}
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
 
           {selectedPlan && payMode === 'card' && secMod && (
             <>
@@ -1003,6 +1116,7 @@ export function App(props: { initialData: BootstrapPayload }) {
                 copy={copy}
                 config={config}
                 amountToman={appliedPromo ? appliedPromo.finalAmountToman : selectedPlan.amountToman}
+                prePurchaseNotice={selectedPlan.prePurchaseNotice}
                 disabled={busy || renewBlockedByAck}
                 onSubmitPrepared={handlePreparedReceiptSubmit}
               />

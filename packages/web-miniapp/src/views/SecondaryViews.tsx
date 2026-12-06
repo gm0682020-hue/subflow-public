@@ -28,6 +28,7 @@ export interface PendingSelection {
   gb: number;
   amountToman: number;
   allowCustomUsername?: boolean;
+  prePurchaseNotice?: string | null;
 }
 
 function buildTgLink(handle: string): string | null {
@@ -187,6 +188,7 @@ export function CardReceiptForm(props: {
   config: BootstrapPayload['config'];
   amountToman?: number;
   initialTopupAmount?: number;
+  prePurchaseNotice?: string | null;
   disabled?: boolean;
   onSubmitPrepared: (form: FormData) => Promise<void>;
 }) {
@@ -281,11 +283,19 @@ export function CardReceiptForm(props: {
         </div>
       )}
 
+      {props.purpose === 'order_payment' && props.prePurchaseNotice?.trim() && (
+        <div class="badge badge-warn banner stack-xs">
+          <strong>{copy.labels.prePurchaseNoticeTitle}</strong>
+          <span>{props.prePurchaseNotice}</span>
+        </div>
+      )}
+
       {!ticketCard.loaded ? (
         <span class="muted">{copy.labels.loadingPaymentInfo}</span>
       ) : ticketCard.cardAvailable && ticketCard.cardNumber ? (
         <>
-          <p class="muted m0">{copy.texts.cardInstructions}</p>
+          <p class="muted m0 pre-line">{copy.texts.cardInstructions}</p>
+          <p class="muted m0">{copy.texts.cardSubmitReceiptHint}</p>
           <div class="row-between">
             <span class="muted">{copy.labels.cardHolder}</span>
             <strong>{ticketCard.cardHolder ?? '—'}</strong>
