@@ -99,7 +99,7 @@ export class ResilientProviderProxy implements VpnProviderAdapter {
   private openedUntilMs: number | null = null;
   private halfOpenProbeActive = false;
   private killSwitched = false;
-  private configuredMaxRetries = 0;
+  private configuredMaxRetries = 1;
   private readonly recentErrors: Array<{ ts: number; code: string; message: string }> = [];
 
   constructor(

@@ -6,6 +6,9 @@ After=subflow.service
 Type=oneshot
 User=root
 Group=root
+Environment=ENV_FILE=/etc/subflow/.env
+Environment=DATA_DIR=/var/lib/subflow
+Environment=SERVICE_NAME=subflow.service
 EnvironmentFile=-/etc/subflow/.env
 ExecStart=/usr/bin/node /opt/subflow/infra/scripts/watchdog.mjs
 StandardOutput=journal

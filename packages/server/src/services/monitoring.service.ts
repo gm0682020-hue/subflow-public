@@ -118,13 +118,23 @@ export class MonitoringService {
           checkChan(archiveCfg, 'archive'),
           checkChan(alertsCfg, 'alerts'),
         ]);
-        const ok = Boolean(info.url) && !info.last_error_message && archRes.ok && alertRes.ok;
+        const nowSec = Math.floor(Date.now() / 1000);
+        const pendingCount = info.pending_update_count ?? 0;
+        const hasRecentWebhookError =
+          Boolean(info.last_error_message) &&
+          ((typeof info.last_error_date === 'number' && nowSec - info.last_error_date <= 1800) ||
+            pendingCount >= 5);
+        const ok = Boolean(info.url) && !hasRecentWebhookError && archRes.ok && alertRes.ok;
+        const errSuffix =
+          hasRecentWebhookError && info.last_error_message
+            ? `, lastErr=${scrubSecretString(info.last_error_message).slice(0, 80)}`
+            : '';
         subsystems.push({
           key: 'telegram_channel',
           label: 'وب‌هوک تلگرام و کانال‌ها',
           ok,
           latencyMs: Date.now() - t0,
-          detail: `webhook=${info.url ? 'set' : 'unset'}, ${archRes.label}, ${alertRes.label}, pending=${info.pending_update_count ?? 0}`,
+          detail: `webhook=${info.url ? 'set' : 'unset'}, ${archRes.label}, ${alertRes.label}, pending=${pendingCount}${errSuffix}`,
         });
       } catch (err) {
         subsystems.push({

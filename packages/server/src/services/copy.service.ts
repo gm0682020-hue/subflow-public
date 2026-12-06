@@ -137,6 +137,7 @@ export class CopyService {
   private cachedAdminCopy: AdminUiCopyBundle | null = null;
   private readonly appName: string;
   private readonly appTitle: string;
+  private readonly hasExplicitAppTitle: boolean;
   private readonly defaultLocale: string;
 
   constructor(
@@ -144,6 +145,7 @@ export class CopyService {
     opts: CopyServiceOptions = {},
   ) {
     this.appName = opts.appName?.trim() || 'SubFlow';
+    this.hasExplicitAppTitle = Boolean(opts.appTitle?.trim());
     this.appTitle = opts.appTitle?.trim() || `پنل مدیریت ${this.appName}`;
     this.defaultLocale = opts.defaultLocale?.trim() || 'fa-IR';
   }
@@ -299,7 +301,7 @@ export class CopyService {
     const targetLocale = s.admin_locale || (this.defaultLocale.startsWith('en') ? 'en-US' : 'fa-IR');
     const resolvedName = s.brand_name?.trim() || this.appName;
     const isGenericEnglishTitle =
-      !this.appTitle ||
+      !this.hasExplicitAppTitle ||
       this.appTitle === 'SubFlow Admin Panel' ||
       this.appTitle === `${resolvedName} Admin Panel`;
 
@@ -314,7 +316,7 @@ export class CopyService {
     } else {
       const faTitle =
         s.brand_title?.trim() ||
-        (!isGenericEnglishTitle ? this.appTitle : `پنل مدیریت ${resolvedName}`);
+        (this.hasExplicitAppTitle && !isGenericEnglishTitle ? this.appTitle : `پنل مدیریت ${resolvedName}`);
       this.cachedAdminCopy = this.computePersianAdminCopy(resolvedName, faTitle);
     }
     return this.cachedAdminCopy;

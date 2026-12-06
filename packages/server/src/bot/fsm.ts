@@ -476,7 +476,8 @@ export function registerConversationAndMenuRouter(bot: Bot, deps: AppServices): 
     if (!ctx.from) return;
     const admin = resolveTelegramAdminActor(ctx.from, deps);
     if (admin && ctx.message.caption?.trim() === '/fileid') {
-      await ctx.reply(`<code>${ctx.message.document.file_id}</code>`, { parse_mode: 'HTML' });
+      const safeFileId = ctx.message.document.file_id.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      await ctx.reply(`<code>${safeFileId}</code>`, { parse_mode: 'HTML' });
     }
   });
 

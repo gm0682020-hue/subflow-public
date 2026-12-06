@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { webhookCallback, type Bot } from 'grammy';
+import { logger } from '../../core/logging/logger.js';
 import { timingSafeEqualsUtf8 } from '../../core/security/crypto.js';
 
 export function createWebhookRoutes(
@@ -7,7 +8,15 @@ export function createWebhookRoutes(
   secrets: { pathSecret: string; headerSecret: string },
 ): Hono {
   const router = new Hono();
-  const handleUpdate = webhookCallback(bot, 'hono');
+  const handleUpdate = webhookCallback(bot, 'hono', {
+    timeoutMilliseconds: 25_000,
+    onTimeout: () => {
+      logger.warn(
+        'bot.webhook',
+        'Webhook handler exceeded timeout; returning HTTP 200 to prevent Telegram retry storm',
+      );
+    },
+  });
 
   router.post('/:secret', async (c) => {
     const pathParam = c.req.param('secret');

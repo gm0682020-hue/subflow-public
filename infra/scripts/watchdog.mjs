@@ -28,12 +28,21 @@ function loadEnvFallback() {
 
 loadEnvFallback();
 
-const DATA_DIR = process.env.DATA_DIR || (fs.existsSync('/var/lib/subflow') ? '/var/lib/subflow' : path.resolve('data'));
+const DATA_DIR =
+  process.env.DATA_DIR ||
+  (process.env.DATABASE_PATH ? path.dirname(process.env.DATABASE_PATH) : '') ||
+  (fs.existsSync('/var/lib/subflow') ? '/var/lib/subflow' : path.resolve('data'));
 const STATE_FILE = path.join(DATA_DIR, 'watchdog-state.json');
 const LAST_BACKUP_FILE = process.env.BACKUP_STATUS_FILE || path.join(DATA_DIR, 'last-backup.json');
 const ROOT_DOMAIN = process.env.ROOT_DOMAIN || 'example.com';
-const CERT_FILE = process.env.TLS_CERT_FILE || `/etc/ssl/cloudflare/${ROOT_DOMAIN}.pem`;
-const SERVICE_NAME = process.env.SERVICE_NAME || 'subflow.service';
+const CERT_FILE =
+  process.env.TLS_CERT_FILE ||
+  (fs.existsSync(`/etc/ssl/cloudflare/${ROOT_DOMAIN}.pem`)
+    ? `/etc/ssl/cloudflare/${ROOT_DOMAIN}.pem`
+    : fs.existsSync(`/etc/letsencrypt/live/${ROOT_DOMAIN}/fullchain.pem`)
+      ? `/etc/letsencrypt/live/${ROOT_DOMAIN}/fullchain.pem`
+      : `/etc/ssl/cloudflare/${ROOT_DOMAIN}.pem`);
+const SERVICE_NAME = process.env.SERVICE_NAME || process.env.SYSTEMD_SERVICE_NAME || 'subflow.service';
 const APP_NAME = process.env.APP_NAME || 'SubFlow';
 const PORT = process.env.PORT || '3000';
 const COOLDOWN_MS = 60 * 60 * 1000;

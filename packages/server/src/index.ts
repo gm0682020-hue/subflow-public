@@ -118,7 +118,8 @@ function buildRuntimeApp(env: AppEnv, envFilePath?: string) {
   const registry = new ProviderRegistry({
     onCircuitStateChange: (snapshot) => {
       if (snapshot.state === 'open') {
-        const msg = `⚠️ مدار حفاظتی ارائه‌دهنده <b>${snapshot.providerKey}</b> به دلیل خطاهای متوالی موقتاً باز شد.`;
+        const safeKey = snapshot.providerKey.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        const msg = `⚠️ مدار حفاظتی ارائه‌دهنده <b>${safeKey}</b> به دلیل خطاهای متوالی موقتاً باز شد.`;
         if (notifierRef) {
           void notifierRef.sendSystemAlert(msg);
         } else {

@@ -13,6 +13,7 @@ import { startOfConfiguredDayMs } from '../src/services/card-pool.service.js';
 import { CatalogService } from '../src/services/catalog.service.js';
 import { ChannelService } from '../src/services/channel.service.js';
 import { CopyService } from '../src/services/copy.service.js';
+import { MonitoringService } from '../src/services/monitoring.service.js';
 import { OrderService } from '../src/services/order.service.js';
 import { PricingService } from '../src/services/pricing.service.js';
 import { PromoService } from '../src/services/promo.service.js';
@@ -378,5 +379,54 @@ test('SystemUpdateService merges remote and local installs.json telemetry counte
   } finally {
     globalThis.fetch = originalFetch;
     tmp.cleanup();
+  }
+});
+
+test('CopyService dynamically follows brand_name and admin_locale switches unless ADMIN_APP_NAME was pinned', () => {
+  const conn = createTestDb();
+  try {
+    const settingsService = new SettingsService(conn.db);
+    settingsService.updateMany({ brand_name: '', brand_title: '' }, null);
+    const copyService = new CopyService(settingsService, { appName: 'LegacyApp' });
+    assert.equal(copyService.getAdminCopy().panelTitle, 'پنل مدیریت LegacyApp');
+
+    settingsService.updateMany({ brand_name: 'SubFlow', brand_title: '', admin_locale: 'fa-IR' }, null);
+    assert.equal(copyService.getAdminCopy().panelTitle, 'پنل مدیریت SubFlow');
+
+    settingsService.updateMany({ admin_locale: 'en-US' }, null);
+    assert.equal(copyService.getAdminCopy().panelTitle, 'SubFlow Admin Panel');
+  } finally {
+    conn.close();
+  }
+});
+
+test('MonitoringService clears telegram_channel alert once webhook error is older than 30m with low pending queue', async () => {
+  const conn = createTestDb();
+  try {
+    const settingsService = new SettingsService(conn.db);
+    const registry = new ProviderRegistry();
+    const nowSec = Math.floor(Date.now() / 1000);
+    let mockLastErrorDate = nowSec - 7200; // 2 hours ago
+    const mockBot = {
+      api: {
+        getWebhookInfo: async () => ({
+          url: 'https://app.example.com/wh/secret',
+          last_error_message: 'Wrong response from the webhook: 500',
+          last_error_date: mockLastErrorDate,
+          pending_update_count: 1,
+        }),
+      },
+    };
+    const mon = new MonitoringService(conn.sqlite, conn.db, registry, mockBot as never, settingsService);
+    const res1 = await mon.runAllChecks();
+    const tg1 = res1.subsystems.find((s) => s.key === 'telegram_channel');
+    assert.equal(tg1?.ok, true);
+
+    mockLastErrorDate = nowSec - 60; // 1 minute ago
+    const res2 = await mon.runAllChecks();
+    const tg2 = res2.subsystems.find((s) => s.key === 'telegram_channel');
+    assert.equal(tg2?.ok, false);
+  } finally {
+    conn.close();
   }
 });
