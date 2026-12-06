@@ -1019,7 +1019,7 @@ if [ "${MODE}" = "vps" ] && [ "$(id -u)" -eq 0 ]; then
       sed -i "s|ReadWritePaths=${DB_DIR} /var/backups/subflow /etc/subflow|ReadWritePaths=${DB_DIR} /var/backups/subflow ${ENV_DIR}|g" "${svc_file}"
     done
     systemctl daemon-reload
-    systemctl enable subflow.service subflow-backup.timer subflow-watchdog.timer subflow-cf-sync.time
+    systemctl enable subflow.service subflow-backup.timer subflow-watchdog.timer subflow-cf-sync.timer
     systemctl enable --now subflow-update.path >/dev/null 2>&1 || true
     systemctl restart subflow.service
     systemctl start subflow-backup.timer subflow-watchdog.timer subflow-cf-sync.timer || true
