@@ -77,7 +77,7 @@ function loadEnvMap(filePath) {
     const k = t.slice(0, eq).trim();
     let v = t.slice(eq + 1).trim();
     if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
-      v = v.slice(1, -1);
+      v = v.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, '\\');
     }
     map.set(k, v);
   }
@@ -164,6 +164,82 @@ async function cfOptional(token, label, method, apiPath, body) {
     return { label, ok: true };
   } catch (err) {
     return { label, ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+async function syncCacheRules(token, zoneId, opts) {
+  const appName = opts.appName || 'SubFlow';
+  const prefix = `${appName} `;
+  const desiredRules = [
+    {
+      description: `${appName} Static Immutable Assets`,
+      expression:
+        `(http.host eq "${opts.miniappHost}" or http.host eq "${opts.panelHost}") and starts_with(http.request.uri.path, "/assets/")`,
+      action: 'set_cache_settings',
+      action_parameters: {
+        cache: true,
+        edge_ttl: { mode: 'override_origin', default: 2592000 },
+        browser_ttl: { mode: 'override_origin', default: 2592000 },
+      },
+      enabled: true,
+    },
+    {
+      description: `${appName} MiniApp Neutral Shell Edge Cache`,
+      expression: `http.host eq "${opts.miniappHost}" and http.request.uri.path eq "/"`,
+      action: 'set_cache_settings',
+      action_parameters: {
+        cache: true,
+        edge_ttl: { mode: 'respect_origin' },
+        browser_ttl: { mode: 'respect_origin' },
+      },
+      enabled: true,
+    },
+    {
+      description: `${appName} Dynamic & Admin Panel Cache Bypass`,
+      expression:
+        `starts_with(http.request.uri.path, "/api/") or starts_with(http.request.uri.path, "/wh/") or starts_with(http.request.uri.path, "/setup") or http.host eq "${opts.panelHost}"`,
+      action: 'set_cache_settings',
+      action_parameters: {
+        cache: false,
+      },
+      enabled: true,
+    },
+  ];
+
+  try {
+    const existing = await cfRequest(
+      token,
+      'GET',
+      `/zones/${zoneId}/rulesets/phases/http_request_cache_settings/entrypoint`,
+    );
+    const preserved = (existing.rules || []).filter(
+      (r) => !String(r.description || '').startsWith(prefix),
+    );
+    await cfRequest(
+      token,
+      'PUT',
+      `/zones/${zoneId}/rulesets/phases/http_request_cache_settings/entrypoint`,
+      {
+        description: existing.description || 'Cache rules entrypoint',
+        rules: [...preserved, ...desiredRules],
+      },
+    );
+    return { ok: true, count: desiredRules.length };
+  } catch (err) {
+    try {
+      await cfRequest(token, 'POST', `/zones/${zoneId}/rulesets`, {
+        name: `${appName} Cache Rules`,
+        kind: 'zone',
+        phase: 'http_request_cache_settings',
+        rules: desiredRules,
+      });
+      return { ok: true, count: desiredRules.length };
+    } catch (createErr) {
+      return {
+        ok: false,
+        error: createErr instanceof Error ? createErr.message : String(err),
+      };
+    }
   }
 }
 
@@ -300,7 +376,6 @@ async function main() {
         alwaysUseHttps: true,
         minTls: '1.2',
         cacheRules: 3,
-        edgeRateLimitRule: true,
         nginxGeneratedDir: 'infra/nginx/generated',
       };
       console.log(JSON.stringify({ ok: true, plan }, null, 2));
@@ -391,10 +466,10 @@ async function main() {
     console.log(`  Topology   : ${topology}`);
     console.log(`  Hostnames  : ${hosts.join(', ')}`);
     console.log(`  Origin     : ${topology === 'tunnel' ? 'Cloudflare Tunnel (*.cfargotunnel.com)' : `${originIp}${originIpv6 ? ` / ${originIpv6}` : ''}`}`);
-    console.log('  Edge Rules : SSL Full (Strict), Always HTTPS, TLS >= 1.2, HTTP/3, Brotli, Cache Rules (3), Rate Limiting\n');
+    console.log('  Edge Rules : SSL Full (Strict), Always HTTPS, TLS >= 1.2, HTTP/3, Brotli, Cache Rules (3)\n');
 
     const consentDns = await prompter.confirm(`Create/update DNS records for ${hosts.join(', ')}?`);
-    const consentEdge = await prompter.confirm('Apply Cloudflare SSL/TLS Full (Strict), Cache Rules & Edge Rate Limiting?');
+    const consentEdge = await prompter.confirm('Apply Cloudflare SSL/TLS Full (Strict), Speed Settings & Cache Rules?');
     const consentTunnel = topology === 'tunnel' ? await prompter.confirm(`Create Cloudflare Tunnel "subflow-${domain}"?`) : false;
     const consentLocal = await prompter.confirm(`Render Nginx configs into infra/nginx/generated/ for ${domain}?`);
 
@@ -441,6 +516,20 @@ async function main() {
         },
       });
       console.log('Configured Cloudflare Tunnel ingress routing.');
+      try {
+        const tunnelToken = await cfRequest(token, 'GET', `/accounts/${accountId}/cfd_tunnel/${state.tunnelId}/token`);
+        if (typeof tunnelToken === 'string' && tunnelToken.trim()) {
+          if (!NON_INTERACTIVE && process.stdout.isTTY) {
+            console.log('\nConnect this machine to your Cloudflare Tunnel by running:');
+            console.log(`  cloudflared tunnel run --token "${tunnelToken.trim()}"`);
+            console.log(`  (Or install as service: cloudflared service install "${tunnelToken.trim()}")\n`);
+          } else {
+            console.log('Cloudflare Tunnel token ready; run `cloudflared tunnel run --token <TOKEN>` from Zero Trust or an interactive terminal.');
+          }
+        }
+      } catch {
+        console.log('NOTE: Retrieve your Cloudflare Tunnel run token from Cloudflare Zero Trust -> Tunnels to start cloudflared.');
+      }
     }
 
     if (consentDns) {
@@ -473,13 +562,22 @@ async function main() {
       await cfRequest(token, 'PATCH', `/zones/${zoneId}/settings/ssl`, { value: 'strict' });
       await cfRequest(token, 'PATCH', `/zones/${zoneId}/settings/always_use_https`, { value: 'on' });
       await cfRequest(token, 'PATCH', `/zones/${zoneId}/settings/min_tls_version`, { value: '1.2' });
-      await Promise.all([
+      const speedResults = await Promise.all([
         cfOptional(token, 'http3', 'PATCH', `/zones/${zoneId}/settings/http3`, { value: 'on' }),
         cfOptional(token, '0rtt', 'PATCH', `/zones/${zoneId}/settings/0rtt`, { value: 'on' }),
         cfOptional(token, 'brotli', 'PATCH', `/zones/${zoneId}/settings/brotli`, { value: 'on' }),
         cfOptional(token, 'early_hints', 'PATCH', `/zones/${zoneId}/settings/early_hints`, { value: 'on' }),
+        cfOptional(token, 'smart_tiered_cache', 'PATCH', `/zones/${zoneId}/cache/tiered_cache_smart_topology_enable`, { value: 'on' }),
       ]);
-      console.log('Applied Cloudflare SSL/TLS Strict & speed settings.');
+      const cacheRes = await syncCacheRules(token, zoneId, {
+        appName: envMap.get('APP_NAME') || 'SubFlow',
+        miniappHost,
+        panelHost,
+      });
+      console.log('Applied Cloudflare SSL/TLS Strict, speed settings & cache rules:', {
+        speedOk: speedResults.filter((r) => r.ok).length,
+        cacheRules: cacheRes,
+      });
     }
 
     if (consentLocal) {

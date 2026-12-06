@@ -305,6 +305,8 @@ export interface AdminUiCopy {
     authHeaderNameLabel: string;
     authQueryParamLabel: string;
     loginPathLabel: string;
+    loginUsernameFieldLabel: string;
+    loginPasswordFieldLabel: string;
     loginTokenPathLabel: string;
     customHttpEndpointsTitle: string;
     customHttpOps: Record<'health' | 'create' | 'get' | 'renew' | 'enable' | 'disable' | 'resetUsage' | 'updateLimits' | 'revokeLink' | 'listOptions', string>;
@@ -465,6 +467,7 @@ export interface AdminUiCopy {
     | 'hwidLimitLabel'
     | 'graceDaysLabel'
     | 'graceGbLabel'
+    | 'extraJsonLabel'
     | 'servicesPickerTitle'
     | 'groupsPickerTitle'
     | 'inboundsPickerTitle'
@@ -597,12 +600,21 @@ export interface AdminUiCopy {
     brandSectionTitle: string;
     brandNameLabel: string;
     brandTitleLabel: string;
+    telegramMenuButtonLabel: string;
+    telegramMenuButtonTip: string;
+    heroSubtitleLabel: string;
+    brandAccentColorLabel: string;
+    currencyLabelText: string;
+    walletTopupPresetsLabel: string;
+    walletMinTopupLabel: string;
     usernamePrefixLabel: string;
     usernamePrefixTip: string;
     adminLangLabel: string;
     adminLangFa: string;
     adminLangEn: string;
     langSwitchBtn: string;
+    themeDarkBtn: string;
+    themeLightBtn: string;
     saveBrandBtn: string;
     checklistTitle: string;
     checklistSteps: Record<'identity' | 'apis' | 'catalog' | 'payments' | 'channels' | 'trial', string>;
@@ -618,6 +630,7 @@ export interface AdminUiCopy {
     updaterModeLabel: string;
     updaterModeSystemd: string;
     updaterModeCli: string;
+    trackedInstallsLabel: string;
     updateAvailableBadge: string;
     upToDateBadge: string;
     checkUpdatesBtn: string;
@@ -705,6 +718,8 @@ export interface AdminUiCopy {
     replacementWarningText: string;
     shopButtonLabel: string;
     botMenuLabelsTitle: string;
+    botButtonEmojisTitle: string;
+    botButtonEmojisHint: string;
     botTextsDefaultHint: string;
     guideTitleLabel: string;
     guideStepsLabel: string;
@@ -1665,6 +1680,8 @@ export interface SystemUpdateStatus {
   checkedAt: number;
   checkError: string | null;
   manualCommand: string;
+  totalInstalls?: number | null;
+  totalReleaseDownloads?: number | null;
 }
 
 export type LoginResponse =

@@ -247,8 +247,8 @@ async function executePurchaseCardPrompt(
         ...(draft.desiredUsername
           ? [`<b>نام کاربری اشتراک:</b> \u2066<code>${escapeHtml(draft.desiredUsername)}</code>\u2069`]
           : []),
-        `<b>شماره کارت:</b> <code>${pickedCard.cardNumber}</code>`,
-        `<b>به نام:</b> ${pickedCard.cardHolder}`,
+        `<b>شماره کارت:</b> <code>${escapeHtml(pickedCard.cardNumber)}</code>`,
+        `<b>به نام:</b> ${escapeHtml(pickedCard.cardHolder)}`,
         '',
         'لطفاً اکنون <b>تصویر رسید پرداخت</b> را ارسال کنید.',
       ].join('\n')

@@ -4,6 +4,8 @@
 
 [![Persian Docs](https://img.shields.io/badge/Docs-%D9%81%D8%A7%D8%B1%D8%B3%DB%8C%20(README.fa.md)-0f766e)](./README.fa.md)
 [![Version v1.0.0](https://img.shields.io/badge/Release-v1.0.0-111827)](./CHANGELOG.md)
+[![Tracked Installs](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fgm0682020-hue%2Fsubflow-public%2Fmain%2Fdocs%2Fstats%2Finstalls.json&label=Installs)](#install-metrics)
+[![GitHub Downloads](https://img.shields.io/github/downloads/gm0682020-hue/subflow-public/total?color=0f766e&label=Release%20Downloads)](#install-metrics)
 [![Ubuntu 22 | 24 | 26](https://img.shields.io/badge/Ubuntu-22.04%20%7C%2024.04%20%7C%2026.04-E95420?logo=ubuntu&logoColor=white)](#quick-installation)
 [![Node.js >= 22](https://img.shields.io/badge/Node.js-%3E%3D22.0.0-339933?logo=node.js&logoColor=white)](#tech-stack--specifications)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178C6?logo=typescript&logoColor=white)](#tech-stack--specifications)
@@ -77,7 +79,7 @@ Prepare these items (detailed screenshots & step-by-step clicks in [`docs/INSTAL
 
 ### 4. Optional Cloudflare DNS & Tunnel Automation (`provision.sh`)
 
-The installer already configures Nginx vhosts, TLS certificates, UFW firewall, and Telegram webhook registration. If you also want automated Cloudflare DNS records, Edge Cache/Rate Rules, or a zero-open-port Cloudflare Tunnel:
+The installer already configures Nginx vhosts, TLS certificates, UFW firewall rules, and Telegram webhook registration. If you also want automated Cloudflare DNS records, Speed/SSL/Cache Rules, or a zero-open-port Cloudflare Tunnel:
 
 ```bash
 cd /opt/subflow
@@ -111,7 +113,7 @@ npm start
   - **Capability-Driven Forms**: Only fields supported by the selected adapter are shown (key-only for SolidLayer/PasarGuard; Token or Session login + optional inbound/flow discovery for `3x-ui`; full auth modes, custom endpoint templates, and dot-path extractors for `Custom HTTP`).
   - **Clone Multiple Service APIs per Panel + Live Endpoint Tester**: Spawn secondary API profiles from any registered panel (AES-256-GCM credentials cloned server-side) and test arbitrary relative REST endpoints live right inside Settings or Panels.
   - **Full `3x-ui` OpenAPI v3 Integration**: Automatic `subURI` discovery (`/panel/api/setting/all`), fast inbound discovery (`/panel/api/inbounds/options`), live online/IP/HWID diagnostics, `usageHistory`, and one-click Xray restart / Telegram DB backup.
-- **Unified Bot + Compact Mini App + Bilingual Web Admin (`fa-IR` / `en-US`)**: Single TypeScript transactional core powering a `grammY` Telegram webhook bot, a compact zero-leak Preact Mini App (`web-miniapp` with dynamic starting-price CTA and clean purchase catalog flow), and a mobile-ready RTL/LTR Web Admin Console (`web-admin`).
+- **Unified Bot + Compact Mini App + Bilingual Web Admin (`fa-IR` / `en-US`)**: Single TypeScript transactional core powering a `grammY` Telegram webhook bot, a compact zero-leak Preact Mini App (`web-miniapp` with dynamic starting-price CTA, link rotation, maintenance banner, and theme sync), and a mobile-ready RTL/LTR Web Admin Console (`web-admin` with dark/light mode).
 - **Atomic Financial & `AssuranceService` Recovery**: SQLite WAL with `BEGIN IMMEDIATE`, append-only `wallet_transactions` ledger, idempotent `AssuranceService` self-healing (checks upstream deterministically before retrying timed-out provisions), multi-card rotation with locked snapshots, and race-proof 1-per-user trials.
 - **Stealth-First Zero-Leak Static Frontends**: Unauthenticated static JS/CSS/HTML contain zero brand copy, zero Persian literals, zero protocol/vendor strings, and zero external CDNs (enforced in CI by `infra/scripts/scan-secrets-and-bundles.sh`), strict CSP without `'unsafe-inline'`, self-hosted WOFF2 fonts (`< 40 KB`), and `.br`/`.gz` pre-compression.
 
@@ -123,7 +125,7 @@ npm start
 
 ```mermaid
 flowchart TD
-  TGUser["Telegram User (Bot & Mini App)"] -->|"Webhook / WebApp"| CF["Cloudflare Edge (Strict TLS, Cache & Rate Limit)"]
+  TGUser["Telegram User (Bot & Mini App)"] -->|"Webhook / WebApp"| CF["Cloudflare Edge (Strict TLS & Cache Rules)"]
   AdminOp["Operator Browser"] -->|"HTTPS Admin / Setup"| CF
 
   CF -->|"VPS 443 or cloudflared Tunnel"| Nginx["Nginx Reverse Proxy (Brotli/Gzip, Keepalive, Strict CSP)"]
@@ -190,8 +192,8 @@ Every panel type implements the same `VpnProviderAdapter` contract while mapping
 ```mermaid
 flowchart LR
   Boot["Server Boot"] --> Check{"Configured & .setup-locked?"}
-  Check -->|"No"| Setup["Setup Mode (/setup?token=<32B CSPRNG>)"]
-  Setup -->|"Live probes: Telegram + Panels + MCP"| Save["Atomic write .env (0600) + Migrate/Seed + Create .setup-locked"]
+  Check -->|"No"| Setup["Setup Mode (/setup + .setup-token)"]
+  Setup -->|"Live probes: Telegram + Panels"| Save["Atomic write .env (0600) + Migrate/Seed + Create .setup-locked"]
   Save --> Runtime["Normal Runtime (/setup returns 404 permanently)"]
   Check -->|"Yes"| Runtime
 ```
@@ -203,12 +205,12 @@ flowchart LR
 | [`packages/server/`](./packages/server/) | Hono HTTP API, grammY bot, Drizzle SQLite WAL schema/migrations, provider adapters (`solidlayer`, `pasargad`, `sanaei`), `AssuranceService`, `/setup` router |
 | [`packages/web-miniapp/`](./packages/web-miniapp/) | Zero-leak Preact Telegram Mini App (`@subflow/web-miniapp`) |
 | [`packages/web-admin/`](./packages/web-admin/) | Hardened RTL Preact Web Admin Control Panel (`@subflow/web-admin`) |
-| [`tools/configure/`](./tools/configure/) | Interactive terminal onboarding + live Telegram/SolidLayer/PasarGuard/3x-ui/MCP probe wizard |
+| [`tools/configure/`](./tools/configure/) | Interactive terminal onboarding + live Telegram/SolidLayer/PasarGuard/3x-ui probe wizard |
 | [`tools/provision/`](./tools/provision/) | Cloudflare DNS, Strict SSL, Cache Rules, Tunnel (`cloudflared`), and Nginx blueprint generator |
 | [`tools/doctor/`](./tools/doctor/) | Non-destructive diagnostics (env validation, SQLite integrity, disk/RAM, upstream probes) |
 | [`scripts/`](./scripts/) | Universal Ubuntu/Debian/macOS installer (`install.sh`), Windows installer (`install.ps1`), and CLI wrappers |
 | [`infra/`](./infra/) | Nginx strict-CSP configs, systemd units/timers, SQLite online `.backup`, watchdog & `scan-secrets-and-bundles.sh` |
-| [`docs/`](./docs/) | Bilingual guides: Install ([EN](./docs/INSTALL.md) / [FA](./docs/INSTALL.fa.md)), Networking ([EN](./docs/NETWORKING.md) / [FA](./docs/NETWORKING.fa.md)), Admin ([EN](./docs/ADMIN_GUIDE.md) / [FA](./docs/ADMIN_GUIDE.fa.md)) |
+| [`docs/`](./docs/) | Bilingual guides: Install ([EN](./docs/INSTALL.md) / [FA](./docs/fa/INSTALL.fa.md)), Networking ([EN](./docs/NETWORKING.md) / [FA](./docs/fa/NETWORKING.fa.md)), Admin ([EN](./docs/ADMIN_GUIDE.md) / [FA](./docs/fa/ADMIN_GUIDE.fa.md)), Security ([EN](./SECURITY.md) / [FA](./docs/fa/SECURITY.fa.md)) |
 
 ---
 
@@ -250,10 +252,18 @@ bash infra/scripts/scan-secrets-and-bundles.sh
 
 | Symptom | Cause | Solution |
 | :--- | :--- | :--- |
-| Browser shows `[Setup Mode]` or `Setup Mode` log URL | Required `.env` keys missing | Open the printed `/setup?token=...` via SSH tunnel (`ssh -L 3000:127.0.0.1:3000 root@<IP>`) or run `./scripts/configure.sh` |
+| Server booted in `[Setup Mode]` | Required `.env` keys missing | Read `.setup-token` on the host, open `/setup` (or SSH tunnel `ssh -L 3000:127.0.0.1:3000 root@<IP>`), sign in via `POST /api/setup/auth`, or run `./scripts/configure.sh` |
 | `/setup` returns `404` | Configuration already locked | Expected production hardening; run `./scripts/install.sh --unlock-setup` to re-open intentionally |
 | `403 INVALID_ORIGIN` on Admin Panel | `PANEL_DOMAIN` mismatch or HTTP in production | Verify `PANEL_DOMAIN` in `.env` and serve over HTTPS (`NODE_ENV=production`) |
 | `scan-secrets-and-bundles.sh` CSP error | Rebuilt static bundle changed style hash | Run `node infra/scripts/emit-csp-hashes.mjs --write` and update Nginx CSP header |
+
+---
+
+## Install Metrics
+
+Public install/download counts are tracked transparently in [`docs/stats/installs.json`](./docs/stats/installs.json), displayed in the README badges above, and surfaced in Admin **Settings → Initial Setup → System Updates**:
+- **Automated Workflow (`.github/workflows/install-stats.yml`)**: Runs daily and on release publications via [`tools/metrics/update-install-stats.mjs`](./tools/metrics/update-install-stats.mjs) to aggregate GitHub Release asset `download_count` plus cumulative daily clone counts when a `TRAFFIC_TOKEN` repository secret (`repo` read scope) is configured.
+- **Optional Zero-PII Installer Counter**: Deploy [`infra/cloudflare/install-counter-worker.js`](./infra/cloudflare/install-counter-worker.js) with KV binding `INSTALL_STATS_KV`, then set `SUBFLOW_TELEMETRY_URL` (installer hit endpoint) and `SUBFLOW_COUNTER_URL` (GitHub secret/var). When unused, no outbound install telemetry is sent; pass `--no-telemetry` (or `SUBFLOW_NO_TELEMETRY=1`) to explicitly disable hits.
 
 ---
 

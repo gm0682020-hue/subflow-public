@@ -4,6 +4,7 @@ import type { SettingsService } from './settings.service.js';
 export interface MiniAppCopyBundle {
   locale: string;
   brandTitle: string;
+  accentColor?: string;
   nav: {
     home: string;
     buy: string;
@@ -42,6 +43,7 @@ export interface MiniAppCopyBundle {
     fixedPackageMode: string;
     confirmContinue: string;
     topupShortfall: string;
+    resetLink: string;
   };
   labels: {
     balance: string;
@@ -92,6 +94,10 @@ export interface MiniAppCopyBundle {
     promoApply: string;
     promoRemove: string;
     promoDiscount: string;
+    confirmResetLink: string;
+    resetLinkOk: string;
+    maintenanceTitle: string;
+    minTopupPrefix: string;
   };
   texts: {
     welcome: string;
@@ -147,10 +153,17 @@ export class CopyService {
     if (this.cachedMiniAppCopy && this.cachedRevision === rev) {
       return this.cachedMiniAppCopy;
     }
-    const { bot_texts, brand_name } = this.settingsService.getAll();
+    const {
+      bot_texts,
+      brand_name,
+      miniapp_hero_subtitle,
+      brand_accent_color,
+      currency_label,
+    } = this.settingsService.getAll();
     const copy: MiniAppCopyBundle = {
       locale: 'fa-IR',
       brandTitle: brand_name?.trim() || this.appName,
+      ...(brand_accent_color?.trim() ? { accentColor: brand_accent_color.trim() } : {}),
       nav: {
         home: 'خانه',
         buy: bot_texts.menu_buy || 'خرید اشتراک',
@@ -189,10 +202,11 @@ export class CopyService {
         fixedPackageMode: 'تعرفه‌های آماده',
         confirmContinue: 'تایید و ادامه',
         topupShortfall: 'شارژ کسری کیف پول',
+        resetLink: 'تغییر لینک اشتراک',
       },
       labels: {
         balance: 'موجودی کیف پول',
-        toman: 'تومان',
+        toman: currency_label?.trim() || 'تومان',
         gb: 'گیگابایت',
         days: 'روز',
         hours: 'ساعت',
@@ -232,13 +246,18 @@ export class CopyService {
         activeSubsLabel: 'اشتراک فعال',
         viewPlansBtn: 'مشاهده تعرفه‌ها',
         startingFromPrefix: 'شروع از',
-        heroSubtitle: 'خرید و تمدید آنی سرویس‌های پرسرعت با تحویل خودکار',
+        heroSubtitle:
+          miniapp_hero_subtitle?.trim() || 'خرید و تمدید آنی سرویس‌های پرسرعت با تحویل خودکار',
         greetingPrefix: 'سلام',
         promoTitle: 'کد تخفیف',
         promoPlaceholder: 'مثلاً OFF20',
         promoApply: 'اعمال تخفیف',
         promoRemove: 'حذف کد',
         promoDiscount: 'تخفیف اعمال‌شده',
+        confirmResetLink: 'آیا مطمئن هستید؟ لینک قبلی اشتراک بلافاصله باطل و لینک جدید صادر می‌شود.',
+        resetLinkOk: 'لینک اشتراک جدید صادر شد.',
+        maintenanceTitle: 'وضعیت نگهداری سرویس',
+        minTopupPrefix: 'حداقل مبلغ شارژ',
       },
       texts: {
         welcome: bot_texts.welcome,
@@ -630,6 +649,8 @@ export class CopyService {
         authHeaderNameLabel: 'نام هدر احراز هویت (مثلاً X-API-Key)',
         authQueryParamLabel: 'نام پارامتر کوئری (مثلاً api_key)',
         loginPathLabel: 'مسیر لاگین (مثلاً /login)',
+        loginUsernameFieldLabel: 'نام فیلد نام کاربری در لاگین',
+        loginPasswordFieldLabel: 'نام فیلد رمز عبور در لاگین',
         loginTokenPathLabel: 'مسیر توکن در JSON پاسخ لاگین (مثلاً data.token)',
         customHttpEndpointsTitle: 'اندپوینت‌های عملیات سرویس (قابل استفاده در ساخت/تمدید/وضعیت)',
         customHttpOps: {
@@ -827,6 +848,7 @@ export class CopyService {
         hwidLimitLabel: 'محدودیت دستگاه HWID (۰ = پیش‌فرض)',
         graceDaysLabel: 'مهلت زمانی مازاد روی پنل (روز)',
         graceGbLabel: 'حجم مازاد مصرف روی پنل (گیگابایت)',
+        extraJsonLabel: 'پیکربندی پیشرفته JSON اختصاصی سرویس (اختیاری)',
         servicesPickerTitle: 'انتخاب سرویس‌های SolidLayer',
         groupsPickerTitle: 'انتخاب گروه‌های PasarGuard',
         inboundsPickerTitle: 'انتخاب Inboundهای 3x-ui (Sanaei)',
@@ -969,12 +991,21 @@ export class CopyService {
         brandSectionTitle: 'هویت برند و نام‌گذاری اشتراک‌ها',
         brandNameLabel: 'نام کوتاه برند (نمایش در مینی‌اپ و پیام‌ها)',
         brandTitleLabel: 'عنوان پنل مدیریت',
+        telegramMenuButtonLabel: 'متن دکمه آبی منوی مینی‌اپ پایین تلگرام (سمت چپ)',
+        telegramMenuButtonTip: 'دکمه ثابت سمت چپ کادر پیام در ربات تلگرام؛ در صورت خالی بودن از عنوان دکمه فروشگاه استفاده می‌شود.',
+        heroSubtitleLabel: 'زیرعنوان صفحه اول مینی‌اپ',
+        brandAccentColorLabel: 'رنگ اصلی برند (#RRGGBB)',
+        currencyLabelText: 'واحد پول نمایشی (پیش‌فرض: تومان)',
+        walletTopupPresetsLabel: 'مبالغ پیشنهادی شارژ کیف پول (با کاما)',
+        walletMinTopupLabel: 'حداقل مبلغ شارژ کیف پول',
         usernamePrefixLabel: 'پیشوند خودکار نام کاربری اشتراک‌ها (انگلیسی)',
         usernamePrefixTip: 'مثال: sf یا myvpn — سفارش‌های بدون نام دلخواه با این پیشوند ساخته می‌شوند.',
         adminLangLabel: 'زبان پنل مدیریت',
         adminLangFa: 'فارسی (RTL)',
         adminLangEn: 'انگلیسی — English (LTR)',
         langSwitchBtn: 'EN',
+        themeDarkBtn: 'حالت تیره',
+        themeLightBtn: 'حالت روشن',
         saveBrandBtn: 'ذخیره هویت برند و پشتیبانی',
         checklistTitle: 'چک‌لیست راه‌اندازی اولیه و آمادگی فروش',
         checklistSteps: {
@@ -997,6 +1028,7 @@ export class CopyService {
         updaterModeLabel: 'حالت ارتقا',
         updaterModeSystemd: 'یک‌کلیکی خودکار (systemd)',
         updaterModeCli: 'دستور امن سرور (SSH CLI)',
+        trackedInstallsLabel: 'آمار نصب و دانلود ثبت‌شده',
         updateAvailableBadge: 'آپدیت جدید موجود',
         upToDateBadge: 'به‌روز',
         checkUpdatesBtn: 'بررسی آپدیت',
@@ -1084,6 +1116,8 @@ export class CopyService {
         replacementWarningText: 'هشدار تغییر لینک هنگام تمدید',
         shopButtonLabel: 'عنوان دکمه ورود به فروشگاه (WebApp)',
         botMenuLabelsTitle: 'برچسب دکمه‌های منوی اصلی ربات و مینی‌اپ',
+        botButtonEmojisTitle: 'شناسه اموجی اختصاصی دکمه‌های منو (اختیاری - icon_custom_emoji_id)',
+        botButtonEmojisHint: 'برای هر دکمه می‌توانید شناسه عددی Custom Emoji تلگرام پرمیوم را وارد کنید یا خالی بگذارید.',
         botTextsDefaultHint: 'این متن‌ها پس از نصب به‌صورت خودکار با مقادیر پیش‌فرض SubFlow پر شده‌اند و هر زمان قابل ویرایش هستند.',
         botTextExamples: {
           welcome: 'پیش‌فرض: به پنل کاربری SubFlow خوش آمدید. از منوی زیر گزینه مورد نظر را انتخاب کنید.',
@@ -1093,7 +1127,8 @@ export class CopyService {
           replacement: 'پیش‌فرض: توجه: تمدید روی این سرویس باعث تغییر لینک اشتراک قبلی و دریافت لینک جدید خواهد شد. آیا ادامه می‌دهید؟',
         },
         botMenuItems: [
-          { key: 'shop_button_label', label: 'دکمه ورود به مینی‌اپ (شاپ)', example: 'فروشگاه SubFlow' },
+          { key: 'menu_button_label', label: 'دکمه منوی مینی‌اپ پایین تلگرام (سمت چپ کادر پیام)', example: 'فروشگاه SubFlow' },
+          { key: 'shop_button_label', label: 'دکمه ورود به مینی‌اپ در پیام /start (شاپ)', example: 'فروشگاه SubFlow' },
           { key: 'menu_buy', label: 'دکمه خرید اشتراک', example: 'خرید اشتراک' },
           { key: 'menu_renew', label: 'دکمه تمدید اشتراک', example: 'تمدید اشتراک' },
           { key: 'menu_wallet', label: 'دکمه کیف پول', example: 'کیف پول' },

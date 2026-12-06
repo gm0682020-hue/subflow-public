@@ -17,7 +17,7 @@ import { logger, setSystemLogSink } from './core/logging/logger.js';
 import { randomHexToken } from './core/security/crypto.js';
 import { openDatabase } from './db/index.js';
 import { runMigrations } from './db/migrate.js';
-import { seedDatabase } from './db/seed.js';
+import { scrubEnvKeysIfWritable, seedDatabase } from './db/seed.js';
 import { ProviderRegistry } from './providers/registry.js';
 import { AppDeliveryService } from './services/app-delivery.service.js';
 import { AssuranceService } from './services/assurance.service.js';
@@ -39,7 +39,7 @@ import { PromoService } from './services/promo.service.js';
 import { ProvisioningService } from './services/provisioning.service.js';
 import { ReceiptArchiveService } from './services/receipt-archive.service.js';
 import { ReceiptService } from './services/receipt.service.js';
-import { SettingsService } from './services/settings.service.js';
+import { resolveTelegramMenuButtonLabel, SettingsService } from './services/settings.service.js';
 import { SubscriptionService } from './services/subscription.service.js';
 import { SystemLogService } from './services/system-log.service.js';
 import { SystemUpdateService } from './services/system-update.service.js';
@@ -89,7 +89,23 @@ function buildRuntimeApp(env: AppEnv, envFilePath?: string) {
     bootstrapAdminTelegramId: env.BOOTSTRAP_ADMIN_TELEGRAM_ID,
     adminIds,
     supportContact: env.SUPPORT_CONTACT || undefined,
+    appName: env.APP_NAME,
+    appTitle: env.APP_TITLE,
+    usernamePrefix: env.USERNAME_PREFIX,
+    defaultLocale: env.DEFAULT_LOCALE,
   });
+  if (env.BOOTSTRAP_ADMIN_PASSWORD) {
+    scrubEnvKeysIfWritable(envFilePath, ['BOOTSTRAP_ADMIN_PASSWORD']);
+    delete process.env.BOOTSTRAP_ADMIN_PASSWORD;
+  }
+  const staleSetupToken = path.join(path.dirname(env.DATABASE_PATH), '.setup-token');
+  if (fs.existsSync(staleSetupToken)) {
+    try {
+      fs.unlinkSync(staleSetupToken);
+    } catch {
+      // ignore if read-only
+    }
+  }
 
   const telegramDispatcher = createTelegramDispatcher();
   const bot = createTelegramBot(env.TELEGRAM_BOT_TOKEN, telegramDispatcher);
@@ -195,6 +211,7 @@ function buildRuntimeApp(env: AppEnv, envFilePath?: string) {
     dataDir,
     envFilePath,
     auditService,
+    githubRepo: env.UPDATE_GITHUB_REPO,
   });
   const monitoringService = new MonitoringService(
     conn.sqlite,
@@ -298,20 +315,21 @@ function buildRuntimeApp(env: AppEnv, envFilePath?: string) {
     metricsService,
     webhookPathSecret: env.WEBHOOK_PATH_SECRET,
     webhookHeaderSecret: env.TELEGRAM_WEBHOOK_SECRET,
+    miniappDomain: env.MINIAPP_DOMAIN,
     panelDomain: env.PANEL_DOMAIN,
     isProduction: env.NODE_ENV === 'production',
     trustProxyHeaders: env.TRUST_PROXY_HEADERS,
+    serveStaticFrontends: env.SERVE_STATIC_FRONTENDS,
     backupDir,
     backupStatusFile,
   });
 
-  if (env.TELEGRAM_BOT_TOKEN && env.NODE_ENV === 'production') {
+  if (env.TELEGRAM_BOT_TOKEN) {
     const initialSettings = settingsService.getAll();
-    const shopMenuLabel =
-      initialSettings.bot_texts.shop_button_label?.trim() ||
-      initialSettings.brand_name?.trim() ||
-      'فروشگاه SubFlow';
-    void bot.init().catch(() => {});
+    const shopMenuLabel = resolveTelegramMenuButtonLabel(initialSettings);
+    if (env.NODE_ENV === 'production') {
+      void bot.init().catch(() => {});
+    }
     void bot.api
       .setChatMenuButton({
         menu_button: {
@@ -341,9 +359,28 @@ function buildRuntimeApp(env: AppEnv, envFilePath?: string) {
   };
 }
 
+function parseEnvFileArg(argv: string[]): string | undefined {
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i] ?? '';
+    if (arg === '--env-file' || arg === '--target-env') {
+      const next = argv[i + 1]?.trim();
+      if (next) return next;
+    } else if (arg.startsWith('--env-file=')) {
+      const val = arg.slice('--env-file='.length).trim();
+      if (val) return val;
+    } else if (arg.startsWith('--target-env=')) {
+      const val = arg.slice('--target-env='.length).trim();
+      if (val) return val;
+    }
+  }
+  return undefined;
+}
+
 function main(): void {
   dns.setDefaultResultOrder('ipv4first');
-  const envFilePath = process.env.ENV_FILE?.trim() || path.resolve('.env');
+  const cliEnvFile = parseEnvFileArg(process.argv.slice(2));
+  const envFilePath = path.resolve(cliEnvFile || process.env.ENV_FILE?.trim() || '.env');
+  process.env.ENV_FILE = envFilePath;
   loadDotEnvIfPresent(envFilePath);
 
   const unlockSetup = process.argv.includes('--unlock-setup');
@@ -374,7 +411,9 @@ function main(): void {
       logger.error('boot', 'Missing required runtime configuration and ALLOW_SETUP_UI=false');
       process.exit(1);
     }
-    const lockFilePath = path.join(path.dirname(setupEnv.DATABASE_PATH), '.setup-locked');
+    const dbDir = path.dirname(setupEnv.DATABASE_PATH);
+    const lockFilePath = path.join(dbDir, '.setup-locked');
+    const tokenFilePath = path.join(dbDir, '.setup-token');
     if (unlockSetup && fs.existsSync(lockFilePath)) {
       fs.unlinkSync(lockFilePath);
     }
@@ -384,15 +423,22 @@ function main(): void {
         ? setupEnv.SETUP_BOOTSTRAP_TOKEN.trim()
         : randomHexToken(32);
 
+    fs.mkdirSync(dbDir, { recursive: true });
+    fs.writeFileSync(tokenFilePath, `${bootstrapToken}\n`, { mode: 0o600, encoding: 'utf8' });
+
     const setupApp = createSetupHttpApp({
       bootstrapToken,
       envFilePath,
       lockFilePath,
+      tokenFilePath,
+      tokenTtlMs: 15 * 60_000,
       initialLocked: false,
       panelDomain: setupEnv.PANEL_DOMAIN,
       publicUrl: setupEnv.PUBLIC_URL,
       isProduction: setupEnv.NODE_ENV === 'production',
       trustProxyHeaders: setupEnv.TRUST_PROXY_HEADERS,
+      allowLoopbackPanels: process.env.ALLOW_LOCAL_PANEL_LOOPBACK === 'true',
+      blockedPorts: [setupEnv.PORT],
       onSetupCompleted: (nextEnv) => {
         const runtime = buildRuntimeApp(nextEnv, envFilePath);
         closeRuntime = runtime.close;
@@ -410,13 +456,21 @@ function main(): void {
 
     const displayBase =
       setupEnv.PUBLIC_URL || `http://${host === '0.0.0.0' ? '127.0.0.1' : host}:${port}`;
-    process.stdout.write(
-      `\n[Setup Mode] Initial configuration required. Open once:\n  ${displayBase}/setup?token=${bootstrapToken}\n\n`,
-    );
-    logger.info('boot', 'Server started in Setup Mode (/setup active, awaiting bootstrap token)', {
+    const setupUrl = setupEnv.PANEL_DOMAIN ? `https://${setupEnv.PANEL_DOMAIN}/setup` : `${displayBase}/setup`;
+    if (setupEnv.NODE_ENV === 'production') {
+      process.stdout.write(
+        `\n[Setup Mode] Initial configuration required.\n  Open: ${setupUrl}\n  One-time token (15m TTL) stored in: ${tokenFilePath}\n\n`,
+      );
+    } else {
+      process.stdout.write(
+        `\n[Setup Mode] Initial configuration required.\n  Open: ${setupUrl}\n  Bootstrap Token (15m TTL): ${bootstrapToken}\n\n`,
+      );
+    }
+    logger.info('boot', 'Server started in Setup Mode (/setup active, awaiting POST bootstrap token)', {
       host,
       port,
       nodeEnv: setupEnv.NODE_ENV,
+      tokenFile: tokenFilePath,
     });
   }
 

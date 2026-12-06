@@ -19,6 +19,13 @@ function Root() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    try {
+      if (window.localStorage.getItem('sf_admin_theme') === 'dark') {
+        document.documentElement.dataset.theme = 'dark';
+      }
+    } catch {
+      // Ignore storage errors
+    }
     adminApi
       .sessionStatus()
       .then((res) => {
@@ -28,6 +35,7 @@ function Root() {
           if (res.appVersion) setAppVersion(res.appVersion);
           setUiCopy(res.uiCopy);
           applyDocumentLocale(res.uiCopy.locale);
+          document.title = res.uiCopy.panelTitle;
           setState('ready');
         } else {
           document.documentElement.dir = 'ltr';
@@ -61,6 +69,7 @@ function Root() {
               if (res.appVersion) setAppVersion(res.appVersion);
               setUiCopy(res.uiCopy);
               applyDocumentLocale(res.uiCopy.locale);
+              document.title = res.uiCopy.panelTitle;
               setState('ready');
             } catch {
               setError('Verification failed');
@@ -121,6 +130,7 @@ function Root() {
                 if (res.appVersion) setAppVersion(res.appVersion);
                 setUiCopy(res.uiCopy);
                 applyDocumentLocale(res.uiCopy.locale);
+                document.title = res.uiCopy.panelTitle;
                 setState('ready');
               }
             } catch {
@@ -170,6 +180,7 @@ function Root() {
           if (res.authenticated && res.uiCopy) {
             setUiCopy(res.uiCopy);
             applyDocumentLocale(res.uiCopy.locale);
+            document.title = res.uiCopy.panelTitle;
             return res.uiCopy;
           }
         } catch {

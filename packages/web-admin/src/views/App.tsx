@@ -80,10 +80,31 @@ export function AdminApp(props: {
   const [updateStatus, setUpdateStatus] = useState<SystemUpdateStatus | null>(null);
   const [settingsInitialSubtab, setSettingsInitialSubtab] = useState<SettingsSubtab>('setup');
   const [quickCreateProviderKey, setQuickCreateProviderKey] = useState<string | null>(null);
+  const [darkMode, setDarkMode] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('sf_admin_theme') === 'dark';
+    } catch {
+      return false;
+    }
+  });
 
   useEffect(() => {
     applyDocumentLocale(uiCopy.locale);
-  }, [uiCopy.locale]);
+    document.title = uiCopy.panelTitle;
+  }, [uiCopy.locale, uiCopy.panelTitle]);
+
+  useEffect(() => {
+    if (darkMode) {
+      document.documentElement.dataset.theme = 'dark';
+    } else {
+      delete document.documentElement.dataset.theme;
+    }
+    try {
+      window.localStorage.setItem('sf_admin_theme', darkMode ? 'dark' : 'light');
+    } catch {
+      // Ignore storage restrictions
+    }
+  }, [darkMode]);
 
   useEffect(() => {
     void adminApi
@@ -402,16 +423,13 @@ export function AdminApp(props: {
             >
               <bdi class="mono">{uiCopy.settings.langSwitchBtn}</bdi>
             </button>
-            <a
-              href="https://github.com/gm0682020-hue/subflow-public"
-              target="_blank"
-              rel="noopener noreferrer"
+            <button
+              type="button"
               class="btn btn-sm"
-              aria-label={uiCopy.settings.githubRepoLabel}
-              title={uiCopy.settings.githubRepoLabel}
+              onClick={() => setDarkMode((prev) => !prev)}
             >
-              <bdi dir="ltr" class="mono">GitHub ↗</bdi>
-            </a>
+              {darkMode ? uiCopy.settings.themeLightBtn : uiCopy.settings.themeDarkBtn}
+            </button>
             <button
               type="button"
               class="btn btn-sm"

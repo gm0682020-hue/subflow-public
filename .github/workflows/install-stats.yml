@@ -1,0 +1,42 @@
+name: Update Install Stats
+
+on:
+  schedule:
+    - cron: '15 3 * * *'
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-stats:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Collect release downloads, clones, and counter telemetry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TRAFFIC_TOKEN: ${{ secrets.TRAFFIC_TOKEN }}
+          SUBFLOW_COUNTER_URL: ${{ vars.SUBFLOW_COUNTER_URL }}
+        run: node tools/metrics/update-install-stats.mjs
+
+      - name: Commit updated stats badge JSON if changed
+        run: |
+          if git diff --quiet -- docs/stats/installs.json; then
+            echo "No stats change."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add docs/stats/installs.json
+          git commit -m "chore(stats): update tracked install counter [skip ci]"
+          git push

@@ -61,11 +61,8 @@ export async function handleTrialClaim(
   const activeCatalog = deps.catalogService.listCatalog(true);
 
   if (cfg.trial_policy_mode === 'choose_product' && activeCatalog.length > 0) {
-    const seen = new Set<string>();
     const options: Array<{ id: number; name: string; claimed: boolean; available: boolean }> = [];
     for (const prod of activeCatalog) {
-      if (seen.has(prod.providerKey)) continue;
-      seen.add(prod.providerKey);
       options.push({
         id: prod.id,
         name: prod.name,
@@ -147,18 +144,6 @@ export function registerTrialHandlers(bot: Bot, deps: AppServices): void {
       (text, kb) => ctx.reply(text, kb ? { reply_markup: kb } : undefined),
       deps,
       prod.providerKey,
-    );
-  });
-
-  bot.callbackQuery(/^trial:claim:([a-z0-9_-]+)$/, async (ctx) => {
-    await ctx.answerCallbackQuery();
-    const providerKey = ctx.match[1];
-    await safeEditMessageText(ctx, '⏳ در حال بررسی درخواست تست رایگان...');
-    await executeTrialClaim(
-      ctx.from.id,
-      (text, kb) => ctx.reply(text, kb ? { reply_markup: kb } : undefined),
-      deps,
-      providerKey,
     );
   });
 }

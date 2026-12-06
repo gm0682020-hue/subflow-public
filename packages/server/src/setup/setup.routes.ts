@@ -1,4 +1,3 @@
-import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -7,12 +6,13 @@ import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { z } from 'zod';
 import { createRequestIdMiddleware, type RequestIdEnv } from '../api/middleware/request-id.js';
 import { createSlidingRateLimiter, extractClientIp, SlidingWindowCounter } from '../api/middleware/rate-limit.js';
-import { loadEnv, type AppEnv } from '../config/env.js';
+import { loadEnv, parseAdminIdsList, type AppEnv } from '../config/env.js';
 import { logger, scrubSecretString } from '../core/logging/logger.js';
 import { randomHexToken, timingSafeEqualsUtf8 } from '../core/security/crypto.js';
 import { openDatabase } from '../db/index.js';
 import { runMigrations } from '../db/migrate.js';
 import { seedDatabase } from '../db/seed.js';
+import { safeFetchWithRedirectGuard, sanitizeExtraHeaders, type SafeProviderUrlOptions } from '../providers/http-helpers.js';
 import { PasarGuardClient } from '../providers/pasargad/client.js';
 import { SanaeiClient } from '../providers/sanaei/client.js';
 import { SolidLayerClient } from '../providers/solidlayer/client.js';
@@ -20,24 +20,25 @@ import { isSafeProviderHttpUrl } from '../services/panel.service.js';
 
 export const SETUP_SESSION_COOKIE = 'sf_setup_session';
 
-const ALLOWED_MCP_STDIO_COMMANDS = new Set(['node', 'npx', 'uvx', 'python', 'python3', 'docker']);
-const UNSAFE_ARG_RE = /[;&|`$><\r\n]/;
-
 export interface SetupServerOptions {
   bootstrapToken: string;
   envFilePath: string;
   lockFilePath: string;
+  tokenFilePath?: string;
+  tokenTtlMs?: number;
   initialLocked?: boolean;
   panelDomain?: string;
   publicUrl?: string;
   isProduction: boolean;
   trustProxyHeaders?: boolean;
+  allowLoopbackPanels?: boolean;
+  blockedPorts?: number[];
   onSetupCompleted?: (env: AppEnv) => Promise<void> | void;
 }
 
 const mcpServerSchema = z.object({
   name: z.string().trim().min(1).max(64),
-  transport: z.enum(['stdio', 'sse', 'streamable-http']),
+  transport: z.enum(['stdio', 'sse', 'streamable-http', 'http']),
   command: z.string().trim().max(64).optional().default(''),
   args: z.array(z.string().max(256)).max(16).optional().default([]),
   url: z.string().trim().max(512).optional().default(''),
@@ -45,25 +46,6 @@ const mcpServerSchema = z.object({
 });
 
 export type McpServerConfig = z.infer<typeof mcpServerSchema>;
-
-export function validateSafeMcpStdio(command: string, args: string[]): { ok: true; bin: string } | { ok: false; error: string } {
-  const cleanCmd = command.trim();
-  if (!cleanCmd || cleanCmd.includes('/') || cleanCmd.includes('\\') || cleanCmd.includes('..')) {
-    return { ok: false, error: 'MCP stdio command must be a bare allowlisted binary name (no path separators).' };
-  }
-  if (!ALLOWED_MCP_STDIO_COMMANDS.has(cleanCmd)) {
-    return {
-      ok: false,
-      error: `MCP stdio command "${cleanCmd}" is not in the safe allowlist (${Array.from(ALLOWED_MCP_STDIO_COMMANDS).join(', ')}).`,
-    };
-  }
-  for (const arg of args) {
-    if (UNSAFE_ARG_RE.test(arg)) {
-      return { ok: false, error: 'MCP stdio arguments contain disallowed shell metacharacters.' };
-    }
-  }
-  return { ok: true, bin: cleanCmd };
-}
 
 export async function probeMcpServer(input: McpServerConfig): Promise<{ ok: boolean; detail: string; toolsCount?: number }> {
   const parsed = mcpServerSchema.safeParse(input);
@@ -73,93 +55,10 @@ export async function probeMcpServer(input: McpServerConfig): Promise<{ ok: bool
   const cfg = parsed.data;
 
   if (cfg.transport === 'stdio') {
-    const check = validateSafeMcpStdio(cfg.command, cfg.args);
-    if (!check.ok) {
-      return { ok: false, detail: check.error };
-    }
-    return new Promise((resolve) => {
-      const safeEnv: Record<string, string> = {};
-      if (process.env.PATH) safeEnv.PATH = process.env.PATH;
-      if (process.env.HOME) safeEnv.HOME = process.env.HOME;
-      if (process.env.USERPROFILE) safeEnv.USERPROFILE = process.env.USERPROFILE;
-      if (process.env.SystemRoot) safeEnv.SystemRoot = process.env.SystemRoot;
-
-      const child = spawn(check.bin, cfg.args, {
-        shell: false,
-        env: safeEnv,
-        stdio: ['pipe', 'pipe', 'pipe'],
-      });
-
-      let settled = false;
-      let buffer = '';
-      let errBuffer = '';
-
-      const finish = (ok: boolean, detail: string, toolsCount?: number) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        try {
-          child.kill('SIGTERM');
-        } catch {
-          // ignore
-        }
-        resolve({ ok, detail: scrubSecretString(detail), ...(toolsCount !== undefined ? { toolsCount } : {}) });
-      };
-
-      const timer = setTimeout(() => {
-        finish(false, 'MCP stdio probe timed out after 8000ms');
-      }, 8000);
-
-      child.on('error', (err) => {
-        finish(false, `Failed to spawn ${check.bin}: ${err.message}`);
-      });
-
-      child.stderr.on('data', (chunk) => {
-        if (errBuffer.length < 1024) errBuffer += String(chunk);
-      });
-
-      child.stdout.on('data', (chunk) => {
-        buffer += String(chunk);
-        const lines = buffer.split(/\r?\n/);
-        buffer = lines.pop() ?? '';
-        for (const line of lines) {
-          const trimmed = line.trim();
-          if (!trimmed) continue;
-          try {
-            const msg = JSON.parse(trimmed) as { id?: number; result?: { tools?: unknown[]; serverInfo?: { name?: string } }; error?: { message?: string } };
-            if (msg.id === 1 && msg.result) {
-              child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
-              child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })}\n`);
-            } else if (msg.id === 2 && msg.result) {
-              const tools = Array.isArray(msg.result.tools) ? msg.result.tools : [];
-              finish(true, `Connected via stdio (${tools.length} tools discovered)`, tools.length);
-            } else if (msg.error) {
-              finish(false, msg.error.message || 'MCP server returned error');
-            }
-          } catch {
-            // ignore non-JSON stdout lines
-          }
-        }
-      });
-
-      child.on('exit', (code) => {
-        if (!settled) {
-          finish(false, `MCP stdio exited (code=${code ?? 'unknown'}): ${errBuffer.trim().slice(0, 200)}`);
-        }
-      });
-
-      const initReq = {
-        jsonrpc: '2.0',
-        id: 1,
-        method: 'initialize',
-        params: {
-          protocolVersion: '2024-11-05',
-          capabilities: {},
-          clientInfo: { name: 'subflow-setup', version: '2.0.0' },
-        },
-      };
-      child.stdin.write(`${JSON.stringify(initReq)}\n`);
-    });
+    return {
+      ok: false,
+      detail: 'MCP stdio command execution is disabled on HTTP /api/setup endpoints. Use sse or streamable-http URL instead.',
+    };
   }
 
   // SSE / Streamable HTTP transport
@@ -168,39 +67,48 @@ export async function probeMcpServer(input: McpServerConfig): Promise<{ ok: bool
   }
 
   try {
+    const cleanHeaders = sanitizeExtraHeaders(cfg.headers);
     const reqHeaders: Record<string, string> = {
       Accept: 'application/json, text/event-stream',
       'Content-Type': 'application/json',
-      ...cfg.headers,
+      ...cleanHeaders,
     };
 
-    if (cfg.transport === 'streamable-http') {
-      const res = await fetch(cfg.url, {
-        method: 'POST',
-        headers: reqHeaders,
-        body: JSON.stringify({
-          jsonrpc: '2.0',
-          id: 1,
-          method: 'initialize',
-          params: {
-            protocolVersion: '2024-11-05',
-            capabilities: {},
-            clientInfo: { name: 'subflow-setup', version: '2.0.0' },
-          },
-        }),
-        signal: AbortSignal.timeout(8000),
-      });
+    if (cfg.transport === 'streamable-http' || cfg.transport === 'http') {
+      const res = await safeFetchWithRedirectGuard(
+        cfg.url,
+        {
+          method: 'POST',
+          headers: reqHeaders,
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'initialize',
+            params: {
+              protocolVersion: '2024-11-05',
+              capabilities: {},
+              clientInfo: { name: 'subflow-setup', version: '2.0.0' },
+            },
+          }),
+          signal: AbortSignal.timeout(8000),
+        },
+        3,
+      );
       if (!res.ok) {
         return { ok: false, detail: `MCP HTTP endpoint returned ${res.status}` };
       }
       return { ok: true, detail: `Streamable HTTP MCP reachable (HTTP ${res.status})` };
     }
 
-    const res = await fetch(cfg.url, {
-      method: 'GET',
-      headers: { Accept: 'text/event-stream', ...cfg.headers },
-      signal: AbortSignal.timeout(8000),
-    });
+    const res = await safeFetchWithRedirectGuard(
+      cfg.url,
+      {
+        method: 'GET',
+        headers: { Accept: 'text/event-stream', ...cleanHeaders },
+        signal: AbortSignal.timeout(8000),
+      },
+      3,
+    );
     if (!res.ok) {
       return { ok: false, detail: `MCP SSE endpoint returned HTTP ${res.status}` };
     }
@@ -241,20 +149,31 @@ export async function probeProviderConnection(input: {
   apiKey?: string;
   username?: string;
   password?: string;
+  urlPolicy?: SafeProviderUrlOptions;
 }): Promise<{ ok: boolean; detail: string }> {
-  if (!isSafeProviderHttpUrl(input.baseUrl)) {
-    return { ok: false, detail: 'Provider URL rejected by SSRF guard (must be public http/https without embedded credentials).' };
+  if (!isSafeProviderHttpUrl(input.baseUrl, input.urlPolicy)) {
+    return { ok: false, detail: 'Provider URL rejected by SSRF guard (must be valid http/https without embedded credentials or restricted hosts).' };
   }
   try {
     if (input.adapterType === 'solidlayer') {
-      const client = new SolidLayerClient({ baseUrl: input.baseUrl, apiKey: input.apiKey || '', timeoutMs: 8000 });
+      const client = new SolidLayerClient({
+        baseUrl: input.baseUrl,
+        apiKey: input.apiKey || '',
+        timeoutMs: 8000,
+        urlPolicy: input.urlPolicy,
+      });
       const hc = await client.healthCheck();
       return hc.ok
         ? { ok: true, detail: `SolidLayer reachable (admin: ${hc.admin?.username ?? 'verified'})` }
         : { ok: false, detail: scrubSecretString(hc.error || 'SolidLayer health check failed') };
     }
     if (input.adapterType === 'pasargad') {
-      const client = new PasarGuardClient({ baseUrl: input.baseUrl, apiKey: input.apiKey || '', timeoutMs: 8000 });
+      const client = new PasarGuardClient({
+        baseUrl: input.baseUrl,
+        apiKey: input.apiKey || '',
+        timeoutMs: 8000,
+        urlPolicy: input.urlPolicy,
+      });
       const admin = await client.getCurrentAdmin();
       return { ok: true, detail: `PasarGuard reachable (admin: ${admin.username})` };
     }
@@ -264,6 +183,7 @@ export async function probeProviderConnection(input: {
       username: input.username || undefined,
       password: input.password || undefined,
       timeoutMs: 8000,
+      urlPolicy: input.urlPolicy,
     });
     const status = await client.getServerStatus();
     return { ok: true, detail: `3x-ui Sanaei reachable (xray: ${status.xray?.state ?? 'ok'})` };
@@ -287,7 +207,11 @@ function formatEnvValue(val: string): string {
   return clean;
 }
 
-export function writeEnvFileAtomically(envFilePath: string, updates: Record<string, string>): void {
+export function writeEnvFileAtomically(
+  envFilePath: string,
+  updates: Record<string, string>,
+  deleteKeys: string[] = [],
+): void {
   const existingMap = new Map<string, string>();
   if (fs.existsSync(envFilePath)) {
     const lines = fs.readFileSync(envFilePath, 'utf8').split(/\r?\n/);
@@ -310,6 +234,9 @@ export function writeEnvFileAtomically(envFilePath: string, updates: Record<stri
     if (v !== undefined) {
       existingMap.set(k, v);
     }
+  }
+  for (const k of deleteKeys) {
+    existingMap.delete(k);
   }
 
   const orderedLines = [
@@ -382,7 +309,7 @@ const SETUP_HTML = `<!doctype html>
       <div class="grid">
         <label>App Name <input name="APP_NAME" value="SubFlow" required /></label>
         <label>Admin Panel Title <input name="APP_TITLE" value="SubFlow Admin Panel" required /></label>
-        <label>Bot Display Name <input name="BOT_NAME" value="SubFlow Bot" required /></label>
+        <label>Username Prefix (1-8 ASCII) <input name="USERNAME_PREFIX" value="sf" /></label>
         <label>Root Domain <input name="ROOT_DOMAIN" value="example.com" required /></label>
         <label>Mini App Domain <input name="MINIAPP_DOMAIN" value="app.example.com" required /></label>
         <label>Admin Panel Domain <input name="PANEL_DOMAIN" value="panel.example.com" required /></label>
@@ -422,23 +349,6 @@ const SETUP_HTML = `<!doctype html>
         <label>Subscription Base URL (optional, 3x-ui) <input id="prov-sub-url" name="probeProviderSubUrl" placeholder="https://sub.example.com:2096/sub" /></label>
       </div>
       <div class="row"><button type="button" id="probe-prov">Test Panel Connection</button></div>
-    </section>
-    <section class="card">
-      <h2>4. MCP Server Connection (Optional)</h2>
-      <div class="grid">
-        <label>Server Name <input id="mcp-name" placeholder="tools-server" /></label>
-        <label>Transport
-          <select id="mcp-transport">
-            <option value="streamable-http">Streamable HTTP</option>
-            <option value="sse">SSE</option>
-            <option value="stdio">stdio (allowlisted bins)</option>
-          </select>
-        </label>
-        <label>Endpoint URL (HTTP/SSE) <input id="mcp-url" placeholder="https://mcp.example.com/mcp" /></label>
-        <label>Allowlisted Binary (stdio) <input id="mcp-cmd" placeholder="npx" /></label>
-        <label>Arguments (space-separated) <input id="mcp-args" placeholder="-y @modelcontextprotocol/server-filesystem ." /></label>
-      </div>
-      <div class="row"><button type="button" id="probe-mcp">Test MCP Connection</button></div>
     </section>
     <section class="card">
       <div class="row">
@@ -527,27 +437,13 @@ const SETUP_JS = `
     } catch (err) { show(setupMsg, err.message, false); }
   });
 
-  document.getElementById("probe-mcp").addEventListener("click", async () => {
-    try {
-      const argsRaw = document.getElementById("mcp-args").value.trim();
-      const r = await api("/api/setup/probe/mcp", "POST", {
-        name: document.getElementById("mcp-name").value || "mcp-1",
-        transport: document.getElementById("mcp-transport").value,
-        url: document.getElementById("mcp-url").value,
-        command: document.getElementById("mcp-cmd").value,
-        args: argsRaw ? argsRaw.split(/\\s+/) : []
-      });
-      show(setupMsg, r.detail || "MCP probe completed", !!r.ok);
-    } catch (err) { show(setupMsg, err.message, false); }
-  });
-
   setupForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     const fd = new FormData(setupForm);
     const payload = {
       APP_NAME: fd.get("APP_NAME"),
       APP_TITLE: fd.get("APP_TITLE"),
-      BOT_NAME: fd.get("BOT_NAME"),
+      USERNAME_PREFIX: fd.get("USERNAME_PREFIX"),
       ROOT_DOMAIN: fd.get("ROOT_DOMAIN"),
       MINIAPP_DOMAIN: fd.get("MINIAPP_DOMAIN"),
       PANEL_DOMAIN: fd.get("PANEL_DOMAIN"),
@@ -596,7 +492,7 @@ const SETUP_JS = `
 const completeSetupSchema = z.object({
   APP_NAME: z.string().trim().min(1).default('SubFlow'),
   APP_TITLE: z.string().trim().min(1).default('SubFlow Admin Panel'),
-  BOT_NAME: z.string().trim().min(1).default('SubFlow Bot'),
+  USERNAME_PREFIX: z.string().trim().regex(/^[a-zA-Z0-9]{1,8}$/).optional().default('sf'),
   DEFAULT_LOCALE: z.string().trim().min(2).default('fa-IR'),
   TIMEZONE: z.string().trim().min(1).default('UTC'),
   SUPPORT_CONTACT: z.string().trim().optional().default(''),
@@ -626,7 +522,6 @@ const completeSetupSchema = z.object({
   SANAEI_SUB_BASE_URL: z.string().trim().optional().default(''),
   RECEIPT_ARCHIVE_CHANNEL_ID: z.string().trim().optional().default(''),
   ADMIN_ALERT_CHANNEL_ID: z.string().trim().optional().default(''),
-  MCP_SERVERS: z.array(mcpServerSchema).optional(),
   autoGenerateSecrets: z.boolean().optional().default(true),
 });
 
@@ -640,6 +535,12 @@ export function createSetupHttpApp(opts: SetupServerOptions): {
 
   const app = new Hono<RequestIdEnv>();
   const trustProxy = opts.trustProxyHeaders !== false;
+  const setupUrlPolicy: SafeProviderUrlOptions = {
+    allowLoopback: opts.allowLoopbackPanels,
+    blockedPorts: opts.blockedPorts,
+  };
+  const tokenExpiresAt = Date.now() + (opts.tokenTtlMs ?? 15 * 60_000);
+  let tokenConsumed = false;
   let locked = Boolean(opts.initialLocked);
 
   const sessions = new Map<string, { csrfToken: string; expiresAt: number }>();
@@ -737,6 +638,9 @@ export function createSetupHttpApp(opts: SetupServerOptions): {
     const bearer = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : undefined;
     const directToken = bearer || c.req.header('x-setup-token')?.trim();
     if (directToken) {
+      if (tokenConsumed || Date.now() > tokenExpiresAt) {
+        return { ok: false, status: 401, code: 'TOKEN_EXPIRED', message: 'Setup bootstrap token expired or already used' };
+      }
       if (!timingSafeEqualsUtf8(directToken, opts.bootstrapToken)) {
         badAuthLimiter.hit(ip);
         return { ok: false, status: 401, code: 'UNAUTHORIZED', message: 'Invalid setup token' };
@@ -764,6 +668,8 @@ export function createSetupHttpApp(opts: SetupServerOptions): {
     return { ok: true, csrfToken: sess.csrfToken };
   };
 
+  app.get('/internal/health', (c) => c.json({ ok: true, mode: 'setup' }));
+
   app.get('/', (c) => c.redirect('/setup', 302));
 
   app.get('/setup/app.css', (c) => c.text(SETUP_CSS, 200, { 'Content-Type': 'text/css; charset=utf-8' }));
@@ -772,14 +678,24 @@ export function createSetupHttpApp(opts: SetupServerOptions): {
   app.get('/setup', (c) => {
     const queryToken = c.req.query('token')?.trim();
     if (queryToken) {
+      if (opts.isProduction) {
+        return c.text(
+          'Query-string setup token authentication is disabled in production. Use the setup login form.',
+          400,
+        );
+      }
       const ip = extractClientIp(c, trustProxy);
       if (badAuthLimiter.isLimited(ip)) {
         return c.text('Too many attempts', 429);
+      }
+      if (tokenConsumed || Date.now() > tokenExpiresAt) {
+        return c.text('Setup token expired or already used', 401);
       }
       if (!timingSafeEqualsUtf8(queryToken, opts.bootstrapToken)) {
         badAuthLimiter.hit(ip);
         return c.text('Invalid setup token', 403);
       }
+      tokenConsumed = true;
       mintSession(c);
       return c.redirect('/setup', 302);
     }
@@ -796,12 +712,19 @@ export function createSetupHttpApp(opts: SetupServerOptions): {
     if (c.req.header('x-requested-with') !== 'fetch' || !isAllowedSetupOrigin(c)) {
       return c.json({ error: { code: 'FORBIDDEN', message: 'Origin check failed' } }, 403);
     }
+    if (tokenConsumed || Date.now() > tokenExpiresAt) {
+      return c.json(
+        { error: { code: 'TOKEN_EXPIRED', message: 'Setup bootstrap token expired or already used' } },
+        401,
+      );
+    }
     const body = (await c.req.json().catch(() => null)) as { token?: unknown } | null;
     const token = typeof body?.token === 'string' ? body.token.trim() : '';
     if (!token || !timingSafeEqualsUtf8(token, opts.bootstrapToken)) {
       badAuthLimiter.hit(ip);
       return c.json({ error: { code: 'UNAUTHORIZED', message: 'Invalid setup bootstrap token' } }, 401);
     }
+    tokenConsumed = true;
     const { csrfToken } = mintSession(c);
     return c.json({ authenticated: true, csrfToken });
   });
@@ -818,7 +741,7 @@ export function createSetupHttpApp(opts: SetupServerOptions): {
       defaults: {
         APP_NAME: process.env.APP_NAME || 'SubFlow',
         APP_TITLE: process.env.APP_TITLE || 'SubFlow Admin Panel',
-        BOT_NAME: process.env.BOT_NAME || 'SubFlow Bot',
+        USERNAME_PREFIX: process.env.USERNAME_PREFIX || 'sf',
         ROOT_DOMAIN: process.env.ROOT_DOMAIN || 'example.com',
         MINIAPP_DOMAIN: process.env.MINIAPP_DOMAIN || 'app.example.com',
         PANEL_DOMAIN: process.env.PANEL_DOMAIN || 'panel.example.com',
@@ -872,6 +795,7 @@ export function createSetupHttpApp(opts: SetupServerOptions): {
       apiKey: body.apiKey,
       username: body.username,
       password: body.password,
+      urlPolicy: setupUrlPolicy,
     });
     return c.json(res, res.ok ? 200 : 422);
   });
@@ -883,6 +807,11 @@ export function createSetupHttpApp(opts: SetupServerOptions): {
     const parsed = mcpServerSchema.safeParse(body);
     if (!parsed.success) {
       return c.json({ ok: false, detail: parsed.error.issues[0]?.message ?? 'Invalid MCP config' }, 400);
+    }
+    if (parsed.data.transport === 'stdio') {
+      const msg =
+        'MCP stdio command execution is disabled on HTTP /api/setup endpoints. Use sse or streamable-http URL instead.';
+      return c.json({ ok: false, error: { code: 'STDIO_DISABLED', message: msg }, detail: msg }, 400);
     }
     const res = await probeMcpServer(parsed.data);
     return c.json(res, res.ok ? 200 : 422);
@@ -912,13 +841,13 @@ export function createSetupHttpApp(opts: SetupServerOptions): {
     if (!tgToken || tgToken.length < 10) {
       return c.json({ error: { code: 'VALIDATION_ERROR', message: 'TELEGRAM_BOT_TOKEN is required (min 10 chars).' } }, 400);
     }
-    if (d.SOLIDLAYER_BASE_URL && !isSafeProviderHttpUrl(d.SOLIDLAYER_BASE_URL)) {
+    if (d.SOLIDLAYER_BASE_URL && !isSafeProviderHttpUrl(d.SOLIDLAYER_BASE_URL, setupUrlPolicy)) {
       return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid SOLIDLAYER_BASE_URL' } }, 400);
     }
-    if (d.PASARGAD_BASE_URL && !isSafeProviderHttpUrl(d.PASARGAD_BASE_URL)) {
+    if (d.PASARGAD_BASE_URL && !isSafeProviderHttpUrl(d.PASARGAD_BASE_URL, setupUrlPolicy)) {
       return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid PASARGAD_BASE_URL' } }, 400);
     }
-    if (d.SANAEI_BASE_URL && !isSafeProviderHttpUrl(d.SANAEI_BASE_URL)) {
+    if (d.SANAEI_BASE_URL && !isSafeProviderHttpUrl(d.SANAEI_BASE_URL, setupUrlPolicy)) {
       return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid SANAEI_BASE_URL' } }, 400);
     }
     if (d.SANAEI_SUB_BASE_URL && !isSafeProviderHttpUrl(d.SANAEI_SUB_BASE_URL)) {
@@ -928,10 +857,11 @@ export function createSetupHttpApp(opts: SetupServerOptions): {
       return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Admin password must be at least 12 characters.' } }, 400);
     }
 
+    const bootstrapPassword = d.BOOTSTRAP_ADMIN_PASSWORD || process.env.BOOTSTRAP_ADMIN_PASSWORD || '';
     const envUpdates: Record<string, string> = {
       APP_NAME: d.APP_NAME,
       APP_TITLE: d.APP_TITLE,
-      BOT_NAME: d.BOT_NAME,
+      USERNAME_PREFIX: d.USERNAME_PREFIX.toLowerCase(),
       DEFAULT_LOCALE: d.DEFAULT_LOCALE,
       TIMEZONE: d.TIMEZONE,
       SUPPORT_CONTACT: d.SUPPORT_CONTACT,
@@ -947,7 +877,6 @@ export function createSetupHttpApp(opts: SetupServerOptions): {
       APP_ENCRYPTION_KEY: genIfEmpty(d.APP_ENCRYPTION_KEY, process.env.APP_ENCRYPTION_KEY, 32),
       BACKUP_ENCRYPTION_KEY: d.BACKUP_ENCRYPTION_KEY || process.env.BACKUP_ENCRYPTION_KEY || '',
       BOOTSTRAP_ADMIN_USERNAME: d.BOOTSTRAP_ADMIN_USERNAME || process.env.BOOTSTRAP_ADMIN_USERNAME || '',
-      BOOTSTRAP_ADMIN_PASSWORD: d.BOOTSTRAP_ADMIN_PASSWORD || process.env.BOOTSTRAP_ADMIN_PASSWORD || '',
       ...(d.BOOTSTRAP_ADMIN_TELEGRAM_ID ? { BOOTSTRAP_ADMIN_TELEGRAM_ID: String(d.BOOTSTRAP_ADMIN_TELEGRAM_ID) } : {}),
       ADMIN_IDS: d.ADMIN_IDS || process.env.ADMIN_IDS || '',
       ...(d.SOLIDLAYER_BASE_URL ? { SOLIDLAYER_BASE_URL: d.SOLIDLAYER_BASE_URL } : {}),
@@ -961,33 +890,44 @@ export function createSetupHttpApp(opts: SetupServerOptions): {
       ...(d.SANAEI_SUB_BASE_URL ? { SANAEI_SUB_BASE_URL: d.SANAEI_SUB_BASE_URL } : {}),
       ...(d.RECEIPT_ARCHIVE_CHANNEL_ID ? { RECEIPT_ARCHIVE_CHANNEL_ID: d.RECEIPT_ARCHIVE_CHANNEL_ID } : {}),
       ...(d.ADMIN_ALERT_CHANNEL_ID ? { ADMIN_ALERT_CHANNEL_ID: d.ADMIN_ALERT_CHANNEL_ID } : {}),
-      ...(d.MCP_SERVERS ? { MCP_SERVERS_JSON: JSON.stringify(d.MCP_SERVERS) } : {}),
     };
 
     const nextRawEnv: NodeJS.ProcessEnv = { ...process.env, ...envUpdates };
+    delete nextRawEnv.BOOTSTRAP_ADMIN_PASSWORD;
     const validatedEnv = loadEnv(nextRawEnv);
 
-    writeEnvFileAtomically(opts.envFilePath, envUpdates);
-    Object.assign(process.env, envUpdates);
-
-    // Initialize DB migrations + seed idempotently
+    // Initialize DB migrations + seed BEFORE writing scrubbed .env so admin exists even if disk write errors
     const conn = openDatabase(validatedEnv.DATABASE_PATH);
     try {
       runMigrations(conn.db);
       seedDatabase(conn.db, {
         bootstrapAdminUsername: validatedEnv.BOOTSTRAP_ADMIN_USERNAME || undefined,
-        bootstrapAdminPassword: validatedEnv.BOOTSTRAP_ADMIN_PASSWORD || undefined,
+        bootstrapAdminPassword: bootstrapPassword || undefined,
         bootstrapAdminTelegramId: validatedEnv.BOOTSTRAP_ADMIN_TELEGRAM_ID,
+        adminIds: parseAdminIdsList(validatedEnv.ADMIN_IDS),
         supportContact: validatedEnv.SUPPORT_CONTACT || undefined,
+        appName: validatedEnv.APP_NAME,
+        appTitle: validatedEnv.APP_TITLE,
+        usernamePrefix: validatedEnv.USERNAME_PREFIX,
+        defaultLocale: validatedEnv.DEFAULT_LOCALE,
       });
     } finally {
       conn.close();
     }
 
+    // Write .env WITHOUT persisting plaintext BOOTSTRAP_ADMIN_PASSWORD or dead legacy keys
+    writeEnvFileAtomically(opts.envFilePath, envUpdates, ['BOOTSTRAP_ADMIN_PASSWORD', 'BOT_NAME', 'MCP_SERVERS_JSON']);
+    Object.assign(process.env, envUpdates);
+    delete process.env.BOOTSTRAP_ADMIN_PASSWORD;
+
     fs.mkdirSync(path.dirname(opts.lockFilePath), { recursive: true });
     fs.writeFileSync(opts.lockFilePath, JSON.stringify({ lockedAt: new Date().toISOString() }), { mode: 0o600 });
+    if (opts.tokenFilePath && fs.existsSync(opts.tokenFilePath)) {
+      fs.unlinkSync(opts.tokenFilePath);
+    }
 
     locked = true;
+    tokenConsumed = true;
     sessions.clear();
     deleteCookie(c, SETUP_SESSION_COOKIE, { path: '/' });
 

@@ -1,6 +1,6 @@
-# راهنمای شبکه، فایروال، TLS و پروکسی معکوس (`docs/NETWORKING.fa.md`)
+# راهنمای شبکه، فایروال، TLS و پروکسی معکوس (`docs/fa/NETWORKING.fa.md`)
 
-> **زبان / Language:** **🇮🇷 فارسی** | [**🇬🇧 English (NETWORKING.md)**](./NETWORKING.md)
+> **زبان / Language:** **🇮🇷 فارسی** | [**🇬🇧 English (NETWORKING.md)**](../NETWORKING.md)
 
 پلتفرم SubFlow از دو توپولوژی امن و استاندارد پشت کلادفلر پشتیبانی می‌کند:
 1. **سرور عمومی VPS (Nginx + Origin CA / Let's Encrypt + فایروال محدود به IPهای کلادفلر)**
@@ -18,7 +18,7 @@
 | `3000/tcp` (یا پورت آزاد) | لوپ‌بک | فقط `127.0.0.1` | فقط `127.0.0.1` | پورت Node هرگز نباید مستقیماً به اینترنت باز شود |
 | `443/tcp` و `7844/udp` | خروجی | مجاز به تلگرام و پنل‌ها | مجاز به لبه کلادفلر | فقط ترافیک خروجی |
 
-- **همگام‌سازی خودکار IPهای کلادفلر در اوبونتو (`UFW`):** اسکریپت `sudo bash infra/scripts/sync-cloudflare-ips.sh` به‌صورت خودکار دسترسی پورت‌های `80` و `443` را محدود به بازه‌های رسمی کلادفلر می‌کند و فایل `/etc/nginx/conf.d/01-cloudflare-realip.inc` را می‌سازد.
+- **فایروال اوبونتو (`UFW`):** در حالت پیش‌فرض نصاب پورت SSH فعلی و پورت‌های `80,443/tcp` را باز می‌گذارد. برای محدود کردن `80` و `443` صرفاً به IPهای رسمی کلادفلر از دستور `sudo CLOUDFLARE_ONLY_UFW=true bash infra/scripts/sync-cloudflare-ips.sh` استفاده کنید (همچنان `/etc/nginx/conf.d/01-cloudflare-realip.inc` را به‌روز نگه می‌دارد).
 
 ---
 

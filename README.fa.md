@@ -3,6 +3,8 @@
 > **زبان / Language:** **🇮🇷 فارسی** | [**🇬🇧 English Documentation (README.md)**](./README.md)
 
 [![مستندات انگلیسی](https://img.shields.io/badge/Docs-English%20(README.md)-0f766e)](./README.md)
+[![Tracked Installs](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fgm0682020-hue%2Fsubflow-public%2Fmain%2Fdocs%2Fstats%2Finstalls.json&label=Installs)](#آمار-نصب-و-انتشار)
+[![GitHub Downloads](https://img.shields.io/github/downloads/gm0682020-hue/subflow-public/total?color=0f766e&label=Release%20Downloads)](#آمار-نصب-و-انتشار)
 [![اوبونتو ۲۲، ۲۴ و ۲۶](https://img.shields.io/badge/Ubuntu-22.04%20%7C%2024.04%20%7C%2026.04-E95420?logo=ubuntu&logoColor=white)](#نصب-فوری-تک‌دستوری)
 [![Node.js >= 22](https://img.shields.io/badge/Node.js-%3E%3D22.0.0-339933?logo=node.js&logoColor=white)](#مشخصات-فنی-و-پیش‌نیازها)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178C6?logo=typescript&logoColor=white)](#مشخصات-فنی-و-پیش‌نیازها)
@@ -34,7 +36,7 @@ curl -fsSL https://raw.githubusercontent.com/gm0682020-hue/subflow-public/main/s
 ### ۱. گزینه‌ها و سناریوهای اسکریپت نصب (`scripts/install.sh`)
 
 ```bash
-# نصب غیرتعاملی روی VPS و واگذاری تنظیم توکن و دامنه‌ها به صفحه امن وب (/setup?token=...)
+# نصب غیرتعاملی روی VPS و واگذاری تنظیم توکن و دامنه‌ها به صفحه امن وب (/setup + .setup-token)
 curl -fsSL https://raw.githubusercontent.com/gm0682020-hue/subflow-public/main/scripts/install.sh \
   | sudo bash -s -- --setup-web
 
@@ -71,7 +73,7 @@ sudo /opt/subflow/scripts/install.sh --uninstall
 
 1. **ساخت ربات تلگرام در [`@BotFather`](https://t.me/BotFather)**: با دستور `/newbot` ربات بسازید و توکن (`TELEGRAM_BOT_TOKEN`) را ذخیره کنید.
 2. **آماده‌سازی دامنه (در صورت اتصال عمومی)**: دامنه‌های `app.example.com` (مینی‌اپ) و `panel.example.com` (پنل مدیریت) را روی کلادفلر یا IP سرور تنظیم کنید.
-3. **اطلاعات پنل‌های بالادست (اختیاری در لحظه نصب)**: می‌توانید همان ابتدا در ویزارد نصب اطلاعات `SolidLayer`، `PasarGuard` یا `MH-Sanaei (3x-ui)` را وارد کنید یا بعداً به‌صورت زنده از برگه **پنل‌ها و سلامت** اضافه و تست نمایید (مستندات گام‌به‌گام در [`docs/INSTALL.md`](./docs/INSTALL.md)).
+3. **اطلاعات پنل‌های بالادست (اختیاری در لحظه نصب)**: می‌توانید همان ابتدا در ویزارد نصب اطلاعات `SolidLayer`، `PasarGuard` یا `MH-Sanaei (3x-ui)` را وارد کنید یا بعداً به‌صورت زنده از برگه **پنل‌ها و سلامت** اضافه و تست نمایید (مستندات گام‌به‌گام در [`docs/fa/INSTALL.fa.md`](./docs/fa/INSTALL.fa.md)).
 
 ### ۴. اتوماسیون کلادفلر و تونل اختیاری (`provision.sh`)
 
@@ -84,7 +86,7 @@ cd /opt/subflow
 ./scripts/provision.sh
 ```
 
-> راهنمای کامل قوانین فایروال (`ufw` / `iptables`) و تونل کلادفلر بدون نیاز به IP عمومی در [`docs/NETWORKING.md`](./docs/NETWORKING.md) موجود است.
+> راهنمای کامل قوانین فایروال (`ufw` / `iptables`) و تونل کلادفلر بدون نیاز به IP عمومی در [`docs/fa/NETWORKING.fa.md`](./docs/fa/NETWORKING.fa.md) موجود است.
 
 ### ۵. نصب دستی گام‌به‌گام (بدون اسکریپت)
 
@@ -109,7 +111,7 @@ npm start
   - فرم هوشمند اختصاصی برای هر نوع پنل: تنها فیلدها و قابلیت‌های واقعی همان هسته نمایش داده می‌شوند (برای SolidLayer/PasarGuard صرفاً کلید API؛ برای `3x-ui` انتخاب بین Token یا Username/Password + اینباند و Flow اختیاری؛ برای `Custom HTTP` احراز هویت پویا، تعریف اندپوینت‌های عملیاتی، بدنه JSON و Dot-Path Extractor).
   - امکان تعریف **چند سرویس API مستقل از روی یک پنل مشترک** («ساخت API جدید از روی این پنل» با کپی امن اعتبارنامه رمزنگاری‌شده در سرور) به‌همراه **تست زنده مستقیم اندپوینت‌ها** (`Live Endpoint Tester`).
   - **پشتیبانی کامل از OpenAPI v3 پنل صناعی (`3x-ui`)**: کشف خودکار آدرس پایه ساب‌اسکریپشن از `/panel/api/setting/all`، لیست Inboundها از `/panel/api/inbounds/options`، مشاهده IP/HWID و مصرف، ری‌استارت هسته Xray و بکاپ به ربات تلگرام.
-- **معماری یکپارچه ربات + مینی‌اپ جمع‌وجور + پنل وب دوزبانه (فارسی/انگلیسی)**: یک هسته تراکنشی مشترک روی TypeScript که همزمان ربات تلگرام (`grammY`)، مینی‌اپ بدون نشت با صفحه خانه خلاصه و نمایش قیمت شروع محصولات (`web-miniapp`) و داشبورد مدیریتی راست‌به‌چپ / چپ‌به‌راست (`web-admin`) را تغذیه می‌کند.
+- **معماری یکپارچه ربات + مینی‌اپ جمع‌وجور + پنل وب دوزبانه (فارسی/انگلیسی)**: یک هسته تراکنشی مشترک روی TypeScript که همزمان ربات تلگرام (`grammY`)، مینی‌اپ بدون نشت با صفحه خانه خلاصه، تعویض لینک اشتراک، بنر نگهداری و هماهنگی پوسته (`web-miniapp`) و داشبورد مدیریتی راست‌به‌چپ / چپ‌به‌راست با حالت تیره/روشن (`web-admin`) را تغذیه می‌کند.
 - **یکپارچگی مالی اتمیک و سامانه اطمینان تحویل (`AssuranceService`)**: استفاده از تراکنش‌های `BEGIN IMMEDIATE` در SQLite WAL، دفتر کل تغییرناپذیر کیف‌پول، چرخش هوشمند استخر کارت‌های بانکی، تایید/رد رسید در کانال خصوصی ادمین و بازیابی خودکار سفارش‌های ناموفق.
 - **مینی‌اپ فوق‌سریع با سیاست صفر-نشت (Zero-Leak Stealth)**: فایل‌های استاتیک HTML/JS/CSS پیش از احراز هویت هیچ نام تجاری، کلمه فارسی، نام سرویس‌دهنده یا CDN خارجی ندارند؛ تمام متون و کاتالوگ صرفاً پس از تایید امضای HMAC-SHA256 تلگرام ارسال می‌شوند و توسط `scan-secrets-and-bundles.sh` و CSP سخت‌گیرانه محافظت می‌شوند.
 
@@ -121,7 +123,7 @@ npm start
 
 ```mermaid
 flowchart TD
-  TGUser["کاربر تلگرام (ربات و مینی‌اپ)"] -->|"Webhook / WebApp"| CF["لبه Cloudflare (SSL Strict، کش و محدودیت نرخ)"]
+  TGUser["کاربر تلگرام (ربات و مینی‌اپ)"] -->|"Webhook / WebApp"| CF["لبه Cloudflare (SSL Strict و قوانین کش)"]
   AdminOp["مرورگر مدیر"] -->|"HTTPS Admin / Setup"| CF
 
   CF -->|"سرور ۴۴۳ یا تونل cloudflared"| Nginx["Nginx Reverse Proxy (Brotli/Gzip، Keepalive، CSP سخت‌گیرانه)"]
@@ -188,12 +190,12 @@ sequenceDiagram
 | [`packages/server/`](./packages/server/) | هسته Hono، ربات grammY، اسکیمای SQLite WAL، آداپتورهای پنل (`solidlayer`، `pasargad`، `sanaei`)، `AssuranceService` و روتر `/setup` |
 | [`packages/web-miniapp/`](./packages/web-miniapp/) | مینی‌اپ بدون نشت تلگرام با Preact و فونت WOFF2 بومی |
 | [`packages/web-admin/`](./packages/web-admin/) | پنل مدیریت وب راست‌به‌چپ با چارت‌های SVG، آنالیتیکس P&L، پایش پنل‌ها و مدیریت دیتابیس/بکاپ |
-| [`tools/configure/`](./tools/configure/) | ویزارد پیکربندی ترمینال با تست زنده ربات تلگرام، پنل‌ها (از جمله ۳x-ui) و سرورهای MCP |
+| [`tools/configure/`](./tools/configure/) | ویزارد پیکربندی ترمینال با تست زنده ربات تلگرام و پنل‌ها (از جمله ۳x-ui) |
 | [`tools/provision/`](./tools/provision/) | ویزارد تنظیم DNS، SSL، Cache Rules و Cloudflare Tunnel (`cloudflared`) |
 | [`tools/doctor/`](./tools/doctor/) | ابزار عیب‌یابی غیرتهاجمی محیط، مجوزها، دیتابیس و اتصال پنل‌ها |
 | [`scripts/`](./scripts/) | اسکریپت نصب جامع (`install.sh` / `install.ps1`) و اسکریپت‌های کمکی راه‌اندازی و عیب‌یابی |
 | [`infra/`](./infra/) | قالب‌های Nginx با CSP سخت‌گیرانه، سرویس‌ها و تایمرهای systemd، بکاپ آنلاین SQLite و اسکنر نشت باندل |
-| [`docs/`](./docs/) | مستندات دوزبانه: نصب ([FA](./docs/INSTALL.fa.md) / [EN](./docs/INSTALL.md))، شبکه ([FA](./docs/NETWORKING.fa.md) / [EN](./docs/NETWORKING.md)) و راهنمای پنل ([FA](./docs/ADMIN_GUIDE.fa.md) / [EN](./docs/ADMIN_GUIDE.md)) |
+| [`docs/`](./docs/) | مستندات دوزبانه: نصب ([FA](./docs/fa/INSTALL.fa.md) / [EN](./docs/INSTALL.md))، شبکه ([FA](./docs/fa/NETWORKING.fa.md) / [EN](./docs/NETWORKING.md))، پنل ([FA](./docs/fa/ADMIN_GUIDE.fa.md) / [EN](./docs/ADMIN_GUIDE.md)) و امنیت ([FA](./docs/fa/SECURITY.fa.md)) |
 
 ---
 
@@ -235,10 +237,18 @@ bash infra/scripts/scan-secrets-and-bundles.sh
 
 | نشانه | علت احتمالی | راه‌حل |
 | :--- | :--- | :--- |
-| لاگ سرویس آدرس `/setup?token=...` چاپ کرده است | مقادیر الزامی `.env` هنوز تنظیم نشده‌اند | از طریق تونل SSH (`ssh -L 3000:127.0.0.1:3000 root@<IP>`) صفحه setup را باز کنید یا `./scripts/configure.sh` بزنید |
+| سرور در `[Setup Mode]` بالا آمده است | مقادیر الزامی `.env` هنوز تنظیم نشده‌اند | توکن را از فایل `.setup-token` بخوانید، صفحه `/setup` را باز کرده و با فرم ورود توکن (`POST /api/setup/auth`) وارد شوید یا `./scripts/configure.sh` را اجرا کنید |
 | آدرس `/setup` خطای `404` می‌دهد | تنظیمات قفل شده‌اند (رفتار امنیتی عادی) | در صورت نیاز عمدی به تغییر، `./scripts/install.sh --unlock-setup` بزنید |
 | ورود پنل مدیریت خطای `403 INVALID_ORIGIN` می‌دهد | عدم تطابق `PANEL_DOMAIN` یا دسترسی بدون HTTPS در حالت `production` | مقدار دقیق `PANEL_DOMAIN` را در `.env` چک و روی HTTPS بررسی کنید |
 | اسکن `scan-secrets-and-bundles.sh` خطای CSP می‌دهد | پس از بیلد جدید، هش `<style>` مینی‌اپ تغییر کرده است | دستور `node infra/scripts/emit-csp-hashes.mjs --write` را اجرا و کانفیگ Nginx را همگام کنید |
+
+---
+
+## آمار نصب و انتشار
+
+تعداد نصب‌ها و دانلودهای ثبت‌شده به‌صورت شفاف در فایل [`docs/stats/installs.json`](./docs/stats/installs.json) نگهداری می‌شود و هم در نشان‌های بالای صفحه و هم در پنل ادمین (**تنظیمات ← ستاپ اولیه ← وضعیت نسخه و به‌روزرسانی**) نمایش داده می‌شود:
+- **گردآوری خودکار گیت‌هاب (`.github/workflows/install-stats.yml`)**: اسکریپت [`tools/metrics/update-install-stats.mjs`](./tools/metrics/update-install-stats.mjs) روزانه و هنگام انتشار هر Release اجرا شده و مجموع دانلود Releaseها را همراه با آمار تجمعی Cloneهای روزانه (در صورت تنظیم سکرت `TRAFFIC_TOKEN` در ریپو) محاسبه می‌کند.
+- **شمارنده اختیاری بدون اطلاعات شخصی**: در صورت استقرار [`infra/cloudflare/install-counter-worker.js`](./infra/cloudflare/install-counter-worker.js) روی Cloudflare Workers همراه با `INSTALL_STATS_KV` و تنظیم `SUBFLOW_TELEMETRY_URL` / `SUBFLOW_COUNTER_URL`، نصب‌های جدید بدون ذخیره IP خام شمرده می‌شوند. بدون تنظیم این آدرس هیچ درخواست خارجی ارسال نمی‌شود و با `--no-telemetry` (یا `SUBFLOW_NO_TELEMETRY=1`) نیز قابل غیرفعال‌سازی است.
 
 ---
 

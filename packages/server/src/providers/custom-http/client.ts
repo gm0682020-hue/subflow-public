@@ -6,6 +6,7 @@ import {
   sanitizeExtraHeaders,
   substituteJsonBodyTemplate,
   substitutePathTemplate,
+  type SafeProviderUrlOptions,
 } from '../http-helpers.js';
 import {
   customHttpConfigSchema,
@@ -34,6 +35,7 @@ export interface CustomHttpClientConfig {
   extraHeaders?: Record<string, string>;
   customHttp?: z.input<typeof customHttpConfigSchema>;
   timeoutMs?: number;
+  urlPolicy?: SafeProviderUrlOptions;
 }
 
 export interface ExecuteEndpointResult {
@@ -63,6 +65,7 @@ export class CustomHttpClient implements ICustomHttpClient {
   private readonly username: string;
   private readonly password: string;
   private readonly extraHeaders: Record<string, string>;
+  private readonly urlPolicy?: SafeProviderUrlOptions;
   private timeoutMs: number;
   private cookieJar = new Map<string, string>();
   private csrfToken?: string;
@@ -77,6 +80,22 @@ export class CustomHttpClient implements ICustomHttpClient {
     this.password = opts.password ?? '';
     this.extraHeaders = sanitizeExtraHeaders(opts.extraHeaders);
     this.timeoutMs = opts.timeoutMs ?? this.config.timeoutMs ?? 12000;
+    const customHdr = this.config.authHeaderName?.trim();
+    this.urlPolicy = opts.urlPolicy
+      ? {
+          ...opts.urlPolicy,
+          ...(customHdr
+            ? {
+                extraSensitiveHeaders: [
+                  ...(opts.urlPolicy.extraSensitiveHeaders ?? []),
+                  customHdr,
+                ],
+              }
+            : {}),
+        }
+      : customHdr
+        ? { extraSensitiveHeaders: [customHdr] }
+        : undefined;
   }
 
   setTimeoutMs(ms: number): void {
@@ -145,19 +164,24 @@ export class CustomHttpClient implements ICustomHttpClient {
       );
       try {
         const loginPath = resolveEndpointPath(undefined, 'login', loginCfg.path);
-        const res = await safeFetchWithRedirectGuard(`${this.baseUrl}${loginPath}`, {
-          method: 'POST',
-          headers: {
-            Accept: 'application/json',
-            'Content-Type': 'application/json',
-            ...this.extraHeaders,
+        const res = await safeFetchWithRedirectGuard(
+          `${this.baseUrl}${loginPath}`,
+          {
+            method: 'POST',
+            headers: {
+              Accept: 'application/json',
+              'Content-Type': 'application/json',
+              ...this.extraHeaders,
+            },
+            body: JSON.stringify({
+              [loginCfg.usernameField]: this.username,
+              [loginCfg.passwordField]: this.password,
+            }),
+            signal: ctrl.signal,
           },
-          body: JSON.stringify({
-            [loginCfg.usernameField]: this.username,
-            [loginCfg.passwordField]: this.password,
-          }),
-          signal: ctrl.signal,
-        });
+          3,
+          this.urlPolicy,
+        );
         this.captureCookies(res);
         const raw = await res.text();
         let jsonBody: unknown = null;
@@ -270,12 +294,17 @@ export class CustomHttpClient implements ICustomHttpClient {
     let res: Response;
     let rawText: string;
     try {
-      res = await safeFetchWithRedirectGuard(url.toString(), {
-        method: input.method,
-        headers,
-        body: encodedBody,
-        signal: ctrl.signal,
-      });
+      res = await safeFetchWithRedirectGuard(
+        url.toString(),
+        {
+          method: input.method,
+          headers,
+          body: encodedBody,
+          signal: ctrl.signal,
+        },
+        3,
+        this.urlPolicy,
+      );
       this.captureCookies(res);
       rawText = await res.text();
     } finally {

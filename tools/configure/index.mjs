@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -13,6 +12,8 @@ const ARG_ALIASES = {
   '-deferweb': '--defer-web',
   '-envfile': '--env-file',
   '-targetenv': '--target-env',
+  '-mode': '--mode',
+  '-port': '--port',
 };
 const args = process.argv.slice(2).map((a) => ARG_ALIASES[a.toLowerCase()] || a);
 const hasFlag = (flag) => args.includes(flag);
@@ -32,6 +33,8 @@ Usage:
 
 Options:
   --target-env <path> Target .env file (default: ./.env)
+  --mode <vps|local>  Deployment mode (applies VPS production defaults when "vps")
+  --port <port>       Backend HTTP port to write (default: 3000)
   --dry-run           Simulate prompts/checks without writing .env or mutating webhooks
   --non-interactive   Apply env/defaults and auto-generate missing cryptographic keys
   --defer-web         Prepare minimal .env without bot token so /setup Web UI activates at boot
@@ -43,13 +46,14 @@ Options:
 const DRY_RUN = hasFlag('--dry-run');
 const NON_INTERACTIVE = hasFlag('--non-interactive');
 const DEFER_WEB = hasFlag('--defer-web');
+const DEPLOY_MODE = getArgValue('--mode', '');
+const TARGET_PORT = getArgValue('--port', '');
 const ENV_FILE = path.resolve(
   getArgValue('--target-env', '') ||
     getArgValue('--env-file', '') ||
     process.env.ENV_FILE ||
     '.env',
 );
-const ALLOWED_MCP_BINS = new Set(['node', 'npx', 'uvx', 'python', 'python3', 'docker']);
 
 function parseEnvFile(filePath) {
   const map = new Map();
@@ -62,7 +66,7 @@ function parseEnvFile(filePath) {
     const k = t.slice(0, eq).trim();
     let v = t.slice(eq + 1).trim();
     if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
-      v = v.slice(1, -1);
+      v = v.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, '\\');
     }
     map.set(k, v);
   }
@@ -102,11 +106,24 @@ function mask(val) {
 }
 
 function createPrompter() {
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  let rl = null;
+  const ensureRl = () => {
+    if (!rl) {
+      rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    }
+    return rl;
+  };
+  const closeRl = () => {
+    if (rl) {
+      rl.close();
+      rl = null;
+    }
+  };
+
   const ask = (question, defaultVal = '') =>
     new Promise((resolve) => {
       const suffix = defaultVal ? ` [${defaultVal}]` : '';
-      rl.question(`${question}${suffix}: `, (ans) => {
+      ensureRl().question(`${question}${suffix}: `, (ans) => {
         const clean = ans.trim();
         resolve(clean || defaultVal);
       });
@@ -116,16 +133,20 @@ function createPrompter() {
     new Promise((resolve) => {
       const hint = existingVal ? ` [keep existing ${mask(existingVal)}]` : '';
       if (!process.stdin.isTTY) {
-        rl.question(`${question}${hint}: `, (ans) => resolve(ans.trim() || existingVal));
+        ensureRl().question(`${question}${hint}: `, (ans) => resolve(ans.trim() || existingVal));
         return;
       }
+      // Pause/close active readline interface before enabling raw mode so listeners do not collide
+      closeRl();
       process.stdout.write(`${question}${hint}: `);
       const stdin = process.stdin;
+      const chars = [];
       const onData = (charBuf) => {
         const str = charBuf.toString('utf8');
         if (str === '\r' || str === '\n' || str === '\u0004') {
           stdin.setRawMode?.(false);
           stdin.removeListener('data', onData);
+          stdin.pause();
           process.stdout.write('\n');
           resolve(chars.join('').trim() || existingVal);
         } else if (str === '\u0003') {
@@ -137,13 +158,12 @@ function createPrompter() {
           chars.push(str);
         }
       };
-      const chars = [];
       stdin.setRawMode?.(true);
       stdin.resume();
       stdin.on('data', onData);
     });
 
-  const close = () => rl.close();
+  const close = () => closeRl();
   return { ask, askSecret, close };
 }
 
@@ -163,27 +183,6 @@ async function probeTelegram(token) {
     return { ok: true, detail: `Verified @${json.result?.username || json.result?.id}` };
   } catch (err) {
     return { ok: false, detail: err instanceof Error ? err.message : 'Telegram request failed' };
-  }
-}
-
-async function registerTelegramWebhook(token, domain, pathSecret, headerSecret) {
-  if (DRY_RUN) return { ok: true, detail: 'dry-run skipped setWebhook' };
-  try {
-    const res = await fetch(`https://api.telegram.org/bot${token}/setWebhook`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        url: `https://${domain}/wh/${pathSecret}`,
-        secret_token: headerSecret,
-        max_connections: 30,
-        allowed_updates: ['message', 'callback_query'],
-      }),
-      signal: AbortSignal.timeout(8000),
-    });
-    const json = await res.json();
-    return { ok: Boolean(res.ok && json?.ok), detail: json?.description || `HTTP ${res.status}` };
-  } catch (err) {
-    return { ok: false, detail: err instanceof Error ? err.message : 'setWebhook failed' };
   }
 }
 
@@ -234,39 +233,6 @@ async function probePanel(type, baseUrl, creds) {
   }
 }
 
-async function probeMcpStdio(command, cmdArgs) {
-  if (DRY_RUN) return { ok: true, detail: 'dry-run skipped MCP stdio probe' };
-  if (!ALLOWED_MCP_BINS.has(command) || command.includes('/') || command.includes('\\')) {
-    return { ok: false, detail: `Command "${command}" is not allowlisted` };
-  }
-  return new Promise((resolve) => {
-    const child = spawn(command, cmdArgs, { shell: false, stdio: ['pipe', 'pipe', 'pipe'] });
-    let done = false;
-    const finish = (ok, detail) => {
-      if (done) return;
-      done = true;
-      clearTimeout(t);
-      try { child.kill('SIGTERM'); } catch {}
-      resolve({ ok, detail });
-    };
-    const t = setTimeout(() => finish(false, 'MCP probe timeout (8s)'), 8000);
-    let buf = '';
-    child.stdout.on('data', (c) => {
-      buf += String(c);
-      if (buf.includes('"result"')) finish(true, 'MCP stdio initialize handshake succeeded');
-    });
-    child.on('error', (e) => finish(false, e.message));
-    child.stdin.write(
-      `${JSON.stringify({
-        jsonrpc: '2.0',
-        id: 1,
-        method: 'initialize',
-        params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'subflow-cli', version: '2.0.0' } },
-      })}\n`,
-    );
-  });
-}
-
 async function probeChannel(token, chatId) {
   if (DRY_RUN) return { ok: true, detail: 'dry-run skipped channel getChat' };
   const clean = String(chatId || '').trim();
@@ -302,12 +268,30 @@ async function main() {
     return crypto.randomBytes(bytes).toString('hex');
   };
 
+  const applyDeployModeDefaults = () => {
+    if (DEPLOY_MODE === 'vps') {
+      merged.set('NODE_ENV', 'production');
+      merged.set('HOST', '127.0.0.1');
+      merged.set('DATABASE_PATH', '/var/lib/subflow/app.db');
+      merged.set('RECEIPTS_DIR', '/var/lib/subflow/receipts');
+      merged.set('BACKUP_DIR', '/var/backups/subflow');
+      merged.set('BACKUP_STATUS_FILE', '/var/lib/subflow/last-backup.json');
+    }
+    if (TARGET_PORT && /^\d+$/.test(TARGET_PORT)) {
+      merged.set('PORT', TARGET_PORT);
+    }
+    merged.delete('BOT_NAME');
+    merged.delete('MCP_SERVERS_JSON');
+  };
+
   if (NON_INTERACTIVE || DEFER_WEB) {
     merged.set('MINIAPP_JWT_SECRET', genSecret('MINIAPP_JWT_SECRET', 32, 32));
     merged.set('ADMIN_SESSION_SECRET', genSecret('ADMIN_SESSION_SECRET', 32, 32));
     merged.set('APP_ENCRYPTION_KEY', genSecret('APP_ENCRYPTION_KEY', 32, 32));
+    merged.set('BACKUP_ENCRYPTION_KEY', genSecret('BACKUP_ENCRYPTION_KEY', 32, 32));
     merged.set('TELEGRAM_WEBHOOK_SECRET', genSecret('TELEGRAM_WEBHOOK_SECRET', 24, 16));
     merged.set('WEBHOOK_PATH_SECRET', genSecret('WEBHOOK_PATH_SECRET', 24, 16));
+    applyDeployModeDefaults();
     if (DEFER_WEB) {
       merged.set('ALLOW_SETUP_UI', 'true');
       merged.delete('TELEGRAM_BOT_TOKEN');
@@ -344,10 +328,17 @@ async function main() {
       '1',
     );
     if (modeAns === '2') {
+      merged.set('MINIAPP_JWT_SECRET', genSecret('MINIAPP_JWT_SECRET', 32, 32));
+      merged.set('ADMIN_SESSION_SECRET', genSecret('ADMIN_SESSION_SECRET', 32, 32));
+      merged.set('APP_ENCRYPTION_KEY', genSecret('APP_ENCRYPTION_KEY', 32, 32));
+      merged.set('BACKUP_ENCRYPTION_KEY', genSecret('BACKUP_ENCRYPTION_KEY', 32, 32));
+      merged.set('TELEGRAM_WEBHOOK_SECRET', genSecret('TELEGRAM_WEBHOOK_SECRET', 24, 16));
+      merged.set('WEBHOOK_PATH_SECRET', genSecret('WEBHOOK_PATH_SECRET', 24, 16));
+      applyDeployModeDefaults();
       merged.set('ALLOW_SETUP_UI', 'true');
       merged.delete('TELEGRAM_BOT_TOKEN');
       if (!DRY_RUN) writeEnvAtomically(ENV_FILE, merged);
-      console.log(`Prepared ${ENV_FILE} for Web Setup Mode. Continue installation to get the /setup URL.`);
+      console.log(`Prepared ${ENV_FILE} for Web Setup Mode. Continue installation to see setup token details.`);
       return;
     }
 
@@ -355,6 +346,8 @@ async function main() {
     console.log('These control how your store appears in Telegram Bot, Mini App & Admin Panel.');
     const appName = await prompter.ask('Store / Brand Short Name (APP_NAME)', merged.get('APP_NAME') || 'SubFlow');
     const appTitle = await prompter.ask('Admin Dashboard Title (APP_TITLE)', merged.get('APP_TITLE') || `${appName} Admin Panel`);
+    const localeChoice = await prompter.ask('Default UI Language (fa-IR | en-US)', merged.get('DEFAULT_LOCALE') || 'fa-IR');
+    const defaultLocale = localeChoice.toLowerCase().startsWith('en') ? 'en-US' : 'fa-IR';
     let usernamePrefix = '';
     while (!usernamePrefix) {
       const cand = await prompter.ask(
@@ -455,7 +448,7 @@ async function main() {
     }
 
     console.log('\n--- Step 5/5: Initial VPN Panel / API Connection (Optional) ---');
-    console.log('Note: In SubFlow v3 you can add, clone, or build Custom HTTP APIs directly inside');
+    console.log('Note: In SubFlow you can add, clone, or build Custom HTTP APIs directly inside');
     console.log('Admin Panel -> Settings -> APIs at any time without editing .env files.');
     const panelChoice = await prompter.ask(
       'Connect an upstream panel now? [0] Configure later in Admin Settings (Recommended) | [1] 3x-ui (MH-Sanaei) | [2] SolidLayer | [3] PasarGuard',
@@ -504,31 +497,12 @@ async function main() {
       }
     }
 
-    if (hasFlag('--advanced-mcp')) {
-      const configureMcp = await prompter.ask('Configure an external MCP server? [y/N]', 'N');
-      if (/^y/i.test(configureMcp)) {
-        const mcpName = await prompter.ask('MCP Server Name', 'tools');
-        const mcpTransport = await prompter.ask('MCP Transport (streamable-http | sse | stdio)', 'streamable-http');
-        if (mcpTransport === 'stdio') {
-          const mcpCmd = await prompter.ask('Allowlisted stdio command (node|npx|uvx|python3|docker)', 'npx');
-          const mcpArgsStr = await prompter.ask('Arguments (space-separated)', '');
-          const cmdArgs = mcpArgsStr ? mcpArgsStr.split(/\s+/) : [];
-          const mp = await probeMcpStdio(mcpCmd, cmdArgs);
-          console.log(`  -> MCP probe: ${mp.ok ? 'PASS' : 'WARN'} (${mp.detail})`);
-          merged.set('MCP_SERVERS_JSON', JSON.stringify([{ name: mcpName, transport: 'stdio', command: mcpCmd, args: cmdArgs }]));
-        } else {
-          const mcpUrl = await prompter.ask('MCP Endpoint URL', 'https://mcp.example.com/mcp');
-          merged.set('MCP_SERVERS_JSON', JSON.stringify([{ name: mcpName, transport: mcpTransport, url: mcpUrl }]));
-        }
-      }
-    }
-
     merged.set('APP_NAME', appName);
     merged.set('APP_TITLE', appTitle);
-    merged.set('BOT_NAME', `${appName} Bot`);
     merged.set('USERNAME_PREFIX', usernamePrefix);
     merged.set('TIMEZONE', timezone);
-    merged.set('DEFAULT_LOCALE', 'fa-IR');
+    merged.set('DEFAULT_LOCALE', defaultLocale);
+    applyDeployModeDefaults();
     merged.set('ROOT_DOMAIN', rootDomain);
     merged.set('MINIAPP_DOMAIN', miniappDomain);
     merged.set('PANEL_DOMAIN', panelDomain);

@@ -1,6 +1,6 @@
 # Installation & Manual Prerequisites Guide (`docs/INSTALL.md`)
 
-> **Language / زبان:** **English** | [**🇮🇷 راهنمای فارسی (INSTALL.fa.md)**](./INSTALL.fa.md)
+> **Language / زبان:** **English** | [**🇮🇷 راهنمای فارسی (fa/INSTALL.fa.md)**](./fa/INSTALL.fa.md)
 
 This guide covers every manual prerequisite that should **not** be force-automated, platform-specific installation flows, and complete manual fallbacks for every automated script.
 
@@ -27,7 +27,6 @@ Complete these steps in the respective web/app portals before configuring the se
      - `Zone -> DNS -> Edit`
      - `Zone -> Zone Settings -> Edit`
      - `Zone -> Cache Rules -> Edit`
-     - `Zone -> Firewall Services -> Edit`
      - `Account -> Cloudflare Tunnel -> Edit` (only if using Tunnel topology)
 
 ---
@@ -72,15 +71,23 @@ chmod +x scripts/*.sh infra/scripts/*.sh
 npm start
 ```
 
-If you deferred configuration (`--defer-web` or empty `.env`), open the one-time `/setup?token=...` URL printed in stdout.
+If you deferred configuration (`--defer-web` or empty `.env`), retrieve the bootstrap token from `.setup-token` in your data directory, open `/setup`, and sign in using the token form (on Windows / local / tunnel setups `SERVE_STATIC_FRONTENDS=auto` also serves `/` and `/panel`).
 
 ### C. Windows 10 / 11 (PowerShell)
 
 ```powershell
-git clone <YOUR_REPO_URL> subflow
+git clone https://github.com/gm0682020-hue/subflow-public.git subflow
 cd subflow
 .\scripts\install.ps1
 npm start
+```
+
+### D. Docker / Docker Compose
+
+```bash
+cp .env.example .env && chmod 600 .env
+npm run configure -- --mode local --target-env .env
+docker compose up -d --build
 ```
 
 > **Windows Firewall / SmartScreen Notes:** If running locally behind a Cloudflare Tunnel (`cloudflared`), no inbound Windows Firewall ports need to be opened. If Node.js triggers a Windows Defender Firewall prompt on first start, allow Private/Domain access only while binding `HOST=127.0.0.1`.

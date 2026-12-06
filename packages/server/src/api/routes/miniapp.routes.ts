@@ -18,19 +18,6 @@ const authBodySchema = z.object({
   catalogEtag: z.string().max(64).optional(),
 });
 
-function extractUnverifiedTelegramUserId(initData: string): number | null {
-  try {
-    const rawUser = new URLSearchParams(initData).get('user');
-    if (!rawUser) return null;
-    const parsed = JSON.parse(rawUser) as { id?: unknown };
-    return typeof parsed.id === 'number' && Number.isInteger(parsed.id) && parsed.id > 0
-      ? parsed.id
-      : null;
-  } catch {
-    return null;
-  }
-}
-
 const quoteBodySchema = z.object({
   variantId: z.number().int().positive().optional(),
   productId: z.number().int().positive().optional(),
@@ -242,6 +229,7 @@ export function createMiniAppRoutes(
 
   function buildBootstrapPayload(userId: number, clientCatalogEtag?: string) {
     const user = deps.userService.getById(userId);
+    const settings = deps.settingsService.getAll();
     const catalogEtag = computeCatalogEtag();
     const catalogUnchanged = Boolean(clientCatalogEtag && clientCatalogEtag === catalogEtag);
     const activeSubscriptionCount = deps.subscriptionService.countActiveForUser(userId);
@@ -249,6 +237,10 @@ export function createMiniAppRoutes(
     const trialOptions = buildTrialOptions(userId);
     const hasActiveTrial = trialOptions.length > 0 && trialOptions.every((t) => t.claimed);
     const referral = buildReferralSummary(userId);
+    const maintenance = {
+      enabled: settings.maintenance_mode_enabled,
+      message: settings.maintenance_mode_enabled ? settings.maintenance_message_fa : null,
+    };
 
     const userSummary = user
       ? {
@@ -269,13 +261,13 @@ export function createMiniAppRoutes(
         hasActiveTrial,
         trialOptions,
         referral,
+        maintenance,
         activeSubscriptionCount,
         catalogEtag,
         catalogUnchanged: true as const,
       };
     }
 
-    const settings = deps.settingsService.getAll();
     const cardlessMode = !deps.cardPoolService?.peekDefaultCard();
 
     return {
@@ -283,6 +275,7 @@ export function createMiniAppRoutes(
       user: userSummary,
       walletBalance,
       openTicket,
+      maintenance,
       catalog: sanitizeCatalogForUser(),
       config: {
         cardlessMode,
@@ -295,6 +288,11 @@ export function createMiniAppRoutes(
         trialDurationHours: settings.trial_duration_hours,
         referralEnabled: settings.referral_enabled,
         referralCommissionPercent: settings.referral_commission_percent,
+        maintenanceMode: settings.maintenance_mode_enabled,
+        maintenanceMessage: settings.maintenance_mode_enabled ? settings.maintenance_message_fa : null,
+        brandAccentColor: settings.brand_accent_color || null,
+        walletTopupPresets: settings.wallet_topup_presets,
+        walletMinTopupToman: settings.wallet_min_topup_toman,
       },
       referral,
       hasActiveTrial,
@@ -317,14 +315,14 @@ export function createMiniAppRoutes(
       return c.json({ error: { code: 'INVALID_REQUEST', message: 'درخواست نامعتبر است.' } }, 400);
     }
 
-    const unverifiedTgId = extractUnverifiedTelegramUserId(parsed.data.initData);
-    const authUserKey = unverifiedTgId ? `tg:${unverifiedTgId}` : `ip:${ip}`;
-    if (!authUserCounter.hit(authUserKey)) {
-      return c.json({ error: { code: 'RATE_LIMITED', message: 'درخواست‌های زیاد در لحظه؛ کمی بعد دوباره تلاش کنید.' } }, 429);
-    }
-
     try {
       const verified = deps.authService.verifyTelegramInitData(parsed.data.initData);
+      if (!authUserCounter.hit(`tg:${verified.user.id}`)) {
+        return c.json(
+          { error: { code: 'RATE_LIMITED', message: 'درخواست‌های زیاد در لحظه؛ کمی بعد دوباره تلاش کنید.' } },
+          429,
+        );
+      }
       const user = deps.userService.upsertTelegramUser({
         id: verified.user.id,
         username: verified.user.username ?? null,
@@ -613,8 +611,12 @@ export function createMiniAppRoutes(
 
       if (purpose === 'wallet_topup') {
         const amountToman = parseOptionalPositiveFormInt(formData.get('amountToman')) ?? 0;
-        if (!amountToman) {
-          return c.json({ error: { code: 'INVALID_AMOUNT', message: 'مبلغ شارژ نامعتبر است.' } }, 400);
+        const minTopup = cfg.wallet_min_topup_toman ?? 10_000;
+        if (!amountToman || amountToman < minTopup) {
+          return c.json(
+            { error: { code: 'INVALID_AMOUNT', message: `حداقل مبلغ شارژ ${minTopup.toLocaleString('fa-IR')} تومان است.` } },
+            400,
+          );
         }
         const receipt = deps.receiptService.submitTopupReceipt({
           userId,
@@ -809,12 +811,17 @@ export function createMiniAppRoutes(
     if (!preview) {
       return c.json({ error: { code: 'NOT_FOUND', message: 'اشتراک مورد نظر یافت نشد.' } }, 404);
     }
+    const targetProviderKey = preview.subscription.providerKey;
+    const compatibleProductIds = deps.catalogService
+      .listCatalog(false)
+      .filter((p) => p.providerKey === targetProviderKey)
+      .map((p) => p.id);
     const { providerKey: _pk, ...safeSub } = preview.subscription as {
       id: number;
       label: string;
       providerKey?: string;
     };
-    return c.json({ ...preview, subscription: safeSub });
+    return c.json({ ...preview, subscription: safeSub, compatibleProductIds });
   });
 
   router.post('/subscriptions/:id/reset-link', async (c) => {
@@ -845,16 +852,17 @@ export function createMiniAppRoutes(
     const userId = c.get('userId');
     const body = (await c.req.json().catch(() => null)) as {
       productId?: unknown;
-      providerKey?: unknown;
     } | null;
     let preferredProviderKey: string | undefined;
-    if (typeof body?.productId === 'number' && Number.isInteger(body.productId) && body.productId > 0) {
-      const prod = deps.catalogService.getProductById(body.productId);
-      if (prod && prod.isActiveBool) {
-        preferredProviderKey = prod.providerKey;
+    if (body?.productId !== undefined && body?.productId !== null) {
+      if (typeof body.productId !== 'number' || !Number.isInteger(body.productId) || body.productId <= 0) {
+        return c.json({ error: { code: 'INVALID_PRODUCT', message: 'سرویس انتخاب‌شده معتبر نیست.' } }, 400);
       }
-    } else if (typeof body?.providerKey === 'string' && body.providerKey.trim()) {
-      preferredProviderKey = body.providerKey.trim();
+      const prod = deps.catalogService.getProductById(body.productId);
+      if (!prod || !prod.isActiveBool) {
+        return c.json({ error: { code: 'INVALID_PRODUCT', message: 'سرویس انتخاب‌شده فعال نیست.' } }, 400);
+      }
+      preferredProviderKey = prod.providerKey;
     }
     const res = await deps.trialService.claimFreeTrial(userId, preferredProviderKey);
     if (res.outcome === 'disabled') {

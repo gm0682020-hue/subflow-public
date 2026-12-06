@@ -226,6 +226,8 @@ export function PanelApiWorkspace(props: {
   const [authHeaderName, setAuthHeaderName] = useState('X-API-Key');
   const [authQueryParam, setAuthQueryParam] = useState('api_key');
   const [loginPath, setLoginPath] = useState('/login');
+  const [loginUsernameField, setLoginUsernameField] = useState('username');
+  const [loginPasswordField, setLoginPasswordField] = useState('password');
   const [loginTokenPath, setLoginTokenPath] = useState('token');
   const [customOps, setCustomOps] = useState<Record<CustomOpKey, EndpointDraft>>(defaultEndpointDrafts);
   const [extractors, setExtractors] = useState<Record<ExtractorKey, string>>(DEFAULT_EXTRACTOR_PATHS);
@@ -307,6 +309,8 @@ export function PanelApiWorkspace(props: {
     setAuthHeaderName('X-API-Key');
     setAuthQueryParam('api_key');
     setLoginPath('/login');
+    setLoginUsernameField('username');
+    setLoginPasswordField('password');
     setLoginTokenPath('token');
     setCustomOps(defaultEndpointDrafts());
     setExtractors({ ...DEFAULT_EXTRACTOR_PATHS });
@@ -345,6 +349,8 @@ export function PanelApiWorkspace(props: {
     setAuthHeaderName(source.config.customHttp?.authHeaderName ?? 'X-API-Key');
     setAuthQueryParam(source.config.customHttp?.authQueryParam ?? 'api_key');
     setLoginPath(source.config.customHttp?.login?.path ?? '/login');
+    setLoginUsernameField(source.config.customHttp?.login?.usernameField ?? 'username');
+    setLoginPasswordField(source.config.customHttp?.login?.passwordField ?? 'password');
     setLoginTokenPath(source.config.customHttp?.login?.tokenPath ?? 'token');
     setCustomOps(draftsFromCustomEndpoints(source.config.customHttp?.endpoints));
     setExtractors({ ...DEFAULT_EXTRACTOR_PATHS, ...(source.config.customHttp?.extractors ?? {}) });
@@ -383,6 +389,8 @@ export function PanelApiWorkspace(props: {
     setAuthHeaderName(p.config.customHttp?.authHeaderName ?? 'X-API-Key');
     setAuthQueryParam(p.config.customHttp?.authQueryParam ?? 'api_key');
     setLoginPath(p.config.customHttp?.login?.path ?? '/login');
+    setLoginUsernameField(p.config.customHttp?.login?.usernameField ?? 'username');
+    setLoginPasswordField(p.config.customHttp?.login?.passwordField ?? 'password');
     setLoginTokenPath(p.config.customHttp?.login?.tokenPath ?? 'token');
     setCustomOps(draftsFromCustomEndpoints(p.config.customHttp?.endpoints));
     setExtractors({ ...DEFAULT_EXTRACTOR_PATHS, ...(p.config.customHttp?.extractors ?? {}) });
@@ -471,8 +479,8 @@ export function PanelApiWorkspace(props: {
         authQueryParam: authQueryParam.trim() || 'api_key',
         login: {
           path: loginPath.trim() || '/login',
-          usernameField: 'username',
-          passwordField: 'password',
+          usernameField: loginUsernameField.trim() || 'username',
+          passwordField: loginPasswordField.trim() || 'password',
           tokenPath: loginTokenPath.trim() || 'token',
         },
         endpoints: builtEndpoints,
@@ -1133,6 +1141,24 @@ export function PanelApiWorkspace(props: {
                             dir="ltr"
                             value={loginPath}
                             onInput={(e) => setLoginPath((e.target as HTMLInputElement).value)}
+                          />
+                        </Field>
+                        <Field label={uiCopy.panels.loginUsernameFieldLabel}>
+                          <input
+                            type="text"
+                            class="input ltr-code"
+                            dir="ltr"
+                            value={loginUsernameField}
+                            onInput={(e) => setLoginUsernameField((e.target as HTMLInputElement).value)}
+                          />
+                        </Field>
+                        <Field label={uiCopy.panels.loginPasswordFieldLabel}>
+                          <input
+                            type="text"
+                            class="input ltr-code"
+                            dir="ltr"
+                            value={loginPasswordField}
+                            onInput={(e) => setLoginPasswordField((e.target as HTMLInputElement).value)}
                           />
                         </Field>
                         {customAuthMode === 'token_login' && (

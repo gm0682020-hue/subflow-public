@@ -16,6 +16,7 @@ REPO_BRANCH="${SUBFLOW_REPO_BRANCH:-main}"
 INSTALL_DIR="${SUBFLOW_INSTALL_DIR:-}"
 ENV_FILE="${ENV_FILE:-}"
 ONBOARD_MODE=""
+NO_TELEMETRY="${SUBFLOW_NO_TELEMETRY:-0}"
 
 usage() {
   cat <<'EOF'
@@ -39,6 +40,7 @@ Options:
   --uninstall               Disable systemd units & timers cleanly (preserves DB and .env)
   --doctor                  Run comprehensive diagnostics
   --unlock-setup            Temporarily re-open the /setup UI on the configured instance
+  --no-telemetry            Skip optional install counter ping even if SUBFLOW_TELEMETRY_URL is set
   --dry-run                 Simulate planned steps without mutating files or system packages
   --help, -h                Show this help message
 EOF
@@ -90,6 +92,9 @@ while [ "$#" -gt 0 ]; do
       ;;
     --unlock-setup)
       ACTION="unlock-setup"
+      ;;
+    --no-telemetry)
+      NO_TELEMETRY=1
       ;;
     *)
       echo "[subflow-install] Unknown option: $1" >&2
@@ -285,7 +290,7 @@ ensure_node_22() {
   if ! command -v node >/dev/null 2>&1; then
     need_install=1
   else
-    local major
+    local majo
     major="$(node -p 'process.versions.node.split(".")[0]')"
     if [ "${major}" -lt 22 ]; then
       log "Found Node.js $(node -v), upgrading to Node.js 22 LTS..."
@@ -425,9 +430,105 @@ if [ "${ACTION}" = "doctor" ]; then
   exit 0
 fi
 
+upsert_env_key() {
+  local key="$1" val="$2"
+  [ -n "${ENV_FILE:-}" ] && [ -f "${ENV_FILE}" ] && [ ! -L "${ENV_FILE}" ] || return 0
+  node -e '
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const crypto = require("node:crypto");
+    const [file, key, val] = process.argv.slice(1);
+    const lines = fs.readFileSync(file, "utf8").split(/\r?\n/);
+    const cleanVal = /[\s#'\''"`]/.test(val)
+      ? `"${val.replace(/\\/g, "\\\\").replace(/"/g, "\\\"")}"`
+      : val;
+    let found = false;
+    const out = lines.map((line) => {
+      if (line.startsWith(`${key}=`)) {
+        found = true;
+        return `${key}=${cleanVal}`;
+      }
+      return line;
+    });
+    if (!found) {
+      while (out.length && out[out.length - 1] === "") out.pop();
+      out.push(`${key}=${cleanVal}`, "");
+    }
+    const tmp = `${file}.${crypto.randomBytes(6).toString("hex")}.tmp`;
+    fs.writeFileSync(tmp, out.join("\n"), { mode: 0o640, encoding: "utf8" });
+    fs.renameSync(tmp, file);
+  ' "${ENV_FILE}" "${key}" "${val}"
+}
+
+read_env_key() {
+  local key="$1" def="$2"
+  if [ -n "${ENV_FILE:-}" ] && [ -f "${ENV_FILE}" ] && [ ! -L "${ENV_FILE}" ]; then
+    local val
+    val="$(node -e '
+      const fs = require("node:fs");
+      const [file, key] = process.argv.slice(1);
+      for (const raw of fs.readFileSync(file, "utf8").split(/\r?\n/)) {
+        const line = raw.trim();
+        if (!line || line.startsWith("#")) continue;
+        const eq = line.indexOf("=");
+        if (eq > 0 && line.slice(0, eq).trim() === key) {
+          let v = line.slice(eq + 1).trim();
+          if ((v.startsWith("\"") && v.endsWith("\"")) || (v.startsWith("\x27") && v.endsWith("\x27"))) {
+            v = v.slice(1, -1).replace(/\\"/g, "\"").replace(/\\\\/g, "\\");
+          }
+          process.stdout.write(v);
+          process.exit(0);
+        }
+      }
+    ' "${ENV_FILE}" "${key}" 2>/dev/null || true)"
+    if [ -n "${val}" ]; then
+      printf '%s\n' "${val}"
+      return 0
+    fi
+  fi
+  printf '%s\n' "${def}"
+}
+
 if [ "${ACTION}" = "unlock-setup" ]; then
   [ -d "${APP_DIR}" ] && cd "${APP_DIR}"
-  run_cmd node packages/server/dist/unlock-setup.js --env-file "${ENV_FILE}"
+  if [ ! -f "packages/server/dist/index.js" ]; then
+    echo "Missing built server at packages/server/dist/index.js. Run npm run build first." >&2
+    exit 1
+  fi
+  if [ "${DRY_RUN}" -eq 1 ]; then
+    echo "[dry-run] Stop subflow.service (if running) and start setup mode via node packages/server/dist/index.js --unlock-setup --env-file ${ENV_FILE}"
+    exit 0
+  fi
+  ENV_DIR="$(dirname "${ENV_FILE}")"
+  if [ "${MODE}" = "vps" ] && [ "$(id -u)" -eq 0 ] && command -v systemctl >/dev/null 2>&1; then
+    if systemctl is-active --quiet subflow.service; then
+      log "Stopping subflow.service cleanly before launching Setup Mode..."
+      systemctl stop subflow.service
+    fi
+    if [ -f "${ENV_FILE}" ] && id subflow >/dev/null 2>&1; then
+      chown subflow:subflow "${ENV_DIR}" "${ENV_FILE}" 2>/dev/null || true
+      chmod 700 "${ENV_DIR}"
+      chmod 600 "${ENV_FILE}"
+    fi
+    cleanup_unlock_setup() {
+      if [ -f "${ENV_FILE}" ] && id subflow >/dev/null 2>&1; then
+        if grep -qE '^TELEGRAM_BOT_TOKEN=.+' "${ENV_FILE}" && ! grep -qE '^TELEGRAM_BOT_TOKEN=.*PENDING_' "${ENV_FILE}"; then
+          chown root:subflow "${ENV_DIR}" "${ENV_FILE}" 2>/dev/null || true
+          chmod 750 "${ENV_DIR}"
+          chmod 640 "${ENV_FILE}"
+        fi
+      fi
+      systemctl start subflow.service >/dev/null 2>&1 || true
+    }
+    trap cleanup_unlock_setup EXIT INT TERM
+    if id subflow >/dev/null 2>&1; then
+      runuser -u subflow -- env NODE_ENV=production node packages/server/dist/index.js --unlock-setup --env-file "${ENV_FILE}"
+    else
+      node packages/server/dist/index.js --unlock-setup --env-file "${ENV_FILE}"
+    fi
+  else
+    node packages/server/dist/index.js --unlock-setup --env-file "${ENV_FILE}"
+  fi
   exit 0
 fi
 
@@ -439,6 +540,31 @@ if [ "${ACTION}" = "uninstall" ]; then
     done
     run_cmd rm -f /etc/systemd/system/subflow*.service /etc/systemd/system/subflow*.timer /etc/systemd/system/subflow*.path
     run_cmd systemctl daemon-reload || true
+  fi
+  if [ "${MODE}" = "vps" ] && [ -d /etc/nginx/conf.d ]; then
+    SUBFLOW_NGINX_FILES=()
+    for cfg in /etc/nginx/conf.d/*.conf; do
+      [ -f "${cfg}" ] || continue
+      if [ "${cfg##*/}" = "00-subflow-common.conf" ] || [ "${cfg##*/}" = "99-subflow-catchall.conf" ] \
+        || grep -qE 'subflow_backend|# SubFlow managed|acme-challenge' "${cfg}" 2>/dev/null && grep -qi 'subflow' "${cfg}" 2>/dev/null; then
+        SUBFLOW_NGINX_FILES+=("${cfg}")
+      fi
+    done
+    if [ "${#SUBFLOW_NGINX_FILES[@]}" -gt 0 ]; then
+      rm_nginx="y"
+      if [ "${NON_INTERACTIVE}" -eq 0 ]; then
+        echo "Detected SubFlow-managed Nginx configs: ${SUBFLOW_NGINX_FILES[*]}"
+        rm_nginx="$(prompt_tty "Remove SubFlow Nginx configs and reload Nginx? [Y/n]: " "y")"
+      fi
+      if [[ "${rm_nginx}" =~ ^[yY] ]]; then
+        for cfg in "${SUBFLOW_NGINX_FILES[@]}"; do
+          run_cmd rm -f "${cfg}"
+        done
+        if [ "${DRY_RUN}" -eq 0 ] && command -v nginx >/dev/null 2>&1 && nginx -t >/dev/null 2>&1; then
+          systemctl reload nginx 2>/dev/null || true
+        fi
+      fi
+    fi
   fi
   log "Uninstall complete. Database, backups, and ${ENV_FILE} were safely preserved."
   exit 0
@@ -494,11 +620,46 @@ ensure_tls_certificate() {
       apt-get install -y -qq certbot >/dev/null 2>&1 || true
     fi
     if command -v certbot >/dev/null 2>&1; then
-      mkdir -p /var/www/letsencrypt
+      mkdir -p /var/www/letsencrypt /etc/nginx/conf.d
+      local acme_temp_conf="/etc/nginx/conf.d/00-subflow-acme-temp.conf"
+      cat >"${acme_temp_conf}" <<EOF
+# SubFlow temporary ACME webroot vhost
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ${root_dom} ${mini_dom} ${panel_dom};
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/letsencrypt;
+        default_type "text/plain";
+        allow all;
+    }
+    location / {
+        return 404;
+    }
+}
+EOF
+      if command -v nginx >/dev/null 2>&1 && nginx -t >/dev/null 2>&1; then
+        systemctl start nginx 2>/dev/null || true
+        systemctl reload nginx 2>/dev/null || systemctl restart nginx 2>/dev/null || true
+      fi
+      local certbot_ok=0
       if certbot certonly --webroot -w /var/www/letsencrypt --non-interactive --agree-tos \
         --register-unsafely-without-email -d "${mini_dom}" -d "${panel_dom}" -d "${root_dom}" 2>/dev/null; then
+        certbot_ok=1
+      fi
+      rm -f "${acme_temp_conf}"
+      if command -v nginx >/dev/null 2>&1 && nginx -t >/dev/null 2>&1; then
+        systemctl reload nginx 2>/dev/null || true
+      fi
+      if [ "${certbot_ok}" -eq 1 ]; then
         TLS_CERT="/etc/letsencrypt/live/${mini_dom}/fullchain.pem"
         TLS_KEY="/etc/letsencrypt/live/${mini_dom}/privkey.pem"
+        mkdir -p /etc/letsencrypt/renewal-hooks/deploy
+        cat >/etc/letsencrypt/renewal-hooks/deploy/subflow-nginx-reload.sh <<'EOF'
+#!/usr/bin/env bash
+systemctl reload nginx >/dev/null 2>&1 || true
+EOF
+        chmod +x /etc/letsencrypt/renewal-hooks/deploy/subflow-nginx-reload.sh
         log "Obtained Let's Encrypt certificate: ${TLS_CERT}"
         return 0
       fi
@@ -550,9 +711,10 @@ configure_nginx_vhosts() {
   local https_port="${SUBFLOW_HTTPS_PORT:-443}"
 
   ensure_tls_certificate "${root_dom}" "${mini_dom}" "${panel_dom}"
+  upsert_env_key "TLS_CERT_FILE" "${TLS_CERT}"
 
   if [ ! -f /etc/nginx/conf.d/01-cloudflare-realip.inc ]; then
-    bash infra/scripts/sync-cloudflare-ips.sh || {
+    ENV_FILE="${ENV_FILE}" bash infra/scripts/sync-cloudflare-ips.sh || {
       echo "# Cloudflare real-ip fallback" >/etc/nginx/conf.d/01-cloudflare-realip.inc
     }
   fi
@@ -623,6 +785,7 @@ configure_nginx_vhosts() {
     render_nginx_file "infra/nginx/example.com.conf" "/etc/nginx/conf.d/${root_dom}.conf"
   fi
   render_nginx_file "infra/nginx/app.example.com.conf" "/etc/nginx/conf.d/${mini_dom}.conf"
+  node infra/scripts/emit-csp-hashes.mjs --target "/etc/nginx/conf.d/${mini_dom}.conf"
   render_nginx_file "infra/nginx/panel.example.com.conf" "/etc/nginx/conf.d/${panel_dom}.conf"
 
   if [ "${has_external_default_server}" -eq 0 ]; then
@@ -658,8 +821,11 @@ log "[3/8] Preparing repository files in ${APP_DIR}..."
 prepare_repo
 
 if [ "${DRY_RUN}" -eq 0 ]; then
-  sed -i 's/\r$//' scripts/*.sh infra/scripts/*.sh infra/scripts/*.mjs 2>/dev/null || true
-  chmod +x scripts/*.sh infra/scripts/*.sh infra/scripts/*.mjs 2>/dev/null || true
+  for sf in scripts/*.sh infra/scripts/*.sh infra/scripts/*.mjs; do
+    [ -f "${sf}" ] || continue
+    grep -q $'\r' "${sf}" 2>/dev/null && sed -i 's/\r$//' "${sf}" || true
+    [ -x "${sf}" ] || chmod +x "${sf}" 2>/dev/null || true
+  done
 fi
 
 if [ "${MODE}" = "vps" ] && [ -f "${ENV_FILE}" ] && [ "${ACTION}" = "install" ]; then
@@ -672,43 +838,55 @@ if [ "${MODE}" = "vps" ] && [ -f "${ENV_FILE}" ] && [ "${ACTION}" = "install" ];
 fi
 
 log "[4/8] Service & credentials configuration (${ENV_FILE})..."
-if [ "${ACTION}" = "install" ]; then
-  if [ "${NON_INTERACTIVE}" -eq 1 ] || [ "${ONBOARD_MODE}" = "web" ]; then
-    if [ "${DRY_RUN}" -eq 1 ]; then
-      echo "[dry-run] node tools/configure/index.mjs -- --non-interactive --defer-web --target-env ${ENV_FILE}"
-    elif [ ! -f "${ENV_FILE}" ]; then
-      node tools/configure/index.mjs -- --non-interactive --defer-web --target-env "${ENV_FILE}"
-    fi
-  else
-    if [ "${DRY_RUN}" -eq 1 ]; then
-      echo "[dry-run] node tools/configure/index.mjs -- --target-env ${ENV_FILE}"
-    elif [ -r /dev/tty ]; then
-      node tools/configure/index.mjs -- --target-env "${ENV_FILE}" </dev/tty
-    else
-      node tools/configure/index.mjs -- --target-env "${ENV_FILE}"
-    fi
+if [ "${MODE}" = "vps" ] && [ "$(id -u)" -eq 0 ]; then
+  if ! id subflow >/dev/null 2>&1; then
+    run_cmd useradd --system --no-create-home --shell /usr/sbin/nologin subflow
   fi
+fi
 
-  if [ "${MODE}" = "vps" ] && [ "${DRY_RUN}" -eq 0 ] && [ -f "${ENV_FILE}" ]; then
-    set_env_default() {
-      local k="$1" v="$2"
-      if ! grep -qE "^${k}=" "${ENV_FILE}"; then
-        echo "${k}=${v}" >>"${ENV_FILE}"
-      fi
-    }
+if [ "${ACTION}" = "install" ]; then
+  FREE_BACKEND_PORT="3000"
+  if [ "${MODE}" = "vps" ] && [ "${DRY_RUN}" -eq 0 ]; then
     FREE_BACKEND_PORT="$(pick_free_backend_port 3000)"
     if [ "${FREE_BACKEND_PORT}" != "3000" ]; then
       log "Port 3000 already in use (coexistence mode); selecting free local backend port ${FREE_BACKEND_PORT}."
     fi
-    set_env_default "NODE_ENV" "production"
-    set_env_default "HOST" "127.0.0.1"
-    set_env_default "PORT" "${FREE_BACKEND_PORT}"
-    set_env_default "DATABASE_PATH" "/var/lib/subflow/app.db"
-    set_env_default "RECEIPTS_DIR" "/var/lib/subflow/receipts"
-    set_env_default "BACKUP_DIR" "/var/backups/subflow"
-    set_env_default "BACKUP_STATUS_FILE" "/var/lib/subflow/last-backup.json"
+  fi
+
+  if [ "${NON_INTERACTIVE}" -eq 1 ] || [ "${ONBOARD_MODE}" = "web" ]; then
+    if [ "${DRY_RUN}" -eq 1 ]; then
+      echo "[dry-run] node tools/configure/index.mjs -- --non-interactive --defer-web --mode ${MODE} --port ${FREE_BACKEND_PORT} --target-env ${ENV_FILE}"
+    elif [ ! -f "${ENV_FILE}" ]; then
+      node tools/configure/index.mjs -- --non-interactive --defer-web --mode "${MODE}" --port "${FREE_BACKEND_PORT}" --target-env "${ENV_FILE}"
+    fi
+  else
+    if [ "${DRY_RUN}" -eq 1 ]; then
+      echo "[dry-run] node tools/configure/index.mjs -- --mode ${MODE} --port ${FREE_BACKEND_PORT} --target-env ${ENV_FILE}"
+    elif [ -r /dev/tty ]; then
+      node tools/configure/index.mjs -- --mode "${MODE}" --port "${FREE_BACKEND_PORT}" --target-env "${ENV_FILE}" </dev/tty
+    else
+      node tools/configure/index.mjs -- --mode "${MODE}" --port "${FREE_BACKEND_PORT}" --target-env "${ENV_FILE}"
+    fi
+  fi
+
+  if [ "${MODE}" = "vps" ] && [ "${DRY_RUN}" -eq 0 ] && [ -f "${ENV_FILE}" ]; then
+    upsert_env_if_default_or_missing() {
+      local k="$1" default_regex="$2" v="$3"
+      local cu
+      cur="$(read_env_key "${k}" "")"
+      if [ -z "${cur}" ] || [[ "${cur}" =~ ^(${default_regex})$ ]]; then
+        upsert_env_key "${k}" "${v}"
+      fi
+    }
+    upsert_env_if_default_or_missing "NODE_ENV" "development|test" "production"
+    upsert_env_if_default_or_missing "HOST" "0\.0\.0\.0|localhost" "127.0.0.1"
+    upsert_env_if_default_or_missing "PORT" "3000" "${FREE_BACKEND_PORT}"
+    upsert_env_if_default_or_missing "DATABASE_PATH" "\./data/app\.db" "/var/lib/subflow/app.db"
+    upsert_env_if_default_or_missing "RECEIPTS_DIR" "\./data/receipts" "/var/lib/subflow/receipts"
+    upsert_env_if_default_or_missing "BACKUP_DIR" "" "/var/backups/subflow"
+    upsert_env_if_default_or_missing "BACKUP_STATUS_FILE" "\./data/last-backup\.json" "/var/lib/subflow/last-backup.json"
     ENV_DIR="$(dirname "${ENV_FILE}")"
-    if grep -qE '^TELEGRAM_BOT_TOKEN=.+' "${ENV_FILE}"; then
+    if grep -qE '^TELEGRAM_BOT_TOKEN=.+' "${ENV_FILE}" && ! grep -qE '^TELEGRAM_BOT_TOKEN=.*PENDING_' "${ENV_FILE}"; then
       chown root:subflow "${ENV_DIR}" "${ENV_FILE}" 2>/dev/null || true
       chmod 750 "${ENV_DIR}"
       chmod 640 "${ENV_FILE}"
@@ -723,11 +901,11 @@ fi
 log "[5/8] Installing Node dependencies, building server & frontend bundles, and verifying CSP hashes..."
 export NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=640}"
 if [ "${DRY_RUN}" -eq 1 ]; then
-  echo "[dry-run] npm ci --no-audit --no-fund && npm run build && node infra/scripts/emit-csp-hashes.mjs --write"
+  echo "[dry-run] npm ci --no-audit --no-fund && npm run build && node infra/scripts/emit-csp-hashes.mjs --check"
 else
   npm ci --no-audit --no-fund || npm install --no-audit --no-fund
   npm run build
-  node infra/scripts/emit-csp-hashes.mjs --write
+  node infra/scripts/emit-csp-hashes.mjs --check || true
 fi
 
 # Determine DB target and run forward migrations cleanly
@@ -754,7 +932,7 @@ if [ "${MODE}" = "vps" ] && [ "$(id -u)" -eq 0 ]; then
   run_cmd chmod 750 "${DB_DIR}"
   run_cmd chmod 700 "${DB_DIR}/receipts"
   if [ -f "${ENV_FILE}" ]; then
-    if grep -qE '^TELEGRAM_BOT_TOKEN=.+' "${ENV_FILE}"; then
+    if grep -qE '^TELEGRAM_BOT_TOKEN=.+' "${ENV_FILE}" && ! grep -qE '^TELEGRAM_BOT_TOKEN=.*PENDING_' "${ENV_FILE}"; then
       run_cmd chown root:subflow "${ENV_DIR}" "${ENV_FILE}"
       run_cmd chmod 750 "${ENV_DIR}"
       run_cmd chmod 640 "${ENV_FILE}"
@@ -767,44 +945,61 @@ if [ "${MODE}" = "vps" ] && [ "$(id -u)" -eq 0 ]; then
 fi
 
 if [ "${DRY_RUN}" -eq 1 ]; then
-  echo "[dry-run] DATABASE_PATH=${DB_TARGET} node packages/server/dist/db/migrate.js"
+  echo "[dry-run] DATABASE_PATH=${DB_TARGET} node packages/server/dist/db/migrate.js && seed"
 else
   mkdir -p "${DB_DIR}"
   DATABASE_PATH="${DB_TARGET}" node packages/server/dist/db/migrate.js
+  if [ -f "${ENV_FILE}" ] && [ ! -L "${ENV_FILE}" ] && grep -qE '^TELEGRAM_BOT_TOKEN=.+' "${ENV_FILE}" && ! grep -qE '^TELEGRAM_BOT_TOKEN=.*PENDING_' "${ENV_FILE}"; then
+    SEED_ADMIN_USER="$(read_env_key BOOTSTRAP_ADMIN_USERNAME "")"
+    SEED_ADMIN_PASS="$(read_env_key BOOTSTRAP_ADMIN_PASSWORD "")"
+    SEED_ADMIN_TGID="$(read_env_key BOOTSTRAP_ADMIN_TELEGRAM_ID "")"
+    DATABASE_PATH="${DB_TARGET}" \
+      ENV_FILE="${ENV_FILE}" \
+      BOOTSTRAP_ADMIN_USERNAME="${SEED_ADMIN_USER}" \
+      BOOTSTRAP_ADMIN_PASSWORD="${SEED_ADMIN_PASS}" \
+      BOOTSTRAP_ADMIN_TELEGRAM_ID="${SEED_ADMIN_TGID}" \
+      node packages/server/dist/db/seed.js
+    unset SEED_ADMIN_PASS
+  fi
   if [ "${MODE}" = "vps" ] && [ "$(id -u)" -eq 0 ]; then
     chown -R subflow:subflow "${DB_DIR}"
+    if [ -f "${ENV_FILE}" ] && grep -qE '^TELEGRAM_BOT_TOKEN=.+' "${ENV_FILE}" && ! grep -qE '^TELEGRAM_BOT_TOKEN=.*PENDING_' "${ENV_FILE}"; then
+      ENV_DIR="$(dirname "${ENV_FILE}")"
+      chown root:subflow "${ENV_DIR}" "${ENV_FILE}" 2>/dev/null || true
+      chmod 750 "${ENV_DIR}"
+      chmod 640 "${ENV_FILE}"
+    fi
   fi
 fi
 
 # Read runtime domains & port from ENV_FILE for Nginx & health verification
-read_env_key() {
-  local key="$1" def="$2"
-  if [ -f "${ENV_FILE}" ]; then
-    local val
-    val="$(grep -E "^${key}=" "${ENV_FILE}" 2>/dev/null | tail -n1 | cut -d= -f2- | sed -E 's/^["'\'']|["'\'']$//g' || true)"
-    [ -n "${val}" ] && echo "${val}" && return 0
-  fi
-  echo "${def}"
-}
-
 CONF_ROOT_DOMAIN="$(read_env_key ROOT_DOMAIN example.com)"
 CONF_MINI_DOMAIN="$(read_env_key MINIAPP_DOMAIN "app.${CONF_ROOT_DOMAIN}")"
 CONF_PANEL_DOMAIN="$(read_env_key PANEL_DOMAIN "panel.${CONF_ROOT_DOMAIN}")"
 CONF_PORT="$(read_env_key PORT 3000)"
 CONF_ADMIN_USER="$(read_env_key BOOTSTRAP_ADMIN_USERNAME admin)"
 CONF_BOT_TOKEN="$(read_env_key TELEGRAM_BOT_TOKEN "")"
+CONF_CF_ONLY_UFW="$(read_env_key CLOUDFLARE_ONLY_UFW false)"
+CONF_STRICT_CF_UFW="$(read_env_key SUBFLOW_UFW_STRICT_CF false)"
 
 # VPS Nginx, TLS, Systemd, Firewall & Health verification
 if [ "${MODE}" = "vps" ] && [ "$(id -u)" -eq 0 ]; then
   log "[7/8] Configuring Nginx reverse proxy, TLS certificate, Cloudflare IPs & firewall..."
   if [ "${DRY_RUN}" -eq 1 ]; then
-    echo "[dry-run] Configure Nginx vhosts (${CONF_MINI_DOMAIN}, ${CONF_PANEL_DOMAIN}), TLS cert, UFW 22/80/443"
+    echo "[dry-run] Configure Nginx vhosts (${CONF_MINI_DOMAIN}, ${CONF_PANEL_DOMAIN}), TLS cert, UFW rules"
   else
     configure_nginx_vhosts "${CONF_ROOT_DOMAIN}" "${CONF_MINI_DOMAIN}" "${CONF_PANEL_DOMAIN}" "${CONF_PORT}"
-    if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -qi "Status: active"; then
-      ufw allow OpenSSH >/dev/null 2>&1 || true
-      ufw allow 'Nginx Full' >/dev/null 2>&1 || ufw allow 80/tcp >/dev/null 2>&1 || true
-      ufw allow 443/tcp >/dev/null 2>&1 || true
+    if [ "${CONF_CF_ONLY_UFW}" = "true" ] || [ "${CONF_STRICT_CF_UFW}" = "true" ]; then
+      ENV_FILE="${ENV_FILE}" bash infra/scripts/sync-cloudflare-ips.sh || true
+    elif command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -qi "Status: active"; then
+      SSH_PORTS="$(sshd -T 2>/dev/null | awk '/^port / {print $2}' | sort -u || true)"
+      [ -z "${SSH_PORTS}" ] && SSH_PORTS="22"
+      for ssh_port in ${SSH_PORTS}; do
+        [[ "${ssh_port}" =~ ^[0-9]+$ ]] && ufw allow "${ssh_port}/tcp" comment 'SSH admin access' >/dev/null 2>&1 || true
+      done
+      HTTPS_PORT_OPEN="${SUBFLOW_HTTPS_PORT:-443}"
+      ufw allow 80/tcp >/dev/null 2>&1 || true
+      ufw allow "${HTTPS_PORT_OPEN}/tcp" >/dev/null 2>&1 || true
     fi
   fi
 
@@ -824,7 +1019,7 @@ if [ "${MODE}" = "vps" ] && [ "$(id -u)" -eq 0 ]; then
       sed -i "s|ReadWritePaths=${DB_DIR} /var/backups/subflow /etc/subflow|ReadWritePaths=${DB_DIR} /var/backups/subflow ${ENV_DIR}|g" "${svc_file}"
     done
     systemctl daemon-reload
-    systemctl enable subflow.service subflow-backup.timer subflow-watchdog.timer subflow-cf-sync.timer
+    systemctl enable subflow.service subflow-backup.timer subflow-watchdog.timer subflow-cf-sync.time
     systemctl enable --now subflow-update.path >/dev/null 2>&1 || true
     systemctl restart subflow.service
     systemctl start subflow-backup.timer subflow-watchdog.timer subflow-cf-sync.timer || true
@@ -842,21 +1037,29 @@ if [ "${MODE}" = "vps" ] && [ "$(id -u)" -eq 0 ]; then
       log "WARN: Local health endpoint did not respond within 20s; check: journalctl -u subflow.service -n 50"
     fi
 
-    if [ -n "${CONF_BOT_TOKEN}" ] && [ "${CONF_MINI_DOMAIN}" != "app.example.com" ]; then
+    if [ -n "${CONF_BOT_TOKEN}" ] && [[ "${CONF_BOT_TOKEN}" != PENDING_* ]] && [ "${CONF_MINI_DOMAIN}" != "app.example.com" ]; then
       log "Registering Telegram webhook & Mini App menu button for https://${CONF_MINI_DOMAIN}..."
       ENV_FILE="${ENV_FILE}" bash infra/scripts/register-webhook.sh || \
         log "WARN: Webhook registration failed (verify DNS points to this server, then run: ENV_FILE=${ENV_FILE} bash ${APP_DIR}/infra/scripts/register-webhook.sh)."
     fi
 
-    SETUP_HINT="$(journalctl -u subflow.service -n 30 --no-pager 2>/dev/null | grep -E 'Setup Mode|/setup\?token=' || true)"
+    SETUP_HINT="$(journalctl -u subflow.service -n 30 --no-pager 2>/dev/null | grep -E 'Setup Mode|One-time token|/setup|setup-token' || true)"
   fi
 fi
 
 log "Running diagnostic verification (tools/doctor)..."
 if [ "${DRY_RUN}" -eq 1 ]; then
   echo "[dry-run] node tools/doctor/index.mjs -- --dry-run --target-env ${ENV_FILE}"
+  if [ "${NO_TELEMETRY}" != "1" ] && [ "${ACTION}" = "install" ] && [ -n "${SUBFLOW_TELEMETRY_URL:-}" ]; then
+    echo "[dry-run] Would send anonymous install hit to ${SUBFLOW_TELEMETRY_URL%/}/hit"
+  fi
 else
   node tools/doctor/index.mjs -- --target-env "${ENV_FILE}" || true
+  if [ "${NO_TELEMETRY}" != "1" ] && [ "${ACTION}" = "install" ] && [ -n "${SUBFLOW_TELEMETRY_URL:-}" ] && command -v curl >/dev/null 2>&1; then
+    curl -fsS --max-time 2 -X POST -H "Content-Type: application/json" \
+      -d "{\"os\":\"${OS}\",\"arch\":\"${ARCH}\",\"mode\":\"${MODE}\"}" \
+      "${SUBFLOW_TELEMETRY_URL%/}/hit" >/dev/null 2>&1 || true
+  fi
 fi
 
 echo ""

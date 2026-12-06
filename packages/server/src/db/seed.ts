@@ -1,7 +1,39 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
 import { count } from 'drizzle-orm';
 import { hashPassword } from '../core/security/crypto.js';
 import { openDatabase, type AppDatabase } from './index.js';
 import { adminUsers, settings } from './schema.js';
+
+export function scrubEnvKeysIfWritable(envFilePath: string | undefined, keys: string[]): void {
+  if (!envFilePath || keys.length === 0 || !fs.existsSync(envFilePath)) return;
+  try {
+    const raw = fs.readFileSync(envFilePath, 'utf8');
+    const removeSet = new Set(keys);
+    let changed = false;
+    const kept = raw.split(/\r?\n/).filter((line) => {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) return true;
+      const eq = trimmed.indexOf('=');
+      if (eq <= 0) return true;
+      const k = trimmed.slice(0, eq).trim();
+      if (removeSet.has(k)) {
+        changed = true;
+        return false;
+      }
+      return true;
+    });
+    if (!changed) return;
+    const tmpPath = `${envFilePath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+    fs.writeFileSync(tmpPath, `${kept.join('\n').replace(/\n*$/, '\n')}`, {
+      mode: 0o600,
+      encoding: 'utf8',
+    });
+    fs.renameSync(tmpPath, envFilePath);
+  } catch {
+    // Ignore permission errors when running as unprivileged service user after hardening
+  }
+}
 
 export interface SeedOptions {
   bootstrapAdminUsername?: string;
@@ -9,6 +41,10 @@ export interface SeedOptions {
   bootstrapAdminTelegramId?: number;
   adminIds?: number[];
   supportContact?: string;
+  appName?: string;
+  appTitle?: string;
+  usernamePrefix?: string;
+  defaultLocale?: string;
 }
 
 export { hashPassword };
@@ -22,6 +58,11 @@ export const DEFAULT_SETTINGS: Record<string, unknown> = {
   referral_commission_percent: 20,
   brand_name: 'SubFlow',
   brand_title: 'پنل مدیریت SubFlow',
+  miniapp_hero_subtitle: '',
+  brand_accent_color: '',
+  currency_label: 'تومان',
+  wallet_topup_presets: [100000, 200000, 500000, 1000000],
+  wallet_min_topup_toman: 10000,
   admin_locale: 'fa-IR',
   username_prefix: '',
   trial_provider_key: '',
@@ -46,6 +87,7 @@ export const DEFAULT_SETTINGS: Record<string, unknown> = {
     referral_message:
       'با دعوت دوستان خود از طریق لینک اختصاصی زیر، {percent}٪ از هر پرداخت آن‌ها به عنوان پاداش به کیف پول شما واریز می‌شود.',
     shop_button_label: 'فروشگاه SubFlow',
+    menu_button_label: '',
     menu_buy: 'خرید اشتراک',
     menu_renew: 'تمدید اشتراک',
     menu_wallet: 'کیف پول',
@@ -59,35 +101,35 @@ export const DEFAULT_SETTINGS: Record<string, unknown> = {
   },
   bot_button_emoji_ids: {},
   happ_apps: {
-    android: { label: 'Android (Happ)', deliveryType: 'url', url: '', note: 'نسخه اندروید Happ' },
-    ios: { label: 'iOS (Happ)', deliveryType: 'url', url: '', note: 'نسخه آیفون و آیپد Happ' },
-    windows: { label: 'Windows (Happ)', deliveryType: 'url', url: '', note: 'نسخه ویندوز Happ' },
-    macos: { label: 'macOS (Happ)', deliveryType: 'url', url: '', note: 'نسخه مک Happ' },
-    linux: { label: 'Linux (Happ)', deliveryType: 'url', url: '', note: 'نسخه لینوکس Happ' },
+    android: { label: 'Android Client', deliveryType: 'url', url: '', note: 'نسخه پیشنهادی اندروید' },
+    ios: { label: 'iOS Client', deliveryType: 'url', url: '', note: 'نسخه پیشنهادی آیفون و آیپد' },
+    windows: { label: 'Windows Client', deliveryType: 'url', url: '', note: 'نسخه پیشنهادی ویندوز' },
+    macos: { label: 'macOS Client', deliveryType: 'url', url: '', note: 'نسخه پیشنهادی مک' },
+    linux: { label: 'Linux Client', deliveryType: 'url', url: '', note: 'نسخه پیشنهادی لینوکس' },
   },
   connection_guides: {
     android: {
       title: 'راهنمای اتصال اندروید',
       steps: [
-        'اپلیکیشن Happ را از بخش اپلیکیشن‌ها نصب کنید.',
+        'اپلیکیشن اتصال را از بخش اپلیکیشن‌ها نصب کنید.',
         'لینک اشتراک خود را کپی کنید.',
-        'در برنامه Happ گزینه افزودن اشتراک (Import from Clipboard) را بزنید.',
+        'در برنامه گزینه افزودن اشتراک (Import from Clipboard) را بزنید.',
         'سرور را انتخاب و دکمه اتصال را لمس کنید.',
       ],
     },
     ios: {
       title: 'راهنمای اتصال آیفون (iOS)',
       steps: [
-        'اپلیکیشن Happ را از App Store نصب کنید.',
+        'اپلیکیشن اتصال را از App Store یا بخش اپلیکیشن‌ها نصب کنید.',
         'لینک اشتراک را کپی کنید.',
-        'در برنامه Happ روی آیکون + بزنید و Paste را انتخاب کنید.',
+        'در برنامه روی آیکون + بزنید و Paste / Import را انتخاب کنید.',
         'درخواست افزودن VPN را تایید و متصل شوید.',
       ],
     },
     windows: {
       title: 'راهنمای اتصال ویندوز',
       steps: [
-        'نسخه ویندوز Happ را دانلود و اجرا کنید.',
+        'نسخه ویندوز اپلیکیشن اتصال را دانلود و اجرا کنید.',
         'لینک اشتراک را کپی کرده و در برنامه Import کنید.',
         'حالت اتصال را انتخاب و دکمه Connect را بزنید.',
       ],
@@ -95,7 +137,7 @@ export const DEFAULT_SETTINGS: Record<string, unknown> = {
     macos: {
       title: 'راهنمای اتصال macOS',
       steps: [
-        'نسخه مک Happ را نصب و باز کنید.',
+        'نسخه مک اپلیکیشن اتصال را نصب و باز کنید.',
         'لینک اشتراک خود را در بخش Subscriptions اضافه کنید.',
         'پروفایل را بروزرسانی کرده و متصل شوید.',
       ],
@@ -113,8 +155,34 @@ export const DEFAULT_SETTINGS: Record<string, unknown> = {
 
 export function seedDatabase(db: AppDatabase, opts: SeedOptions = {}): void {
   const now = Date.now();
+  const resolvedBrandName = opts.appName?.trim() || 'SubFlow';
+  const resolvedLocale = opts.defaultLocale?.toLowerCase().startsWith('en') ? 'en-US' : 'fa-IR';
+  const rawTitle = opts.appTitle?.trim();
+  const isGenericTitle =
+    !rawTitle ||
+    rawTitle === 'SubFlow Admin Panel' ||
+    rawTitle === `${resolvedBrandName} Admin Panel`;
+  const resolvedBrandTitle = !isGenericTitle
+    ? rawTitle
+    : resolvedLocale === 'en-US'
+      ? `${resolvedBrandName} Admin Panel`
+      : `پنل مدیریت ${resolvedBrandName}`;
+  const defaultBotTexts = DEFAULT_SETTINGS.bot_texts as Record<string, string>;
+  const resolvedBotTexts = {
+    ...defaultBotTexts,
+    welcome: `به پنل کاربری ${resolvedBrandName} خوش آمدید. از منوی زیر گزینه مورد نظر را انتخاب کنید.`,
+    shop_button_label: `فروشگاه ${resolvedBrandName}`,
+    menu_button_label: `فروشگاه ${resolvedBrandName}`,
+  };
+  const resolvedPrefix = opts.usernamePrefix?.trim().toLowerCase() ?? '';
+
   const initialSettings: Record<string, unknown> = {
     ...DEFAULT_SETTINGS,
+    brand_name: resolvedBrandName,
+    brand_title: resolvedBrandTitle,
+    admin_locale: resolvedLocale,
+    username_prefix: resolvedPrefix,
+    bot_texts: resolvedBotTexts,
     ...(opts.supportContact?.trim() ? { support_telegram: opts.supportContact.trim() } : {}),
     ...(opts.adminIds && opts.adminIds.length > 0 ? { admin_notify_chat_ids: opts.adminIds } : {}),
   };
@@ -154,11 +222,25 @@ if (
   const conn = openDatabase(dbPath);
   try {
     const tgIdRaw = process.env.BOOTSTRAP_ADMIN_TELEGRAM_ID;
+    const adminIdsParsed = (process.env.ADMIN_IDS || '')
+      .split(/[\s,]+/)
+      .map((s) => Number(s.trim()))
+      .filter((n) => Number.isSafeInteger(n) && n > 0);
     seedDatabase(conn.db, {
       bootstrapAdminUsername: process.env.BOOTSTRAP_ADMIN_USERNAME || undefined,
       bootstrapAdminPassword: process.env.BOOTSTRAP_ADMIN_PASSWORD || undefined,
       bootstrapAdminTelegramId: tgIdRaw ? Number(tgIdRaw) : undefined,
+      adminIds: adminIdsParsed.length > 0 ? adminIdsParsed : undefined,
+      supportContact: process.env.SUPPORT_CONTACT || undefined,
+      appName: process.env.APP_NAME || undefined,
+      appTitle: process.env.APP_TITLE || undefined,
+      usernamePrefix: process.env.USERNAME_PREFIX || undefined,
+      defaultLocale: process.env.DEFAULT_LOCALE || undefined,
     });
+    if (process.env.BOOTSTRAP_ADMIN_PASSWORD) {
+      scrubEnvKeysIfWritable(process.env.ENV_FILE, ['BOOTSTRAP_ADMIN_PASSWORD']);
+      delete process.env.BOOTSTRAP_ADMIN_PASSWORD;
+    }
     process.stdout.write(`${JSON.stringify({ event: 'seed_complete', dbPath })}\n`);
   } finally {
     conn.close();

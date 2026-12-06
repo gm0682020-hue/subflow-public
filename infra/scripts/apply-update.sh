@@ -4,6 +4,7 @@ set -euo pipefail
 APP_DIR="${APP_DIR:-/opt/subflow}"
 DB_DIR="${DB_DIR:-/var/lib/subflow}"
 ENV_FILE="${ENV_FILE:-/etc/subflow/.env}"
+SERVICE_USER="${SERVICE_USER:-subflow}"
 REQ_FILE="${DB_DIR}/update-request.json"
 STATUS_FILE="${DB_DIR}/update-status.json"
 
@@ -12,17 +13,28 @@ STATUS_FILE="${DB_DIR}/update-status.json"
 write_status() {
   local state="$1"
   local message="$2"
-  local tmp_file="${STATUS_FILE}.tmp"
-  node -e '
+  local writer_js='
     const fs = require("node:fs");
+    const path = require("node:path");
+    const crypto = require("node:crypto");
     const [out, state, message] = process.argv.slice(1);
-    fs.writeFileSync(out, JSON.stringify({ state, message, updatedAt: Date.now() }, null, 2) + "\n");
-  ' "${tmp_file}" "${state}" "${message}"
-  mv -f "${tmp_file}" "${STATUS_FILE}"
-  chown subflow:subflow "${STATUS_FILE}" 2>/dev/null || true
+    const tmp = path.join(path.dirname(out), `.update-status.${crypto.randomBytes(6).toString("hex")}.tmp`);
+    const payload = JSON.stringify({ state, message, updatedAt: Date.now() }, null, 2) + "\n";
+    fs.writeFileSync(tmp, payload, { flag: "wx", mode: 0o644, encoding: "utf8" });
+    fs.renameSync(tmp, out);
+  '
+  if [ "$(id -u)" -eq 0 ] && id "${SERVICE_USER}" >/dev/null 2>&1; then
+    runuser -u "${SERVICE_USER}" -- node -e "${writer_js}" "${STATUS_FILE}" "${state}" "${message}"
+  else
+    node -e "${writer_js}" "${STATUS_FILE}" "${state}" "${message}"
+  fi
 }
 
-rm -f "${REQ_FILE}"
+if [ "$(id -u)" -eq 0 ] && id "${SERVICE_USER}" >/dev/null 2>&1; then
+  runuser -u "${SERVICE_USER}" -- rm -f "${REQ_FILE}"
+else
+  rm -f "${REQ_FILE}"
+fi
 write_status "running" "در حال دریافت به‌روزرسانی، بکاپ دیتابیس و بیلد نسخه جدید..."
 
 cd "${APP_DIR}"

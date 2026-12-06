@@ -1,6 +1,6 @@
 # SubFlow Web Admin Control Panel Guide (`docs/ADMIN_GUIDE.md`)
 
-> **Language / زبان:** **English** | [**🇮🇷 راهنمای فارسی (ADMIN_GUIDE.fa.md)**](./ADMIN_GUIDE.fa.md)
+> **Language / زبان:** **English** | [**🇮🇷 راهنمای فارسی (fa/ADMIN_GUIDE.fa.md)**](./fa/ADMIN_GUIDE.fa.md)
 
 This guide covers every section of the SubFlow Web Admin Panel (`panel.example.com`) and Telegram command center (`/admin`). A searchable live version is also built into the **Docs & Guide** tab inside the panel.
 

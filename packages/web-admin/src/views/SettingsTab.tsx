@@ -277,6 +277,26 @@ export function SettingsTab(props: {
                   }
                 />
               </Field>
+              <Field label={uiCopy.settings.telegramMenuButtonLabel} tip={uiCopy.settings.telegramMenuButtonTip}>
+                <input
+                  type="text"
+                  class="input"
+                  placeholder={uiCopy.settings.botMenuItems[0]?.example ?? ''}
+                  value={String(
+                    ((settingsObj.bot_texts as Record<string, string>) ?? {}).menu_button_label ?? '',
+                  )}
+                  onInput={(e) => {
+                    const bt = (settingsObj.bot_texts as Record<string, string>) ?? {};
+                    props.onChangeSettings({
+                      ...settingsObj,
+                      bot_texts: {
+                        ...bt,
+                        menu_button_label: (e.target as HTMLInputElement).value,
+                      },
+                    });
+                  }}
+                />
+              </Field>
               <Field label={uiCopy.settings.usernamePrefixLabel} tip={uiCopy.settings.usernamePrefixTip}>
                 <input
                   type="text"
@@ -335,6 +355,88 @@ export function SettingsTab(props: {
                   <option value="en">{uiCopy.settings.adminLangEn}</option>
                 </select>
               </Field>
+              <Field label={uiCopy.settings.heroSubtitleLabel}>
+                <input
+                  type="text"
+                  class="input"
+                  value={String(settingsObj.miniapp_hero_subtitle ?? '')}
+                  onInput={(e) =>
+                    props.onChangeSettings({
+                      ...settingsObj,
+                      miniapp_hero_subtitle: (e.target as HTMLInputElement).value,
+                    })
+                  }
+                />
+              </Field>
+              <Field label={uiCopy.settings.brandAccentColorLabel}>
+                <input
+                  type="text"
+                  class="input ltr-code"
+                  dir="ltr"
+                  placeholder="#0f766e"
+                  value={String(settingsObj.brand_accent_color ?? '')}
+                  onInput={(e) =>
+                    props.onChangeSettings({
+                      ...settingsObj,
+                      brand_accent_color: (e.target as HTMLInputElement).value,
+                    })
+                  }
+                />
+              </Field>
+              <Field label={uiCopy.settings.currencyLabelText}>
+                <input
+                  type="text"
+                  class="input"
+                  value={String(settingsObj.currency_label ?? uiCopy.toman)}
+                  onInput={(e) =>
+                    props.onChangeSettings({
+                      ...settingsObj,
+                      currency_label: (e.target as HTMLInputElement).value,
+                    })
+                  }
+                />
+              </Field>
+              <Field label={uiCopy.settings.walletMinTopupLabel}>
+                <input
+                  type="number"
+                  class="input num"
+                  min={1000}
+                  step={1000}
+                  value={Number(settingsObj.wallet_min_topup_toman ?? 10000)}
+                  onInput={(e) =>
+                    props.onChangeSettings({
+                      ...settingsObj,
+                      wallet_min_topup_toman: Math.max(
+                        1000,
+                        Number((e.target as HTMLInputElement).value) || 10000,
+                      ),
+                    })
+                  }
+                />
+              </Field>
+              <Field label={uiCopy.settings.walletTopupPresetsLabel}>
+                <input
+                  type="text"
+                  class="input ltr-code"
+                  dir="ltr"
+                  placeholder="100000,200000,500000,1000000"
+                  value={
+                    Array.isArray(settingsObj.wallet_topup_presets)
+                      ? (settingsObj.wallet_topup_presets as number[]).join(',')
+                      : '100000,200000,500000,1000000'
+                  }
+                  onInput={(e) => {
+                    const parsed = (e.target as HTMLInputElement).value
+                      .split(/[\s,]+/)
+                      .map((x) => Number(x.trim()))
+                      .filter((n) => Number.isInteger(n) && n >= 1000);
+                    props.onChangeSettings({
+                      ...settingsObj,
+                      wallet_topup_presets: parsed.length > 0 ? parsed.slice(0, 8) : [100000],
+                    });
+                  }}
+                />
+              </Field>
             </div>
             <div class="row-wrap">
               <button
@@ -348,9 +450,25 @@ export function SettingsTab(props: {
                       const res = await adminApi.updateSettings({
                         brand_name: String(settingsObj.brand_name ?? ''),
                         brand_title: String(settingsObj.brand_title ?? ''),
+                        miniapp_hero_subtitle: String(settingsObj.miniapp_hero_subtitle ?? ''),
+                        brand_accent_color: String(settingsObj.brand_accent_color ?? ''),
+                        currency_label: String(settingsObj.currency_label ?? uiCopy.toman) || uiCopy.toman,
+                        wallet_min_topup_toman: Math.max(
+                          1000,
+                          Number(settingsObj.wallet_min_topup_toman ?? 10000) || 10000,
+                        ),
+                        wallet_topup_presets: Array.isArray(settingsObj.wallet_topup_presets)
+                          ? settingsObj.wallet_topup_presets
+                          : [100000, 200000, 500000, 1000000],
                         admin_locale: isEnglishLocale(String(settingsObj.admin_locale ?? uiCopy.locale))
                           ? 'en'
                           : 'fa',
+                        bot_texts: {
+                          ...((settingsObj.bot_texts as Record<string, unknown>) ?? {}),
+                          menu_button_label: String(
+                            ((settingsObj.bot_texts as Record<string, unknown>) ?? {}).menu_button_label ?? '',
+                          ),
+                        },
                         username_prefix: String(settingsObj.username_prefix ?? ''),
                         support_telegram: String(settingsObj.support_telegram ?? ''),
                         cooperation_telegram: String(settingsObj.cooperation_telegram ?? ''),
@@ -408,6 +526,15 @@ export function SettingsTab(props: {
                     {props.updateStatus.updaterMode === 'systemd_path'
                       ? uiCopy.settings.updaterModeSystemd
                       : uiCopy.settings.updaterModeCli}
+                  </strong>
+                </div>
+                <div class="card stack-xs">
+                  <span class="muted">{uiCopy.settings.trackedInstallsLabel}</span>
+                  <strong class="num">
+                    {props.updateStatus.totalInstalls !== null &&
+                    props.updateStatus.totalInstalls !== undefined
+                      ? fmtNum(props.updateStatus.totalInstalls, loc)
+                      : '-'}
                   </strong>
                 </div>
               </div>
@@ -1620,6 +1747,47 @@ export function SettingsTab(props: {
                     </Field>
                   ))}
                 </div>
+                <strong>{uiCopy.settings.botButtonEmojisTitle}</strong>
+                <span class="muted">{uiCopy.settings.botButtonEmojisHint}</span>
+                {(() => {
+                  const emojiIds =
+                    (settingsObj.bot_button_emoji_ids as Record<string, string>) ?? {};
+                  const emojiKeys = [
+                    'buy',
+                    'renew',
+                    'wallet',
+                    'subscriptions',
+                    'trial',
+                    'guides',
+                    'apps',
+                    'support',
+                    'cooperation',
+                    'referral',
+                  ] as const;
+                  return (
+                    <div class="grid">
+                      {emojiKeys.map((ek) => (
+                        <Field key={ek} label={ek}>
+                          <input
+                            class="input ltr-code"
+                            dir="ltr"
+                            placeholder="5368324170671202286"
+                            value={emojiIds[ek] ?? ''}
+                            onInput={(e) =>
+                              props.onChangeSettings({
+                                ...settingsObj,
+                                bot_button_emoji_ids: {
+                                  ...emojiIds,
+                                  [ek]: (e.target as HTMLInputElement).value.trim(),
+                                },
+                              })
+                            }
+                          />
+                        </Field>
+                      ))}
+                    </div>
+                  );
+                })()}
               </>
             );
           })()}

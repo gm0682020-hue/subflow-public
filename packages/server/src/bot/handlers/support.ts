@@ -57,10 +57,11 @@ export async function showReferralView(
       ? stats.customCommissionPercent
       : cfg.referral_commission_percent;
 
+  const inviteMessage = renderReferralInviteMessage(cfg.bot_texts.referral_message, effectivePercent);
   const lines = [
     `🎁 <b>دعوت دوستان و کسب درآمد</b>`,
     '',
-    renderReferralInviteMessage(cfg.bot_texts.referral_message, effectivePercent),
+    inviteMessage,
     '',
     `📊 <b>پورسانت فعلی:</b> ${effectivePercent}٪ از هر پرداخت دوست شما`,
     `👥 <b>تعداد دعوت‌های موفق:</b> ${stats.invitedCount} نفر`,
@@ -72,7 +73,7 @@ export async function showReferralView(
 
   const kb = new InlineKeyboard();
   if (resolvedUsername) {
-    const shareUrl = `https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent(cfg.bot_texts.referral_message)}`;
+    const shareUrl = `https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent(inviteMessage)}`;
     kb.url('📤 اشتراک‌گذاری لینک دعوت', shareUrl).row();
   }
   addStyledInlineButton(kb, '⬅️ بازگشت', 'nav:home');

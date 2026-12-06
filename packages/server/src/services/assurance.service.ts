@@ -13,7 +13,7 @@ const BACKOFF_SCHEDULE_MS = [60_000, 180_000, 600_000, 1_800_000, 3_600_000];
 
 export function isPermanentProvisionError(lastError: string | null | undefined): boolean {
   if (!lastError) return false;
-  return /UsernameTakenError|already exists|تکراری|نام کاربری|Product .* not found|Variant .* not found|Missing targetSubscriptionId|RenewalWarningRequired/i.test(
+  return /UsernameTakenError|AmbiguousRenewalError|already exists|تکراری|نام کاربری|Product .* not found|Variant .* not found|Missing targetSubscriptionId|RenewalWarningRequired|is not renewable|manual confirmation/i.test(
     lastError,
   );
 }

@@ -3,6 +3,7 @@ import {
   resolveEndpointPath,
   safeFetchWithRedirectGuard,
   sanitizeExtraHeaders,
+  type SafeProviderUrlOptions,
 } from '../http-helpers.js';
 import type { ExecuteEndpointResult } from '../custom-http/client.js';
 import {
@@ -107,6 +108,7 @@ export class SanaeiClient implements ISanaeiClient {
   private readonly apiToken?: string;
   private readonly username?: string;
   private readonly password?: string;
+  private readonly urlPolicy?: SafeProviderUrlOptions;
   private timeoutMs: number;
   private cookieJar = new Map<string, string>();
   private csrfToken?: string;
@@ -118,12 +120,14 @@ export class SanaeiClient implements ISanaeiClient {
     username?: string;
     password?: string;
     timeoutMs?: number;
+    urlPolicy?: SafeProviderUrlOptions;
   }) {
     this.baseUrl = normalizeSanaeiBaseUrl(opts.baseUrl);
     this.apiToken = opts.apiToken?.trim() || undefined;
     this.username = opts.username?.trim() || undefined;
     this.password = opts.password || undefined;
     this.timeoutMs = opts.timeoutMs ?? 15_000;
+    this.urlPolicy = opts.urlPolicy;
   }
 
   setTimeoutMs(ms: number): void {
@@ -161,14 +165,19 @@ export class SanaeiClient implements ISanaeiClient {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(new DOMException('Timeout', 'TimeoutError')), Math.min(this.timeoutMs, 6000));
     try {
-      const res = await fetch(`${this.baseUrl}/csrf-token`, {
-        method: 'GET',
-        headers: {
-          Accept: 'application/json',
-          Cookie: this.buildCookieHeader(),
+      const res = await safeFetchWithRedirectGuard(
+        `${this.baseUrl}/csrf-token`,
+        {
+          method: 'GET',
+          headers: {
+            Accept: 'application/json',
+            Cookie: this.buildCookieHeader(),
+          },
+          signal: ctrl.signal,
         },
-        signal: ctrl.signal,
-      });
+        3,
+        this.urlPolicy,
+      );
       this.captureCookies(res);
       if (!res.ok) return;
       const hdrTok = res.headers.get('x-csrf-token')?.trim();
@@ -227,19 +236,24 @@ export class SanaeiClient implements ISanaeiClient {
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(new DOMException('Timeout', 'TimeoutError')), this.timeoutMs);
       try {
-        const res = await fetch(`${this.baseUrl}${this.ep('login', '/login')}`, {
-          method: 'POST',
-          headers: {
-            Accept: 'application/json',
-            'Content-Type': 'application/json',
-            ...this.extraHeaders,
+        const res = await safeFetchWithRedirectGuard(
+          `${this.baseUrl}${this.ep('login', '/login')}`,
+          {
+            method: 'POST',
+            headers: {
+              Accept: 'application/json',
+              'Content-Type': 'application/json',
+              ...this.extraHeaders,
+            },
+            body: JSON.stringify({
+              username: this.username,
+              password: this.password,
+            }),
+            signal: ctrl.signal,
           },
-          body: JSON.stringify({
-            username: this.username,
-            password: this.password,
-          }),
-          signal: ctrl.signal,
-        });
+          3,
+          this.urlPolicy,
+        );
         this.captureCookies(res);
         const text = await res.text();
         let parsed: z.infer<typeof sanaeiEnvelopeSchema> | null = null;
@@ -293,12 +307,17 @@ export class SanaeiClient implements ISanaeiClient {
     let res: Response;
     let rawText: string;
     try {
-      res = await fetch(`${this.baseUrl}${apiPath}`, {
-        method,
-        headers,
-        body: opts?.body !== undefined ? JSON.stringify(opts.body) : undefined,
-        signal: ctrl.signal,
-      });
+      res = await safeFetchWithRedirectGuard(
+        `${this.baseUrl}${apiPath}`,
+        {
+          method,
+          headers,
+          body: opts?.body !== undefined ? JSON.stringify(opts.body) : undefined,
+          signal: ctrl.signal,
+        },
+        3,
+        this.urlPolicy,
+      );
       this.captureCookies(res);
       rawText = await res.text();
     } finally {
@@ -696,12 +715,17 @@ export class SanaeiClient implements ISanaeiClient {
     let res: Response;
     let rawText: string;
     try {
-      res = await safeFetchWithRedirectGuard(url.toString(), {
-        method: input.method,
-        headers,
-        body: encodedBody,
-        signal: ctrl.signal,
-      });
+      res = await safeFetchWithRedirectGuard(
+        url.toString(),
+        {
+          method: input.method,
+          headers,
+          body: encodedBody,
+          signal: ctrl.signal,
+        },
+        3,
+        this.urlPolicy,
+      );
       this.captureCookies(res);
       rawText = await res.text();
     } finally {

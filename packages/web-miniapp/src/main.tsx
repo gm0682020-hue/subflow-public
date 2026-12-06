@@ -9,6 +9,7 @@ interface TgWebApp {
   colorScheme?: 'light' | 'dark';
   ready?: () => void;
   expand?: () => void;
+  onEvent?: (eventType: string, cb: () => void) => void;
 }
 
 declare global {
@@ -74,21 +75,40 @@ async function bootstrap(): Promise<void> {
   root.innerHTML =
     '<div class="sk-wrap"><div class="sk-bar"></div><div class="sk-card"></div><div class="sk-grid"><div class="sk-btn"></div><div class="sk-btn"></div><div class="sk-btn"></div><div class="sk-btn"></div></div></div>';
 
+  const applyTheme = () => {
+    const isDark = tg?.colorScheme === 'dark' || detectDarkThemeFromHash(window.location.hash);
+    if (isDark) {
+      document.documentElement.dataset.theme = 'dark';
+    } else {
+      delete document.documentElement.dataset.theme;
+    }
+  };
+
   try {
     const payload = await miniappApi.authenticate(initData);
     setMemoryToken(payload.token);
     document.documentElement.dir = 'rtl';
     document.documentElement.lang = 'fa';
-    if (tg?.colorScheme === 'dark' || detectDarkThemeFromHash(window.location.hash)) {
-      document.documentElement.dataset.theme = 'dark';
-    }
+    applyTheme();
+    tg?.onEvent?.('themeChanged', applyTheme);
     notifyHostReady(tg);
     root.innerHTML = '';
     render(<App initialData={payload} />, root);
   } catch {
-    root.innerHTML = '';
+    applyTheme();
     notifyHostReady(tg);
-    // Keep screen blank on auth failure
+    root.innerHTML = '';
+    render(
+      <main class="shell">
+        <section class="card">
+          <div class="badge badge-err banner">Unable to connect. Please try again.</div>
+          <button type="button" class="btn btn-primary" onClick={() => void bootstrap()}>
+            Retry
+          </button>
+        </section>
+      </main>,
+      root,
+    );
   }
 }
 

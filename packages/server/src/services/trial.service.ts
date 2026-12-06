@@ -50,10 +50,9 @@ export class TrialService {
     }
 
     let providerKey =
-      (cfg.trial_policy_mode === 'choose_product' ? preferredProviderKey : undefined) ||
-      cfg.trial_provider_key.trim() ||
-      preferredProviderKey?.trim() ||
-      '';
+      cfg.trial_policy_mode === 'choose_product'
+        ? preferredProviderKey?.trim() || cfg.trial_provider_key.trim()
+        : cfg.trial_provider_key.trim();
     if (!providerKey) {
       const firstActivePanel = this.db
         .select({ key: providerInstances.instanceKey })

@@ -1,6 +1,6 @@
 # Networking, Firewall, TLS & Reverse Proxy Guide (`docs/NETWORKING.md`)
 
-> **Language / زبان:** **English** | [**🇮🇷 راهنمای فارسی (NETWORKING.fa.md)**](./NETWORKING.fa.md)
+> **Language / زبان:** **English** | [**🇮🇷 راهنمای فارسی (fa/NETWORKING.fa.md)**](./fa/NETWORKING.fa.md)
 
 SubFlow supports two production-hardened edge topologies behind Cloudflare:
 1. **Public VPS Origin (Nginx + Origin CA / Let's Encrypt + UFW Cloudflare Allowlist)**
@@ -20,7 +20,7 @@ SubFlow supports two production-hardened edge topologies behind Cloudflare:
 
 ### Firewall Examples
 
-- **Ubuntu UFW (Public VPS behind Cloudflare)**: Run `sudo bash infra/scripts/sync-cloudflare-ips.sh` (automatically keeps SSH `22/tcp` open, refreshes `/etc/nginx/conf.d/01-cloudflare-realip.inc`, and restricts `80,443/tcp` strictly to Cloudflare IPv4/IPv6 ranges).
+- **Ubuntu UFW (Public VPS behind Cloudflare)**: By default the installer preserves detected SSH ports and allows `80,443/tcp`. To lock `80,443/tcp` strictly to Cloudflare IPv4/IPv6 ranges, run `sudo CLOUDFLARE_ONLY_UFW=true bash infra/scripts/sync-cloudflare-ips.sh` (which also maintains `/etc/nginx/conf.d/01-cloudflare-realip.inc`).
 - **Windows Firewall (Local Tunnel)**: Keep inbound public traffic blocked; `cloudflared` initiates outbound-only encrypted QUIC/HTTP2 connections.
 
 ---
@@ -57,7 +57,7 @@ Run `./scripts/provision.sh` to generate domain-bound files into `infra/nginx/ge
 - `<miniapp-domain>.conf` — Serves `packages/web-miniapp/dist` with `.br`/`.gz` pre-compression, SHA-256 CSP (no `'unsafe-inline'`), and proxies `/api/miniapp/*` + `/wh/*`.
 - `<panel-domain>.conf` — Serves `packages/web-admin/dist`, applies strict `admin_login` (`5r/m`) rate limits, and proxies `/api/admin/*`, `/setup`, and `/api/setup/*`.
 
-If forwarding WebSocket / SSE / MCP streaming routes behind Nginx or Caddy:
+If forwarding WebSocket or SSE streaming routes behind Nginx or Caddy:
 ```nginx
 proxy_http_version 1.1;
 proxy_set_header Upgrade $http_upgrade;

@@ -414,7 +414,7 @@ export class PromoService {
       }
     }
 
-    if (promo.appliesToFlow !== 'all' && params.flow && promo.appliesToFlow !== params.flow) {
+    if (promo.appliesToFlow !== 'all' && (!params.flow || promo.appliesToFlow !== params.flow)) {
       throw new AppError(
         'PROMO_WRONG_FLOW',
         promo.appliesToFlow === 'new'
@@ -429,18 +429,23 @@ export class PromoService {
     }
 
     if (promo.firstOrderOnly === 1) {
-      const priorCompleted = dbHandle
+      const priorOrders = dbHandle
         .select({ total: count() })
         .from(orders)
         .where(
           and(
             eq(orders.userId, params.userId),
-            eq(orders.status, 'completed'),
+            inArray(orders.status, [
+              'completed',
+              'paid_provisioning',
+              'provisioning_in_progress',
+              'awaiting_receipt',
+            ]),
             inArray(orders.orderType, ['purchase', 'renew']),
           ),
         )
         .get();
-      if ((priorCompleted?.total ?? 0) > 0) {
+      if ((priorOrders?.total ?? 0) > 0) {
         throw new AppError('PROMO_FIRST_ORDER_ONLY', 'این کد تخفیف فقط مخصوص اولین خرید کاربران جدید است.', 400);
       }
     }
@@ -554,7 +559,12 @@ export class PromoService {
       .run();
   }
 
-  releaseReservationInTx(txDb: AppDatabase, orderId: number, reason: string): boolean {
+  private releaseByStatusInTx(
+    txDb: AppDatabase,
+    orderId: number,
+    fromStatuses: Array<'reserved' | 'redeemed'>,
+    reason: string,
+  ): boolean {
     const now = Date.now();
     const released = txDb
       .update(promoRedemptions)
@@ -566,7 +576,7 @@ export class PromoService {
       .where(
         and(
           eq(promoRedemptions.orderId, orderId),
-          eq(promoRedemptions.status, 'reserved'),
+          inArray(promoRedemptions.status, fromStatuses),
         ),
       )
       .returning()
@@ -586,5 +596,13 @@ export class PromoService {
       .run();
 
     return true;
+  }
+
+  releaseReservationInTx(txDb: AppDatabase, orderId: number, reason: string): boolean {
+    return this.releaseByStatusInTx(txDb, orderId, ['reserved'], reason);
+  }
+
+  releaseOnRefundInTx(txDb: AppDatabase, orderId: number, reason: string): boolean {
+    return this.releaseByStatusInTx(txDb, orderId, ['reserved', 'redeemed'], reason);
   }
 }

@@ -513,12 +513,14 @@ export function registerConversationAndMenuRouter(bot: Bot, deps: AppServices): 
       }
 
       if (state?.flow === 'topup_amount') {
+        const cfg = deps.settingsService.getAll();
+        const minTopup = cfg.wallet_min_topup_toman ?? 10_000;
         const amount = Number(normalizeDigits(rawText));
-        if (!Number.isInteger(amount) || amount < 10_000 || amount > 100_000_000) {
+        if (!Number.isInteger(amount) || amount < minTopup || amount > 100_000_000) {
           const kb = new InlineKeyboard();
           addStyledInlineButton(kb, '⬅️ بازگشت', 'wallet:topup');
           await ctx.reply(
-            'لطفاً مبلغ معتبر بین ۱۰٬۰۰۰ تا ۱۰۰٬۰۰۰٬۰۰۰ تومان وارد کنید:',
+            `لطفاً مبلغ معتبر بین ${minTopup.toLocaleString('fa-IR')} تا ۱۰۰٬۰۰۰٬۰۰۰ تومان وارد کنید:`,
             { reply_markup: kb },
           );
           return;
@@ -739,10 +741,24 @@ export function registerConversationAndMenuRouter(bot: Bot, deps: AppServices): 
       }
     }
 
-    const matchesLabel = (custom: string, fallback: string) =>
-      norm === normalizePersianMenuText(custom) || norm === normalizePersianMenuText(fallback);
+    const actionOrder: Array<keyof typeof MENU_LABELS> = [
+      'BUY',
+      'RENEW',
+      'WALLET',
+      'MY_SUBS',
+      'TRIAL',
+      'GUIDE',
+      'APPS',
+      'SUPPORT',
+      'COOPERATION',
+      'REFERRAL',
+    ];
+    // Evaluate all configured activeLabels first so customized/swapped menu labels never collide with defaults
+    const resolvedAction =
+      actionOrder.find((k) => norm === normalizePersianMenuText(activeLabels[k])) ??
+      actionOrder.find((k) => norm === normalizePersianMenuText(MENU_LABELS[k]));
 
-    if (matchesLabel(activeLabels.BUY, MENU_LABELS.BUY)) {
+    if (resolvedAction === 'BUY') {
       await showBuyProducts(
         (text, kb) => ctx.reply(text, kb ? { reply_markup: kb } : undefined),
         deps,
@@ -750,7 +766,7 @@ export function registerConversationAndMenuRouter(bot: Bot, deps: AppServices): 
       return;
     }
 
-    if (matchesLabel(activeLabels.RENEW, MENU_LABELS.RENEW)) {
+    if (resolvedAction === 'RENEW') {
       await showRenewSubscriptions(
         user.id,
         (text, kb) => ctx.reply(text, kb ? { reply_markup: kb } : undefined),
@@ -759,7 +775,7 @@ export function registerConversationAndMenuRouter(bot: Bot, deps: AppServices): 
       return;
     }
 
-    if (matchesLabel(activeLabels.WALLET, MENU_LABELS.WALLET)) {
+    if (resolvedAction === 'WALLET') {
       await showWalletView(
         user.id,
         (text, kb) => ctx.reply(text, { parse_mode: 'HTML', ...(kb ? { reply_markup: kb } : {}) }),
@@ -768,7 +784,7 @@ export function registerConversationAndMenuRouter(bot: Bot, deps: AppServices): 
       return;
     }
 
-    if (matchesLabel(activeLabels.MY_SUBS, MENU_LABELS.MY_SUBS)) {
+    if (resolvedAction === 'MY_SUBS') {
       await showSubscriptionsView(
         user.id,
         (text, kb) => ctx.reply(text, { parse_mode: 'HTML', ...(kb ? { reply_markup: kb } : {}) }),
@@ -777,7 +793,7 @@ export function registerConversationAndMenuRouter(bot: Bot, deps: AppServices): 
       return;
     }
 
-    if (matchesLabel(activeLabels.TRIAL, MENU_LABELS.TRIAL)) {
+    if (resolvedAction === 'TRIAL') {
       await handleTrialClaim(
         user.id,
         (text, kb) => ctx.reply(text, kb ? { reply_markup: kb } : undefined),
@@ -786,17 +802,17 @@ export function registerConversationAndMenuRouter(bot: Bot, deps: AppServices): 
       return;
     }
 
-    if (matchesLabel(activeLabels.GUIDE, MENU_LABELS.GUIDE)) {
+    if (resolvedAction === 'GUIDE') {
       await showGuidesOsPrompt((text, kb) => ctx.reply(text, { reply_markup: kb }));
       return;
     }
 
-    if (matchesLabel(activeLabels.APPS, MENU_LABELS.APPS)) {
+    if (resolvedAction === 'APPS') {
       await showAppsOsPrompt((text, kb) => ctx.reply(text, { reply_markup: kb }));
       return;
     }
 
-    if (matchesLabel(activeLabels.SUPPORT, MENU_LABELS.SUPPORT)) {
+    if (resolvedAction === 'SUPPORT') {
       await showSupportView(
         (text, kb) => ctx.reply(text, kb ? { reply_markup: kb } : undefined),
         deps,
@@ -805,7 +821,7 @@ export function registerConversationAndMenuRouter(bot: Bot, deps: AppServices): 
       return;
     }
 
-    if (matchesLabel(activeLabels.COOPERATION, MENU_LABELS.COOPERATION)) {
+    if (resolvedAction === 'COOPERATION') {
       await showSupportView(
         (text, kb) => ctx.reply(text, kb ? { reply_markup: kb } : undefined),
         deps,
@@ -814,7 +830,7 @@ export function registerConversationAndMenuRouter(bot: Bot, deps: AppServices): 
       return;
     }
 
-    if (matchesLabel(activeLabels.REFERRAL, MENU_LABELS.REFERRAL)) {
+    if (resolvedAction === 'REFERRAL') {
       await showReferralView(
         user.id,
         (text, kb) => ctx.reply(text, { parse_mode: 'HTML', ...(kb ? { reply_markup: kb } : {}) }),

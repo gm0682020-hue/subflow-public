@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "label": "installs",
+  "message": "0",
+  "color": "0f766e",
+  "namedLogo": "github",
+  "stats": {
+    "releaseDownloads": 0,
+    "cumulativeClones": 0,
+    "cumulativeUniqueClones": 0,
+    "installerHits": 0,
+    "totalTrackedInstalls": 0,
+    "dailyClones": {},
+    "updatedAt": "2026-12-06T00:00:00.000Z"
+  }
+}

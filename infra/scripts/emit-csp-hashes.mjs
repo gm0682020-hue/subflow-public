@@ -6,6 +6,11 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const CHECK_ONLY = process.argv.includes('--check');
+const TARGET_FLAG_IDX = process.argv.indexOf('--target');
+const TARGET_NGINX_CONF =
+  TARGET_FLAG_IDX !== -1 && process.argv[TARGET_FLAG_IDX + 1]
+    ? path.resolve(process.argv[TARGET_FLAG_IDX + 1])
+    : null;
 
 const MINIAPP_DIST = path.join(ROOT_DIR, 'packages', 'web-miniapp', 'dist');
 const ADMIN_DIST = path.join(ROOT_DIR, 'packages', 'web-admin', 'dist');
@@ -92,30 +97,32 @@ function main() {
   }
 
   const styleSrcValue = `style-src 'self' ${styleHashes.join(' ')};`;
-  const nginxConf = fs.readFileSync(NGINX_APP_CONF, 'utf8');
+  const targetConfPath = TARGET_NGINX_CONF ?? NGINX_APP_CONF;
+  const nginxConf = fs.readFileSync(targetConfPath, 'utf8');
   if (/unsafe-inline/i.test(nginxConf)) {
-    throw new Error(`Forbidden 'unsafe-inline' found in ${NGINX_APP_CONF}`);
+    throw new Error(`Forbidden 'unsafe-inline' found in ${targetConfPath}`);
   }
 
   const updatedConf = nginxConf.replace(/style-src 'self'(?: 'sha256-[^']+')*;/g, styleSrcValue);
   if (updatedConf === nginxConf && !nginxConf.includes(styleSrcValue)) {
-    throw new Error(`Could not locate style-src directive in ${NGINX_APP_CONF}`);
+    throw new Error(`Could not locate style-src directive in ${targetConfPath}`);
   }
 
   if (CHECK_ONLY) {
     if (updatedConf !== nginxConf) {
       throw new Error(
-        `CSP style-src hash mismatch in ${NGINX_APP_CONF}. Expected "${styleSrcValue}". Run: node infra/scripts/emit-csp-hashes.mjs`,
+        `CSP style-src hash mismatch in ${targetConfPath}. Expected "${styleSrcValue}". Run: node infra/scripts/emit-csp-hashes.mjs`,
       );
     }
   } else if (updatedConf !== nginxConf) {
-    fs.writeFileSync(NGINX_APP_CONF, updatedConf, 'utf8');
+    fs.writeFileSync(targetConfPath, updatedConf, 'utf8');
   }
 
   console.log(
     JSON.stringify({
       ok: true,
       mode: CHECK_ONLY ? 'check' : 'emit',
+      targetConf: targetConfPath,
       totalFontBytes,
       entryJsBrBytes: entryBrBytes,
       entryAsset: `${entryScriptMatch[1]}.br`,

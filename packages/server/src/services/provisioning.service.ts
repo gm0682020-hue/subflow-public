@@ -1,12 +1,13 @@
 import { and, eq, inArray, notInArray, sql } from 'drizzle-orm';
 import type Database from 'better-sqlite3';
-import { UsernameTakenError } from '../core/domain/errors.js';
+import { ProviderUnavailableError, UsernameTakenError } from '../core/domain/errors.js';
 import { generateRandomUsername, tryNormalizeCustomUsername } from '../core/domain/username.js';
 import { scrubSecretString } from '../core/logging/logger.js';
 import type { AppDatabase } from '../db/index.js';
 import { freeTrials, orders, subscriptions } from '../db/schema.js';
 import { runImmediateTx } from '../db/tx.js';
 import type { ProviderRegistry } from '../providers/registry.js';
+import type { ProviderSubscriptionResult } from '../providers/types.js';
 import type { CatalogService } from './catalog.service.js';
 import type { SettingsService } from './settings.service.js';
 
@@ -253,11 +254,10 @@ export class ProvisioningService {
     return this.usernamePrefix;
   }
 
-  async generateAvailableRandomUsername(providerKey: string, userId?: number): Promise<string> {
+  async generateAvailableRandomUsername(providerKey: string, _userId?: number): Promise<string> {
     const effectivePrefix = this.getEffectiveUsernamePrefix();
-    const prefix = userId ? `u${String(userId).slice(-4)}` : effectivePrefix;
     for (let attempt = 0; attempt < 4; attempt += 1) {
-      const candidate = generateRandomUsername(prefix);
+      const candidate = generateRandomUsername(effectivePrefix);
       try {
         const res = await this.checkUsernameAvailability(providerKey, candidate);
         if (res.available) return res.username;
@@ -452,53 +452,246 @@ export class ProvisioningService {
       .from(subscriptions)
       .where(eq(subscriptions.id, order.targetSubscriptionId))
       .get();
-    if (!existingSub) {
-      throw new Error(`Subscription ${order.targetSubscriptionId} not found`);
+    if (!existingSub || existingSub.isTrial === 1 || existingSub.supersededBySubscriptionId !== null) {
+      throw new Error(`Subscription ${order.targetSubscriptionId} is not renewable`);
     }
 
     const spec = this.resolveOrderPlanSpecs(order);
     const providerKey = existingSub.providerKey || spec.providerKey;
     const adapter = this.registry.get(providerKey);
 
-    const effectivePrefix = this.getEffectiveUsernamePrefix();
-    const renewRes = await adapter.renewSubscription({
-      upstreamId: existingSub.upstreamId,
-      orderRef: `${effectivePrefix}_${order.userId}_${order.id}`,
-      trafficGb: spec.trafficGb,
-      durationDays: spec.durationDays,
-      note: `${effectivePrefix}-renew-${order.id}`,
-      providerConfig: spec.providerConfig,
-    });
+    interface RenewalCheckpoint {
+      inFlightStartedAt?: number;
+      preExpiresAtMs?: number | null;
+      preTotalBytes?: number;
+      preUsedBytes?: number;
+      orderRef?: string;
+      applied?: boolean;
+      appliedAt?: number;
+      replacedSubscriptionUrl?: boolean;
+      upstream?: ProviderSubscriptionResult;
+    }
 
-    const upstream = renewRes.subscription;
+    let checkpoint: RenewalCheckpoint | null = null;
+    if (order.renewalCheckpointJson) {
+      try {
+        checkpoint = JSON.parse(order.renewalCheckpointJson) as RenewalCheckpoint;
+      } catch {
+        checkpoint = null;
+      }
+    }
+
+    let upstream: ProviderSubscriptionResult | undefined;
+    let replacedSubscriptionUrl = Boolean(checkpoint?.replacedSubscriptionUrl);
+
+    if (order.renewalAppliedAt !== null || (checkpoint?.applied && checkpoint.upstream)) {
+      if (checkpoint?.upstream) {
+        upstream = checkpoint.upstream;
+      } else {
+        const live = await adapter.getSubscriptionStatus(existingSub.upstreamId);
+        upstream = {
+          upstreamId: live.upstreamId,
+          username: existingSub.upstreamId,
+          subscriptionUrl: live.subscriptionUrl,
+          enabled: live.status !== 'disabled',
+          usedBytes: live.usedBytes,
+          totalBytes: live.totalBytes,
+          expiresAtMs: live.expiresAtMs,
+          status: live.status,
+        };
+      }
+    } else if (checkpoint?.inFlightStartedAt) {
+      // Previous attempt crashed or timed out after dispatching upstream renewal.
+      let liveStatus: Awaited<ReturnType<typeof adapter.getSubscriptionStatus>> | null = null;
+      if (adapter.capabilities.preservesSubscriptionUrlOnRenew) {
+        try {
+          liveStatus = await adapter.getSubscriptionStatus(existingSub.upstreamId);
+        } catch {
+          liveStatus = null;
+        }
+      }
+
+      const expectedExtensionHalfMs = Math.floor(spec.durationDays * 86_400_000 * 0.5);
+      const baseExpireMs = Math.max(
+        checkpoint.inFlightStartedAt,
+        checkpoint.preExpiresAtMs ?? 0,
+      );
+      const confirmedApplied = Boolean(
+        liveStatus &&
+          ((liveStatus.expiresAtMs !== null &&
+            liveStatus.expiresAtMs >= baseExpireMs + expectedExtensionHalfMs) ||
+            (checkpoint.preExpiresAtMs == null &&
+              checkpoint.preTotalBytes !== undefined &&
+              liveStatus.totalBytes !== checkpoint.preTotalBytes &&
+              liveStatus.usedBytes <= (checkpoint.preUsedBytes ?? 0))),
+      );
+
+      if (!confirmedApplied || !liveStatus) {
+        throw new Error(
+          'AmbiguousRenewalError: Previous renewal attempt may have modified upstream state before restart/timeout; manual confirmation required before retrying',
+        );
+      }
+
+      const appliedAt = Date.now();
+      upstream = {
+        upstreamId: liveStatus.upstreamId,
+        username: existingSub.upstreamId,
+        subscriptionUrl: liveStatus.subscriptionUrl,
+        enabled: liveStatus.status !== 'disabled',
+        usedBytes: liveStatus.usedBytes,
+        totalBytes: liveStatus.totalBytes,
+        expiresAtMs: liveStatus.expiresAtMs,
+        status: liveStatus.status,
+      };
+      replacedSubscriptionUrl = false;
+      const doneCheckpoint: RenewalCheckpoint = {
+        applied: true,
+        appliedAt,
+        replacedSubscriptionUrl: false,
+        upstream,
+      };
+      runImmediateTx(this.sqlite, this.db, (txDb) => {
+        txDb
+          .update(orders)
+          .set({
+            renewalAppliedAt: appliedAt,
+            renewalCheckpointJson: JSON.stringify(doneCheckpoint),
+            updatedAt: appliedAt,
+          })
+          .where(eq(orders.id, order.id))
+          .run();
+      });
+    } else {
+      const effectivePrefix = this.getEffectiveUsernamePrefix();
+      const orderRef = `${effectivePrefix}_${order.userId}_${order.id}`;
+      let preStatus: Awaited<ReturnType<typeof adapter.getSubscriptionStatus>> | null = null;
+      try {
+        preStatus = await adapter.getSubscriptionStatus(existingSub.upstreamId);
+      } catch {
+        preStatus = null;
+      }
+
+      const startCheckpoint: RenewalCheckpoint = {
+        inFlightStartedAt: Date.now(),
+        preExpiresAtMs: preStatus?.expiresAtMs ?? existingSub.cachedExpiresAt ?? null,
+        preTotalBytes: preStatus?.totalBytes ?? existingSub.cachedTotalBytes ?? undefined,
+        preUsedBytes: preStatus?.usedBytes ?? existingSub.cachedUsedBytes ?? undefined,
+        orderRef,
+      };
+      runImmediateTx(this.sqlite, this.db, (txDb) => {
+        txDb
+          .update(orders)
+          .set({
+            renewalCheckpointJson: JSON.stringify(startCheckpoint),
+            updatedAt: Date.now(),
+          })
+          .where(eq(orders.id, order.id))
+          .run();
+      });
+
+      let renewRes;
+      try {
+        renewRes = await adapter.renewSubscription({
+          upstreamId: existingSub.upstreamId,
+          orderRef,
+          trafficGb: spec.trafficGb,
+          durationDays: spec.durationDays,
+          note: `${effectivePrefix}-renew-${order.id}`,
+          providerConfig: spec.providerConfig,
+        });
+      } catch (err) {
+        const httpStatus = (err as { status?: unknown } | null | undefined)?.status;
+        const definiteNoMutation =
+          (err instanceof ProviderUnavailableError && err.upstreamCode === 'circuit_open') ||
+          (typeof httpStatus === 'number' && httpStatus >= 400 && httpStatus < 500);
+        if (definiteNoMutation) {
+          runImmediateTx(this.sqlite, this.db, (txDb) => {
+            txDb
+              .update(orders)
+              .set({
+                renewalCheckpointJson: null,
+                updatedAt: Date.now(),
+              })
+              .where(eq(orders.id, order.id))
+              .run();
+          });
+        }
+        throw err;
+      }
+
+      const appliedAt = Date.now();
+      upstream = renewRes.subscription;
+      replacedSubscriptionUrl = renewRes.replacedSubscriptionUrl;
+      const doneCheckpoint: RenewalCheckpoint = {
+        applied: true,
+        appliedAt,
+        replacedSubscriptionUrl,
+        upstream,
+      };
+      runImmediateTx(this.sqlite, this.db, (txDb) => {
+        txDb
+          .update(orders)
+          .set({
+            renewalAppliedAt: appliedAt,
+            renewalCheckpointJson: JSON.stringify(doneCheckpoint),
+            updatedAt: appliedAt,
+          })
+          .where(eq(orders.id, order.id))
+          .run();
+      });
+    }
 
     return runImmediateTx(this.sqlite, this.db, (txDb) => {
       const now = Date.now();
       let subRow: typeof subscriptions.$inferSelect;
 
-      if (renewRes.replacedSubscriptionUrl && upstream.upstreamId !== existingSub.upstreamId) {
-        subRow = txDb
-          .insert(subscriptions)
-          .values({
-            userId: order.userId,
-            orderId: order.id,
-            productId: order.productId ?? existingSub.productId,
-            variantId: order.variantId ?? null,
-            providerKey,
-            isTrial: 0,
-            upstreamId: upstream.upstreamId,
-            subscriptionUrl: upstream.subscriptionUrl,
-            label: spec.label,
-            cachedStatus: upstream.status,
-            cachedUsedBytes: upstream.usedBytes,
-            cachedTotalBytes: upstream.totalBytes,
-            cachedExpiresAt: upstream.expiresAtMs,
-            lastSyncedAt: now,
-            createdAt: now,
-            updatedAt: now,
-          })
-          .returning()
+      if (replacedSubscriptionUrl && upstream.upstreamId !== existingSub.upstreamId) {
+        const existingReplaced = txDb
+          .select()
+          .from(subscriptions)
+          .where(
+            and(
+              eq(subscriptions.providerKey, providerKey),
+              eq(subscriptions.upstreamId, upstream.upstreamId),
+            ),
+          )
           .get();
+        subRow = existingReplaced
+          ? txDb
+              .update(subscriptions)
+              .set({
+                cachedStatus: upstream.status,
+                cachedUsedBytes: upstream.usedBytes,
+                cachedTotalBytes: upstream.totalBytes,
+                cachedExpiresAt: upstream.expiresAtMs,
+                lastSyncedAt: now,
+                updatedAt: now,
+              })
+              .where(eq(subscriptions.id, existingReplaced.id))
+              .returning()
+              .get()
+          : txDb
+              .insert(subscriptions)
+              .values({
+                userId: order.userId,
+                orderId: order.id,
+                productId: order.productId ?? existingSub.productId,
+                variantId: order.variantId ?? null,
+                providerKey,
+                isTrial: 0,
+                upstreamId: upstream.upstreamId,
+                subscriptionUrl: upstream.subscriptionUrl,
+                label: spec.label,
+                cachedStatus: upstream.status,
+                cachedUsedBytes: upstream.usedBytes,
+                cachedTotalBytes: upstream.totalBytes,
+                cachedExpiresAt: upstream.expiresAtMs,
+                lastSyncedAt: now,
+                createdAt: now,
+                updatedAt: now,
+              })
+              .returning()
+              .get();
 
         txDb
           .update(subscriptions)

@@ -1,6 +1,6 @@
 # Contributing to SubFlow
 
-> **Language / زبان:** **English** | [**🇮🇷 راهنمای فارسی (CONTRIBUTING.fa.md)**](./CONTRIBUTING.fa.md)
+> **Language / زبان:** **English** | [**🇮🇷 راهنمای فارسی (docs/fa/CONTRIBUTING.fa.md)**](./docs/fa/CONTRIBUTING.fa.md)
 
 Contributions, bug reports, and adapter improvements are welcome!
 
@@ -23,8 +23,8 @@ Before opening a Pull Request or tagging a release:
 3. Ensure all automated checks pass cleanly:
    - `npm run typecheck`
    - `npm run build`
-   - `node infra/scripts/emit-csp-hashes.mjs --check`
-   - `bash infra/scripts/scan-secrets-and-bundles.sh`
+   - `npm test`
+   - `npm run scan` (`bash infra/scripts/scan-secrets-and-bundles.sh`)
 4. Keep client bundles strictly zero-leak (no localized brand/protocol literals inside `packages/web-admin` or `packages/web-miniapp` static assets).
 
 ## Security

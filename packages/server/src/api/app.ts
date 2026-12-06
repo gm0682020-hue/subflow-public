@@ -11,6 +11,7 @@ import { createAdminRoutes } from './routes/admin.routes.js';
 import { createHealthRoutes } from './routes/health.routes.js';
 import { createMiniAppRoutes } from './routes/miniapp.routes.js';
 import { createWebhookRoutes } from './routes/webhook.routes.js';
+import { createStaticFrontendHandler } from './static-frontends.js';
 
 export function createHttpApp(opts: {
   services: AppServices;
@@ -18,10 +19,12 @@ export function createHttpApp(opts: {
   metricsService: MetricsService;
   webhookPathSecret: string;
   webhookHeaderSecret: string;
+  miniappDomain?: string;
   panelDomain: string;
   isProduction: boolean;
   allowExternalHealthProbe?: boolean;
   trustProxyHeaders?: boolean;
+  serveStaticFrontends?: 'auto' | 'true' | 'false';
   backupDir?: string;
   backupStatusFile?: string;
 }): Hono<RequestIdEnv> {
@@ -31,7 +34,9 @@ export function createHttpApp(opts: {
 
   app.use('*', async (c, next) => {
     await next();
-    c.header('Cache-Control', 'no-store, private');
+    if (!c.res.headers.has('Cache-Control')) {
+      c.header('Cache-Control', 'no-store, private');
+    }
     c.header('X-Content-Type-Options', 'nosniff');
     c.header('Referrer-Policy', 'no-referrer');
   });
@@ -98,6 +103,16 @@ export function createHttpApp(opts: {
     }),
   );
 
-  app.notFound((c) => c.body(null, 404));
+  const staticHandler = createStaticFrontendHandler({
+    mode: opts.serveStaticFrontends ?? 'auto',
+    miniappDomain: opts.miniappDomain,
+    panelDomain: opts.panelDomain,
+  });
+
+  app.notFound((c) => {
+    const res = staticHandler(c);
+    if (res) return res;
+    return c.body(null, 404);
+  });
   return app;
 }

@@ -3,6 +3,7 @@ import {
   resolveEndpointPath,
   safeFetchWithRedirectGuard,
   sanitizeExtraHeaders,
+  type SafeProviderUrlOptions,
 } from '../http-helpers.js';
 import type { ExecuteEndpointResult } from '../custom-http/client.js';
 import type { ExecutePanelEndpointInput } from '../custom-http/schemas.js';
@@ -51,11 +52,18 @@ export class PasarGuardClient implements IPasarGuardClient {
   private readonly baseUrl: string;
   private readonly apiKey: string;
   private timeoutMs: number;
+  private readonly urlPolicy?: SafeProviderUrlOptions;
 
-  constructor(opts: { baseUrl: string; apiKey: string; timeoutMs?: number }) {
+  constructor(opts: {
+    baseUrl: string;
+    apiKey: string;
+    timeoutMs?: number;
+    urlPolicy?: SafeProviderUrlOptions;
+  }) {
     this.baseUrl = opts.baseUrl.replace(/\/+$/, '');
     this.apiKey = opts.apiKey;
     this.timeoutMs = opts.timeoutMs ?? 15_000;
+    this.urlPolicy = opts.urlPolicy;
   }
 
   setTimeoutMs(ms: number): void {
@@ -92,17 +100,22 @@ export class PasarGuardClient implements IPasarGuardClient {
       }
     }
 
-    const res = await fetch(url.toString(), {
-      method,
-      headers: {
-        ...this.extraHeaders,
-        ...this.authHeaders(Boolean(opts?.retriedBearer)),
-        Accept: 'application/json',
-        ...(opts?.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+    const res = await safeFetchWithRedirectGuard(
+      url.toString(),
+      {
+        method,
+        headers: {
+          ...this.extraHeaders,
+          ...this.authHeaders(Boolean(opts?.retriedBearer)),
+          Accept: 'application/json',
+          ...(opts?.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        },
+        body: opts?.body !== undefined ? JSON.stringify(opts.body) : undefined,
+        signal: AbortSignal.timeout(this.timeoutMs),
       },
-      body: opts?.body !== undefined ? JSON.stringify(opts.body) : undefined,
-      signal: AbortSignal.timeout(this.timeoutMs),
-    });
+      3,
+      this.urlPolicy,
+    );
 
     if (
       res.status === 401 &&
@@ -179,12 +192,17 @@ export class PasarGuardClient implements IPasarGuardClient {
     let res: Response;
     let rawText: string;
     try {
-      res = await safeFetchWithRedirectGuard(url.toString(), {
-        method: input.method,
-        headers,
-        body: encodedBody,
-        signal: ctrl.signal,
-      });
+      res = await safeFetchWithRedirectGuard(
+        url.toString(),
+        {
+          method: input.method,
+          headers,
+          body: encodedBody,
+          signal: ctrl.signal,
+        },
+        3,
+        this.urlPolicy,
+      );
       rawText = await res.text();
     } finally {
       clearTimeout(timer);

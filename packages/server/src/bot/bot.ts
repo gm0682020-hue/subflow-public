@@ -99,6 +99,9 @@ export function bindBotHandlers(bot: Bot, deps: AppServices): void {
   const insertUpdateStmt = deps.sqlite.prepare(
     'INSERT OR IGNORE INTO processed_telegram_updates (update_id, processed_at) VALUES (?, ?)',
   );
+  const deleteUpdateStmt = deps.sqlite.prepare(
+    'DELETE FROM processed_telegram_updates WHERE update_id = ?',
+  );
   const pruneUpdatesStmt = deps.sqlite.prepare(
     'DELETE FROM processed_telegram_updates WHERE processed_at < ?',
   );
@@ -161,6 +164,13 @@ export function bindBotHandlers(bot: Bot, deps: AppServices): void {
     try {
       await next();
     } catch (err) {
+      if (typeof updateId === 'number') {
+        try {
+          deleteUpdateStmt.run(updateId);
+        } catch {
+          // Best-effort rollback so Telegram retries can reprocess failed updates
+        }
+      }
       logger.error('bot.handler', 'Bot update handler failed', {
         updateId,
         updateKind,

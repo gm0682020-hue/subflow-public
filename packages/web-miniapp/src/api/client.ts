@@ -19,6 +19,7 @@ export class MiniAppApiError extends Error {
 export interface MiniAppCopy {
   locale: string;
   brandTitle: string;
+  accentColor?: string;
   nav: Record<
     'home' | 'buy' | 'renew' | 'wallet' | 'subscriptions' | 'trial' | 'apps' | 'guides' | 'referral',
     string
@@ -49,7 +50,8 @@ export interface MiniAppCopy {
     | 'customPackageMode'
     | 'fixedPackageMode'
     | 'confirmContinue'
-    | 'topupShortfall',
+    | 'topupShortfall'
+    | 'resetLink',
     string
   >;
   labels: Record<
@@ -100,7 +102,11 @@ export interface MiniAppCopy {
     | 'promoPlaceholder'
     | 'promoApply'
     | 'promoRemove'
-    | 'promoDiscount',
+    | 'promoDiscount'
+    | 'confirmResetLink'
+    | 'resetLinkOk'
+    | 'maintenanceTitle'
+    | 'minTopupPrefix',
     string
   >;
   texts: {
@@ -216,7 +222,13 @@ export interface BootstrapPayload {
     trialDurationHours: number;
     referralEnabled?: boolean;
     referralCommissionPercent?: number;
+    maintenanceMode?: boolean;
+    maintenanceMessage?: string | null;
+    brandAccentColor?: string | null;
+    walletTopupPresets?: number[];
+    walletMinTopupToman?: number;
   };
+  maintenance?: { enabled: boolean; message: string | null };
   referral?: ReferralSummary;
   hasActiveTrial: boolean;
   trialOptions?: TrialOption[];
@@ -233,6 +245,7 @@ interface RawBootstrapResponse {
   openTicket?: OpenTicketSummary | null;
   catalog?: CatalogProduct[];
   config?: BootstrapPayload['config'];
+  maintenance?: { enabled: boolean; message: string | null };
   referral?: ReferralSummary;
   hasActiveTrial: boolean;
   trialOptions?: TrialOption[];
@@ -290,6 +303,7 @@ async function resolveBootstrapResponse(
       hasActiveTrial: res.hasActiveTrial,
       trialOptions: res.trialOptions,
       referral: res.referral,
+      maintenance: res.maintenance,
       activeSubscriptionCount: res.activeSubscriptionCount,
       catalogEtag: res.catalogEtag,
       catalogUnchanged: true,
@@ -314,6 +328,9 @@ async function resolveBootstrapResponse(
       walletBalance: res.walletBalance,
       openTicket: res.openTicket,
       hasActiveTrial: res.hasActiveTrial,
+      trialOptions: res.trialOptions,
+      referral: res.referral,
+      maintenance: res.maintenance,
       activeSubscriptionCount: res.activeSubscriptionCount,
       catalogEtag: res.catalogEtag,
       catalogUnchanged: false,
@@ -344,6 +361,9 @@ async function resolveBootstrapResponse(
     walletBalance: full.walletBalance,
     openTicket: full.openTicket,
     hasActiveTrial: full.hasActiveTrial,
+    trialOptions: full.trialOptions,
+    referral: full.referral,
+    maintenance: full.maintenance,
     activeSubscriptionCount: full.activeSubscriptionCount,
     catalogEtag: full.catalogEtag,
     catalogUnchanged: false,
@@ -476,6 +496,7 @@ export const miniappApi = {
     productId?: number;
     days?: number;
     gb?: number;
+    orderType?: 'purchase' | 'renew';
   }) {
     return apiFetch<{
       code: string;
@@ -532,7 +553,13 @@ export const miniappApi = {
       preservesSubscriptionUrlOnRenew: boolean;
       requiresWarningAcknowledgement: boolean;
       warningMessage: string | null;
+      compatibleProductIds?: number[];
     }>(`/subscriptions/${subId}/renew-preview`);
+  },
+  resetSubscriptionLink(subId: number) {
+    return apiFetch<{ subscriptionUrl: string }>(`/subscriptions/${subId}/reset-link`, {
+      method: 'POST',
+    });
   },
   claimTrial(productId?: number) {
     return apiFetch<{

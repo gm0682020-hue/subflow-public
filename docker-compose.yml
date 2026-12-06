@@ -1,0 +1,24 @@
+services:
+  subflow:
+    build: .
+    image: subflow:latest
+    container_name: subflow
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: ${PORT:-3000}
+      DATABASE_PATH: /var/lib/subflow/app.db
+      RECEIPTS_DIR: /var/lib/subflow/receipts
+      BACKUP_DIR: /var/lib/subflow/backups
+      BACKUP_STATUS_FILE: /var/lib/subflow/last-backup.json
+      SERVE_STATIC_FRONTENDS: "true"
+    ports:
+      - "127.0.0.1:${PORT:-3000}:3000"
+    volumes:
+      - subflow_data:/var/lib/subflow
+
+volumes:
+  subflow_data:

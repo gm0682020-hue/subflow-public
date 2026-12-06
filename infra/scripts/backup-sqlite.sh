@@ -39,11 +39,12 @@ notify_failure() {
   if [ -z "${chat_ids}" ]; then
     chat_ids="${ADMIN_ALERT_CHANNEL_ID:-${ADMIN_NOTIFY_CHAT_IDS:-${ADMIN_IDS:-}}}"
   fi
+  local payload=""
   for cid in ${chat_ids//,/ }; do
-    if [[ "${cid}" =~ ^-?[0-9]+$ ]]; then
-      curl -fsSL --max-time 10 -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
-        -H "Content-Type: application/json" \
-        -d "{\"chat_id\":${cid},\"text\":\"[Backup Failed] ${reason}\"}" >/dev/null 2>&1 || true
+    if [[ "${cid}" =~ ^-?[0-9]+$ ]] && [[ ! "${TELEGRAM_BOT_TOKEN}" =~ [[:space:]\"\'] ]]; then
+      payload="$(node -e 'console.log(JSON.stringify({ chat_id: Number(process.argv[1]), text: `[Backup Failed] ${process.argv[2]}` }))' "${cid}" "${reason}")"
+      printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "${TELEGRAM_BOT_TOKEN}" \
+        | curl -fsSL --max-time 10 -K - -X POST -H "Content-Type: application/json" --data-binary "${payload}" >/dev/null 2>&1 || true
     fi
   done
 }
@@ -102,10 +103,27 @@ fi
 
 SIZE_BYTES="$(stat -c %s "${FINAL_FILE}" 2>/dev/null || wc -c < "${FINAL_FILE}")"
 TS_MS="$(date +%s000)"
-cat > "${STATUS_FILE}" <<EOF
-{"tsMs":${TS_MS},"file":"${FINAL_FILE}","sizeBytes":${SIZE_BYTES},"integrity":"ok","encrypted":${ENCRYPTED}}
-EOF
-chmod 644 "${STATUS_FILE}"
+STATUS_WRITER_JS='
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const crypto = require("node:crypto");
+  const [out, tsMs, file, sizeBytes, encrypted] = process.argv.slice(1);
+  const tmp = path.join(path.dirname(out), `.last-backup.${crypto.randomBytes(6).toString("hex")}.tmp`);
+  const payload = JSON.stringify({
+    tsMs: Number(tsMs),
+    file,
+    sizeBytes: Number(sizeBytes),
+    integrity: "ok",
+    encrypted: encrypted === "true"
+  }) + "\n";
+  fs.writeFileSync(tmp, payload, { flag: "wx", mode: 0o644, encoding: "utf8" });
+  fs.renameSync(tmp, out);
+'
+if [ "$(id -u)" -eq 0 ] && id "${SERVICE_USER}" >/dev/null 2>&1; then
+  runuser -u "${SERVICE_USER}" -- node -e "${STATUS_WRITER_JS}" "${STATUS_FILE}" "${TS_MS}" "${FINAL_FILE}" "${SIZE_BYTES}" "${ENCRYPTED}"
+else
+  node -e "${STATUS_WRITER_JS}" "${STATUS_FILE}" "${TS_MS}" "${FINAL_FILE}" "${SIZE_BYTES}" "${ENCRYPTED}"
+fi
 
 find "${BACKUP_DIR}" -maxdepth 1 -type f \( -name "app-*.db" -o -name "app-*.db.gz" -o -name "app-*.db.gz.enc" \) -mtime +14 -delete
 if [ -d "${BACKUP_DIR}/pre-deploy" ]; then

@@ -22,14 +22,36 @@ export interface CardSnapshot {
 }
 
 /**
- * Computes midnight of the current Asia/Tehran (+03:30) day in UTC ms
- * so daily card caps reset deterministically at 00:00 Tehran time.
+ * Computes midnight of the current configured TIMEZONE day in UTC ms
+ * so daily card caps reset deterministically in the store's local calendar day.
  */
-function startOfTehranDayMs(nowMs = Date.now()): number {
-  const TEHRAN_OFFSET_MS = 210 * 60 * 1000;
-  const shifted = nowMs + TEHRAN_OFFSET_MS;
-  const midnightShifted = Math.floor(shifted / 86_400_000) * 86_400_000;
-  return midnightShifted - TEHRAN_OFFSET_MS;
+export function startOfConfiguredDayMs(
+  nowMs = Date.now(),
+  rawTz = process.env.TIMEZONE || 'Asia/Tehran',
+): number {
+  const tz = rawTz.trim() || 'Asia/Tehran';
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: tz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(new Date(nowMs));
+    const getNum = (type: string) => Number(parts.find((p) => p.type === type)?.value ?? 0);
+    const hour = getNum('hour') % 24;
+    const minute = getNum('minute');
+    const second = getNum('second');
+    const elapsedInDayMs = ((hour * 60 + minute) * 60 + second) * 1000 + (nowMs % 1000);
+    return nowMs - elapsedInDayMs;
+  } catch {
+    const fallbackOffsetMs = 210 * 60 * 1000;
+    const shifted = nowMs + fallbackOffsetMs;
+    return Math.floor(shifted / 86_400_000) * 86_400_000 - fallbackOffsetMs;
+  }
 }
 
 export class CardPoolService {
@@ -40,7 +62,7 @@ export class CardPoolService {
   ) {}
 
   private getTodayUsedByCard(nowMs = Date.now()): Map<number, number> {
-    const dayStart = startOfTehranDayMs(nowMs);
+    const dayStart = startOfConfiguredDayMs(nowMs);
     const rows = this.sqlite
       .prepare(
         `SELECT card_id, COALESCE(SUM(COALESCE(approved_amount_toman, amount_toman)), 0) AS used

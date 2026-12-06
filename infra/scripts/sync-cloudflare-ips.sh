@@ -1,8 +1,27 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Always guarantee SSH stays open BEFORE altering firewall rules
-ufw allow 22/tcp comment 'SSH admin access'
+ENV_FILE="${ENV_FILE:-/etc/subflow/.env}"
+load_env_safe() {
+  local file="$1" line key val
+  [ -f "${file}" ] && [ ! -L "${file}" ] || return 0
+  while IFS= read -r line || [ -n "${line}" ]; do
+    line="${line%$'\r'}"
+    [[ -z "${line}" || "${line}" =~ ^[[:space:]]*# ]] && continue
+    if [[ "${line}" =~ ^[[:space:]]*(CLOUDFLARE_ONLY_UFW|SUBFLOW_UFW_STRICT_CF)=(.*)$ ]]; then
+      key="${BASH_REMATCH[1]}"
+      val="${BASH_REMATCH[2]}"
+      val="${val#"${val%%[![:space:]]*}"}"
+      val="${val%"${val##*[![:space:]]}"}"
+      val="${val#\"}"
+      val="${val%\"}"
+      val="${val#\'}"
+      val="${val%\'}"
+      export "${key}=${val}"
+    fi
+  done < "${file}"
+}
+load_env_safe "${ENV_FILE}"
 
 IPV4_LIST="$(curl -fsSL https://www.cloudflare.com/ips-v4)"
 IPV6_LIST="$(curl -fsSL https://www.cloudflare.com/ips-v6)"
@@ -29,7 +48,47 @@ REALIP_TMP="$(mktemp)"
 install -m 644 -o root -g root "${REALIP_TMP}" /etc/nginx/conf.d/01-cloudflare-realip.inc
 rm -f "${REALIP_TMP}"
 
-# Remove existing 80/443 rules cleanly
+nginx -t
+systemctl reload nginx
+
+# Strictly restrict UFW 80/443 to Cloudflare CIDRs ONLY when explicitly opted in;
+# preserves direct Let's Encrypt / coexistence setups when not enabled.
+STRICT_CF="false"
+if [ "${CLOUDFLARE_ONLY_UFW:-false}" = "true" ] || [ "${SUBFLOW_UFW_STRICT_CF:-false}" = "true" ]; then
+  STRICT_CF="true"
+fi
+
+if [ "${STRICT_CF}" != "true" ] || ! command -v ufw >/dev/null 2>&1; then
+  echo "Updated /etc/nginx/conf.d/01-cloudflare-realip.inc (UFW strict Cloudflare mode not enabled)."
+  exit 0
+fi
+
+UFW_WAS_ACTIVE=0
+if ufw status 2>/dev/null | grep -qi "Status: active"; then
+  UFW_WAS_ACTIVE=1
+fi
+
+if [ "${UFW_WAS_ACTIVE}" -eq 0 ] && [ "${SUBFLOW_UFW_STRICT_CF:-false}" != "true" ]; then
+  echo "UFW is currently disabled and SUBFLOW_UFW_STRICT_CF!=true; skipping UFW rule changes to avoid lockout."
+  exit 0
+fi
+
+# Detect active SSH port(s) from sshd_config / sshd -T BEFORE altering firewall rules
+SSH_PORTS="$(sshd -T 2>/dev/null | awk '/^port / {print $2}' | sort -u || true)"
+if [ -z "${SSH_PORTS}" ] && [ -f /etc/ssh/sshd_config ]; then
+  SSH_PORTS="$(awk 'tolower($1)=="port" && $2 ~ /^[0-9]+$/ {print $2}' /etc/ssh/sshd_config | sort -u || true)"
+fi
+if [ -z "${SSH_PORTS}" ]; then
+  SSH_PORTS="22"
+fi
+
+for ssh_port in ${SSH_PORTS}; do
+  if [[ "${ssh_port}" =~ ^[0-9]+$ ]]; then
+    ufw allow "${ssh_port}/tcp" comment 'SSH admin access' >/dev/null
+  fi
+done
+
+# Remove existing generic 80/443 rules cleanly
 while true; do
   RULE_NUM="$(ufw status numbered | awk '/(80|443|80,443)\/tcp/ { gsub(/\[|\]/, "", $1); print $1; exit }')"
   if [ -z "${RULE_NUM}" ]; then
@@ -42,10 +101,10 @@ for cidr in ${IPV4_LIST} ${IPV6_LIST}; do
   ufw allow proto tcp from "${cidr}" to any port 80,443 comment 'Cloudflare proxy' >/dev/null
 done
 
-ufw default deny incoming
-ufw default allow outgoing
-ufw --force enable
+if [ "${UFW_WAS_ACTIVE}" -eq 0 ] && [ "${SUBFLOW_UFW_STRICT_CF:-false}" = "true" ]; then
+  ufw default deny incoming
+  ufw default allow outgoing
+  ufw --force enable
+fi
 
-nginx -t
-systemctl reload nginx
 ufw status verbose

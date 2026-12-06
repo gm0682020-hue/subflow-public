@@ -34,13 +34,15 @@
   "scripts": {
     "build": "npm run build --workspace=@subflow/server && npm run build --workspace=@subflow/web-miniapp && npm run build --workspace=@subflow/web-admin",
     "typecheck": "npm run typecheck --workspace=@subflow/server && npm run typecheck --workspace=@subflow/web-miniapp && npm run typecheck --workspace=@subflow/web-admin",
+    "test": "npm test --workspace=@subflow/server",
+    "dev": "npm run dev --workspace=@subflow/server",
     "start": "npm run start --workspace=@subflow/server",
     "setup": "npm run setup --workspace=@subflow/server",
     "unlock-setup": "npm run unlock-setup --workspace=@subflow/server",
     "configure": "node tools/configure/index.mjs",
     "provision": "node tools/provision/index.mjs",
     "doctor": "node tools/doctor/index.mjs",
-    "scan": "node infra/scripts/emit-csp-hashes.mjs --check",
+    "scan": "bash infra/scripts/scan-secrets-and-bundles.sh",
     "db:generate": "npm run db:generate --workspace=@subflow/server",
     "db:migrate": "npm run db:migrate --workspace=@subflow/server",
     "db:seed": "npm run db:seed --workspace=@subflow/server"

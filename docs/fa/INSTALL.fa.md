@@ -1,6 +1,6 @@
-# راهنمای نصب، راه‌اندازی و ارتقا (`docs/INSTALL.fa.md`)
+# راهنمای نصب، راه‌اندازی و ارتقا (`docs/fa/INSTALL.fa.md`)
 
-> **زبان / Language:** **🇮🇷 فارسی** | [**🇬🇧 English (INSTALL.md)**](./INSTALL.md)
+> **زبان / Language:** **🇮🇷 فارسی** | [**🇬🇧 English (INSTALL.md)**](../INSTALL.md)
 
 این راهنما تمام پیش‌نیازهای پیش از نصب، روش‌های نصب خودکار روی لینوکس و ویندوز، نصب دستی، هم‌زیستی روی سرور مشترک (`3x-ui` و `PasarGuard`)، ارتقا و حذف سرویس را توضیح می‌دهد.
 
@@ -19,7 +19,7 @@
 3. **دامنه و تنظیم DNS در کلادفلر**
    - دامنه‌های مورد نظر (مثلاً `example.com`، `app.example.com` برای مینی‌اپ و `panel.example.com` برای پنل مدیریت) را به IP سرور متصل کنید یا از ابزار `scripts/provision.sh` کمک بگیرید.
 4. **توکن کلادفلر با دسترسی محدود (اختیاری برای `scripts/provision.*`)**
-   - در صورت استفاده از اتوماسیون DNS/Tunnel، یک توکن کلادفلر با دسترسی‌های `Zone:Read`، `DNS:Edit`، `Zone Settings:Edit`، `Cache Rules:Edit` و `Firewall Services:Edit` بسازید.
+   - در صورت استفاده از اتوماسیون DNS/Tunnel، یک توکن کلادفلر با دسترسی‌های `Zone:Read`، `DNS:Edit`، `Zone Settings:Edit` و `Cache Rules:Edit` (و در صورت نیاز به تونل، `Cloudflare Tunnel:Edit`) بسازید.
 
 ---
 
@@ -42,7 +42,7 @@ chmod +x scripts/*.sh infra/scripts/*.sh
 sudo ./scripts/install.sh --mode vps
 ```
 
-در حالت `--setup-web` می‌توانید واردکردن اطلاعات تکمیلی را به صفحه امن وب (`/setup?token=...`) بسپارید که پس از ذخیره به‌صورت خودکار قفل می‌شود.
+در حالت `--setup-web` می‌توانید واردکردن اطلاعات تکمیلی را به صفحه امن وب (`/setup`) بسپارید و با توکن ذخیره‌شده در فایل `.setup-token` وارد شوید؛ پس از ذخیره، `/setup` به‌صورت خودکار قفل (`404`) می‌شود.
 
 ### ب) نصب محلی روی لینوکس یا macOS
 

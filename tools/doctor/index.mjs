@@ -55,7 +55,7 @@ function parseEnv(filePath) {
     const k = t.slice(0, eq).trim();
     let v = t.slice(eq + 1).trim();
     if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
-      v = v.slice(1, -1);
+      v = v.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, '\\');
     }
     map.set(k, v);
   }
@@ -175,7 +175,7 @@ async function main() {
     if (process.platform !== 'win32') {
       const mode = fs.statSync(ENV_FILE).mode & 0o777;
       permNote = `mode ${mode.toString(8)}`;
-      push('env_permissions', (mode & 0o077) === 0 ? 'PASS' : 'WARN', `${ENV_FILE} (${permNote})`);
+      push('env_permissions', (mode & 0o027) === 0 ? 'PASS' : 'WARN', `${ENV_FILE} (${permNote})`);
     } else {
       push('env_permissions', 'PASS', `${ENV_FILE} present (Windows ACL)`);
     }

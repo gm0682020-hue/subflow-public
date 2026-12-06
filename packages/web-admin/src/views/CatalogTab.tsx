@@ -151,6 +151,19 @@ export function CatalogTab(props: {
     error?: string;
   } | null>(null);
 
+  useEffect(() => {
+    const firstProdId = props.products[0]?.id ?? 0;
+    const firstProvKey = props.providers[0]?.providerKey ?? '';
+    if (firstProdId > 0) {
+      setVarForm((prev) => (prev.productId ? prev : { ...prev, productId: firstProdId }));
+      setBulkProductId((prev) => prev || firstProdId);
+      setCalcForm((prev) => (prev.productId ? prev : { ...prev, productId: firstProdId }));
+    }
+    if (firstProvKey) {
+      setBulkProviderKey((prev) => prev || firstProvKey);
+    }
+  }, [props.products, props.providers]);
+
   const activeProviderKey = prodForm.providerKey || props.providers[0]?.providerKey || '';
   const activeProviderCap = props.providers.find((p) => p.providerKey === activeProviderKey);
   const availOptions = activeProviderKey ? (props.providerOptions[activeProviderKey] ?? []) : [];
@@ -1095,6 +1108,16 @@ export function CatalogTab(props: {
               />
             </Field>
           </div>
+
+          <Field label={uiCopy.catalog.extraJsonLabel} tip={uiCopy.tooltips.providerConfig}>
+            <textarea
+              class="textarea ltr-code"
+              dir="ltr"
+              rows={3}
+              value={prodForm.extraJsonRaw}
+              onInput={(e) => setProdForm({ ...prodForm, extraJsonRaw: (e.target as HTMLTextAreaElement).value })}
+            />
+          </Field>
 
           <div class="row-wrap">
             <button

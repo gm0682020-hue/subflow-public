@@ -26,6 +26,7 @@ import { SanaeiAdapter } from '../../providers/sanaei/adapter.js';
 import { updatePromoSchema } from '../../services/promo.service.js';
 import {
   channelConfigSchema,
+  resolveTelegramMenuButtonLabel,
   runtimeSettingsSchema,
   type RuntimeSettings,
 } from '../../services/settings.service.js';
@@ -81,6 +82,12 @@ export function serializeAdminSettings(s: RuntimeSettings) {
   return {
     brand_name: s.brand_name,
     brand_title: s.brand_title,
+    admin_locale: s.admin_locale,
+    miniapp_hero_subtitle: s.miniapp_hero_subtitle,
+    brand_accent_color: s.brand_accent_color,
+    currency_label: s.currency_label,
+    wallet_topup_presets: s.wallet_topup_presets,
+    wallet_min_topup_toman: s.wallet_min_topup_toman,
     username_prefix: s.username_prefix,
     payment_card_number: s.payment_card_number,
     payment_card_holder: s.payment_card_holder,
@@ -1461,15 +1468,26 @@ export function createAdminRoutes(
       return c.json({ error: { code: 'INVALID_PAYLOAD', message: 'داده‌های بررسی رسید نامعتبر است.' } }, 400);
     }
 
-    const res = deps.receiptService.reviewReceipt({
-      receiptId,
-      decision: parsed.data.decision,
-      adminUserId: admin.id,
-      via: 'web',
-      rejectionReason: parsed.data.rejectionReason,
-      approvedAmountToman: parsed.data.approvedAmountToman,
-      ...extractReqMeta(c, trustProxy),
-    });
+    let res: ReturnType<typeof deps.receiptService.reviewReceipt>;
+    try {
+      res = deps.receiptService.reviewReceipt({
+        receiptId,
+        decision: parsed.data.decision,
+        adminUserId: admin.id,
+        via: 'web',
+        rejectionReason: parsed.data.rejectionReason,
+        approvedAmountToman: parsed.data.approvedAmountToman,
+        ...extractReqMeta(c, trustProxy),
+      });
+    } catch (err) {
+      if (err instanceof AppError) {
+        return c.json(
+          { error: { code: err.code, message: err.message } },
+          err.status as 400 | 401 | 403 | 404 | 409 | 422,
+        );
+      }
+      throw err;
+    }
 
     if (res.outcome === 'already_processed') {
       return c.json({ outcome: 'already_processed' }, 409);
@@ -2249,6 +2267,20 @@ export function createAdminRoutes(
     );
     if (parsed.data.provider_controls) {
       deps.registry.applyControls(updated.provider_controls);
+    }
+    if ((parsed.data.brand_name !== undefined || parsed.data.bot_texts !== undefined) && deps.miniappUrl) {
+      const shopMenuLabel = resolveTelegramMenuButtonLabel(updated);
+      try {
+        await deps.bot.api.setChatMenuButton({
+          menu_button: {
+            type: 'web_app',
+            text: shopMenuLabel,
+            web_app: { url: deps.miniappUrl },
+          },
+        });
+      } catch {
+        // Non-fatal when Telegram API is unreachable in offline/dev setups
+      }
     }
     return c.json({
       settings: serializeAdminSettings(updated),

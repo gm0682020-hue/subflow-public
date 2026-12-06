@@ -265,14 +265,34 @@ export function CardReceiptForm(props: {
       )}
 
       {props.purpose === 'wallet_topup' && (
-        <input
-          class="input num"
-          type="number"
-          min="1000"
-          step="1000"
-          value={topupAmount}
-          onInput={(e) => setTopupAmount((e.target as HTMLInputElement).value)}
-        />
+        <div class="stack-sm">
+          {Array.isArray(config.walletTopupPresets) && config.walletTopupPresets.length > 0 && (
+            <div class="flex-wrap">
+              {config.walletTopupPresets.map((amt) => (
+                <Button
+                  key={amt}
+                  small
+                  primary={Number(topupAmount) === amt}
+                  onClick={() => setTopupAmount(String(amt))}
+                >
+                  {formatFaNumber(amt, loc)} {copy.labels.toman}
+                </Button>
+              ))}
+            </div>
+          )}
+          <input
+            class="input num"
+            type="number"
+            min={config.walletMinTopupToman ?? 10000}
+            step="1000"
+            value={topupAmount}
+            onInput={(e) => setTopupAmount((e.target as HTMLInputElement).value)}
+          />
+          <span class="muted num">
+            {copy.labels.minTopupPrefix}: {formatFaNumber(config.walletMinTopupToman ?? 10000, loc)}{' '}
+            {copy.labels.toman}
+          </span>
+        </div>
       )}
       <input
         class="input"
@@ -292,7 +312,13 @@ export function CardReceiptForm(props: {
       </label>
       <Button
         primary
-        disabled={Boolean(props.disabled) || compressing || !receiptFile}
+        disabled={
+          Boolean(props.disabled) ||
+          compressing ||
+          !receiptFile ||
+          (props.purpose === 'wallet_topup' &&
+            Number(topupAmount) < (config.walletMinTopupToman ?? 10000))
+        }
         onClick={handleSubmit}
       >
         {props.purpose === 'wallet_topup' ? copy.actions.topupWallet : copy.actions.submitReceipt}
@@ -316,6 +342,7 @@ export function SecondaryViews(props: {
   setRenewAck: (ack: boolean) => void;
   onSelectSubscriptionForRenew: (subId: number) => Promise<void>;
   onStartRenewForSub: (subId: number) => Promise<void>;
+  onResetSubscriptionLink?: (subId: number) => Promise<void>;
   onSubmitTopupForm: (form: FormData) => Promise<void>;
   onClaimTrial: (productId?: number) => Promise<void>;
   onSendAppToTelegram: (os: OsKey) => Promise<void>;
@@ -326,6 +353,7 @@ export function SecondaryViews(props: {
   const [qrView, setQrView] = useState<{ svg: string; url: string } | null>(null);
   const [subCategory, setSubCategory] = useState<string>('all');
   const [selectedSubId, setSelectedSubId] = useState<number | null>(null);
+  const [confirmResetSubId, setConfirmResetSubId] = useState<number | null>(null);
 
   const trialOptions = props.data.trialOptions ?? config.trialOptions ?? [];
   const filteredSubs =
@@ -463,12 +491,53 @@ export function SecondaryViews(props: {
                       {copy.actions.showQr}
                     </Button>
                     {!s.isTrial && (
-                      <Button small primary onClick={() => props.onStartRenewForSub(s.id)}>
+                      <Button
+                        small
+                        primary
+                        disabled={props.busy || Boolean(props.data.maintenance?.enabled || config.maintenanceMode)}
+                        onClick={() => props.onStartRenewForSub(s.id)}
+                      >
                         {copy.actions.renewSubscription}
                       </Button>
                     )}
+                    {!s.isTrial && props.onResetSubscriptionLink && (
+                      <Button
+                        small
+                        disabled={props.busy}
+                        onClick={() => setConfirmResetSubId(s.id)}
+                      >
+                        {copy.actions.resetLink}
+                      </Button>
+                    )}
                   </div>
-                  <Button small onClick={() => setSelectedSubId(null)}>
+                  {confirmResetSubId === s.id && props.onResetSubscriptionLink && (
+                    <div class="card item-divider">
+                      <span class="muted">{copy.labels.confirmResetLink}</span>
+                      <div class="grid-2">
+                        <Button
+                          small
+                          primary
+                          disabled={props.busy}
+                          onClick={async () => {
+                            setConfirmResetSubId(null);
+                            await props.onResetSubscriptionLink?.(s.id);
+                          }}
+                        >
+                          {copy.actions.confirmContinue}
+                        </Button>
+                        <Button small onClick={() => setConfirmResetSubId(null)}>
+                          {copy.actions.back}
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                  <Button
+                    small
+                    onClick={() => {
+                      setConfirmResetSubId(null);
+                      setSelectedSubId(null);
+                    }}
+                  >
                     {copy.actions.back}
                   </Button>
                 </Card>

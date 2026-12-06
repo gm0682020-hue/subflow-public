@@ -78,6 +78,7 @@ export const botTextsSchema = z.object({
       'با دعوت دوستان خود از طریق لینک اختصاصی زیر، {percent}٪ از هر پرداخت آن‌ها به عنوان پاداش به کیف پول شما واریز می‌شود.',
     ),
   shop_button_label: z.string().trim().min(1).max(60).default('فروشگاه SubFlow'),
+  menu_button_label: z.string().trim().max(40).default(''),
   menu_buy: z.string().trim().min(1).max(40).default(DEFAULT_BOT_MENU_LABELS.BUY),
   menu_renew: z.string().trim().min(1).max(40).default(DEFAULT_BOT_MENU_LABELS.RENEW),
   menu_wallet: z.string().trim().min(1).max(40).default(DEFAULT_BOT_MENU_LABELS.WALLET),
@@ -120,6 +121,17 @@ export function resolveBotMenuLabels(
   };
 }
 
+export function resolveTelegramMenuButtonLabel(
+  s: { brand_name?: string | null; bot_texts?: { menu_button_label?: string; shop_button_label?: string } | null },
+): string {
+  return (
+    s.bot_texts?.menu_button_label?.trim() ||
+    s.bot_texts?.shop_button_label?.trim() ||
+    s.brand_name?.trim() ||
+    'فروشگاه'
+  );
+}
+
 const LEGACY_DEFAULT_REFERRAL_MESSAGE =
   'با دعوت دوستان خود از طریق لینک اختصاصی زیر، ۲۰٪ از هر پرداخت آن‌ها به عنوان پاداش به کیف پول شما واریز می‌شود.';
 
@@ -137,6 +149,19 @@ export function renderReferralInviteMessage(template: string, percent: number): 
 export const runtimeSettingsSchema = z.object({
   brand_name: z.string().trim().max(60).default(''),
   brand_title: z.string().trim().max(80).default(''),
+  miniapp_hero_subtitle: z.string().trim().max(160).default(''),
+  brand_accent_color: z
+    .string()
+    .trim()
+    .refine((v) => v === '' || /^#[0-9a-fA-F]{6}$/.test(v), 'رنگ باید به فرمت #RRGGBB باشد.')
+    .default(''),
+  currency_label: z.string().trim().min(1).max(20).default('تومان'),
+  wallet_topup_presets: z
+    .array(z.number().int().min(1000).max(500_000_000))
+    .min(1)
+    .max(8)
+    .default([100000, 200000, 500000, 1000000]),
+  wallet_min_topup_toman: z.number().int().min(1000).max(50_000_000).default(10000),
   admin_locale: z
     .enum(['fa-IR', 'en-US', 'fa', 'en'])
     .default('fa-IR')

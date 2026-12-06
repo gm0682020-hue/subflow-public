@@ -279,6 +279,7 @@ export class PanelManagerService {
       const client = new SolidLayerClient({
         baseUrl: cleanUrl,
         apiKey: params.credentials.apiKey || '',
+        urlPolicy: this.urlPolicy,
       });
       client.setCustomOverrides({
         extraHeaders: params.config.extraHeaders,
@@ -293,6 +294,7 @@ export class PanelManagerService {
       const client = new PasarGuardClient({
         baseUrl: cleanUrl,
         apiKey: params.credentials.apiKey || '',
+        urlPolicy: this.urlPolicy,
       });
       client.setCustomOverrides({
         extraHeaders: params.config.extraHeaders,
@@ -311,6 +313,7 @@ export class PanelManagerService {
         password: params.credentials.password || undefined,
         extraHeaders: params.config.extraHeaders,
         customHttp: params.config.customHttp,
+        urlPolicy: this.urlPolicy,
       });
       return {
         adapter: new CustomHttpAdapter(client, {
@@ -326,6 +329,7 @@ export class PanelManagerService {
       apiToken: params.credentials.apiKey || undefined,
       username: params.credentials.username || undefined,
       password: params.credentials.password || undefined,
+      urlPolicy: this.urlPolicy,
     });
     client.setCustomOverrides({
       extraHeaders: params.config.extraHeaders,

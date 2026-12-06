@@ -12,13 +12,13 @@ function escapeHtml(text: string): string {
 export async function showAppsOsPrompt(
   replyFn: (text: string, kb: InlineKeyboard) => Promise<unknown>,
 ): Promise<void> {
-  await replyFn('سیستم‌عامل خود را برای دریافت اپلیکیشن Happ انتخاب کنید:', buildOsSelectionKeyboard('apps'));
+  await replyFn('سیستم‌عامل خود را برای دریافت اپلیکیشن اتصال انتخاب کنید:', buildOsSelectionKeyboard('apps'));
 }
 
 export function registerAppsHandlers(bot: Bot, deps: AppServices): void {
   bot.callbackQuery('apps:back', async (ctx) => {
     await ctx.answerCallbackQuery();
-    await safeEditMessageText(ctx, 'سیستم‌عامل خود را برای دریافت اپلیکیشن Happ انتخاب کنید:', {
+    await safeEditMessageText(ctx, 'سیستم‌عامل خود را برای دریافت اپلیکیشن اتصال انتخاب کنید:', {
       reply_markup: buildOsSelectionKeyboard('apps'),
     });
   });

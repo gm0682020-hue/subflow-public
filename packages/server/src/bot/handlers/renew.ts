@@ -85,6 +85,8 @@ async function renderRenewOptions(
 }
 
 export function registerRenewHandlers(bot: Bot, deps: AppServices): void {
+  const inFlightRenewals = new Set<number>();
+
   bot.callbackQuery(/^renew:sub:(\d+)$/, async (ctx) => {
     await ctx.answerCallbackQuery();
     const subId = Number(ctx.match[1]);
@@ -125,7 +127,7 @@ export function registerRenewHandlers(bot: Bot, deps: AppServices): void {
     const productId = Number(ctx.match[2]);
     const sub = deps.subscriptionService.getByIdForUser(subId, ctx.from.id);
     const product = deps.catalogService.getProductById(productId);
-    if (!sub || sub.isTrial === 1 || !product || !product.isActiveBool) {
+    if (!sub || sub.isTrial === 1 || !product || !product.isActiveBool || product.providerKey !== sub.providerKey) {
       await safeEditMessageText(ctx, 'امکان تمدید دلخواه وجود ندارد.');
       return;
     }
@@ -155,7 +157,7 @@ export function registerRenewHandlers(bot: Bot, deps: AppServices): void {
 
     const sub = deps.subscriptionService.getByIdForUser(subId, ctx.from.id);
     const variant = deps.catalogService.getVariantById(variantId);
-    if (!sub || !variant || !variant.isActiveBool) {
+    if (!sub || sub.isTrial === 1 || !variant || !variant.isActiveBool || variant.providerKey !== sub.providerKey) {
       await safeEditMessageText(ctx, 'اطلاعات تمدید معتبر نیست.');
       return;
     }
@@ -190,8 +192,8 @@ export function registerRenewHandlers(bot: Bot, deps: AppServices): void {
     );
 
     const text = [
-      `<b>تمدید اشتراک:</b> ${sub.label}`,
-      `<b>تعرفه:</b> ${variant.productName} — ${variant.name}`,
+      `<b>تمدید اشتراک:</b> ${escapeHtml(sub.label)}`,
+      `<b>تعرفه:</b> ${escapeHtml(variant.productName)} — ${escapeHtml(variant.name)}`,
       `<b>مبلغ:</b> ${formatToman(variant.priceToman)} تومان`,
       `<b>موجودی کیف پول:</b> ${formatToman(balance)} تومان`,
     ].join('\n');
@@ -200,26 +202,36 @@ export function registerRenewHandlers(bot: Bot, deps: AppServices): void {
   });
 
   bot.callbackQuery(/^renew:pay:wallet:(\d+):(\d+)(?::(\d+):(\d+))?$/, async (ctx) => {
+    const userId = ctx.from.id;
+    if (inFlightRenewals.has(userId)) {
+      await ctx.answerCallbackQuery('در حال پردازش تمدید قبلی هستید؛ کمی صبر کنید...');
+      return;
+    }
+    inFlightRenewals.add(userId);
     await ctx.answerCallbackQuery('در حال تمدید...');
     const subId = Number(ctx.match[1]);
     const variantId = Number(ctx.match[2]);
     const expectedAmountToman = ctx.match[3] ? Number(ctx.match[3]) : undefined;
     const ack = ctx.match[4] === '1';
+    const msgId = ctx.callbackQuery.message?.message_id;
+    const stableKey = msgId
+      ? `bot-renew:${userId}:msg:${msgId}:s:${subId}:v:${variantId}:a:${expectedAmountToman ?? ''}`
+      : `bot-renew:${ctx.callbackQuery.id}`;
     try {
       const order = deps.orderService.createWalletOrder({
-        userId: ctx.from.id,
+        userId,
         orderType: 'renew',
         variantId,
         expectedAmountToman,
         targetSubscriptionId: subId,
         renewalWarningAcknowledged: ack,
-        idempotencyKey: `bot-renew:${ctx.callbackQuery.id}`,
+        idempotencyKey: stableKey,
       });
       await ctx.editMessageText(`⏳ سفارش تمدید #${order.id} ثبت شد. در حال بروزرسانی...`);
       const res = await deps.provisioningService.executeOrder(order.id);
       if (res.outcome === 'completed') {
         await deps.notifierService.deliverSubscriptionToUser(
-          ctx.from.id,
+          userId,
           res.subscription,
           '✅ اشتراک شما با موفقیت تمدید شد.',
           res.order.id,
@@ -228,12 +240,14 @@ export function registerRenewHandlers(bot: Bot, deps: AppServices): void {
         await ctx.reply('⚠️ پرداخت انجام شد اما تمدید با خطا مواجه شد. تیم پشتیبانی بررسی می‌کند.');
         await deps.notifierService.alertAdminsProvisionFailure(
           order.id,
-          ctx.from.id,
+          userId,
           res.outcome === 'failed' ? res.error : 'Not claimable',
         );
       }
     } catch (err) {
       await ctx.reply(err instanceof AppError ? err.message : 'خطا در تمدید');
+    } finally {
+      inFlightRenewals.delete(userId);
     }
   });
 
@@ -245,13 +259,17 @@ export function registerRenewHandlers(bot: Bot, deps: AppServices): void {
     const ack = ctx.match[4] === '1';
 
     const sub = deps.subscriptionService.getByIdForUser(subId, ctx.from.id);
-    if (!sub) {
+    if (!sub || sub.isTrial === 1) {
       await ctx.editMessageText('اطلاعات تمدید معتبر نیست.');
       return;
     }
 
     try {
       const quote = deps.pricingService.quoteOrder({ variantId, expectedAmountToman });
+      if (quote.providerKey !== sub.providerKey) {
+        await ctx.editMessageText('تعرفه انتخاب‌شده با سرویس این اشتراک همخوانی ندارد.');
+        return;
+      }
       const cfg = deps.settingsService.getAll();
       const pickedCard = deps.cardPoolService?.selectCardForTicket();
       const cardNumber = pickedCard?.cardNumber ?? cfg.payment_card_number;
@@ -288,6 +306,7 @@ export function registerRenewHandlers(bot: Bot, deps: AppServices): void {
   });
 
   bot.callbackQuery(/^renew:cpay:(wallet|card):(\d+):(\d+):(\d+):(\d+):(\d+)$/, async (ctx) => {
+    const userId = ctx.from.id;
     const mode = ctx.match[1];
     const productId = Number(ctx.match[2]);
     const subId = Number(ctx.match[3]);
@@ -296,10 +315,19 @@ export function registerRenewHandlers(bot: Bot, deps: AppServices): void {
     const expectedAmountToman = Number(ctx.match[6]);
 
     if (mode === 'wallet') {
+      if (inFlightRenewals.has(userId)) {
+        await ctx.answerCallbackQuery('در حال پردازش تمدید قبلی هستید؛ کمی صبر کنید...');
+        return;
+      }
+      inFlightRenewals.add(userId);
       await ctx.answerCallbackQuery('در حال تمدید...');
+      const msgId = ctx.callbackQuery.message?.message_id;
+      const stableKey = msgId
+        ? `bot-crenew:${userId}:msg:${msgId}:s:${subId}:p:${productId}:d:${days}:g:${gb}:a:${expectedAmountToman}`
+        : `bot-crenew:${ctx.callbackQuery.id}`;
       try {
         const order = deps.orderService.createWalletOrder({
-          userId: ctx.from.id,
+          userId,
           orderType: 'renew',
           productId,
           days,
@@ -307,13 +335,13 @@ export function registerRenewHandlers(bot: Bot, deps: AppServices): void {
           expectedAmountToman,
           targetSubscriptionId: subId,
           renewalWarningAcknowledged: true,
-          idempotencyKey: `bot-crenew:${ctx.callbackQuery.id}`,
+          idempotencyKey: stableKey,
         });
         await ctx.editMessageText(`⏳ سفارش تمدید #${order.id} ثبت شد. در حال بروزرسانی...`);
         const res = await deps.provisioningService.executeOrder(order.id);
         if (res.outcome === 'completed') {
           await deps.notifierService.deliverSubscriptionToUser(
-            ctx.from.id,
+            userId,
             res.subscription,
             '✅ اشتراک شما با موفقیت تمدید شد.',
             res.order.id,
@@ -322,19 +350,30 @@ export function registerRenewHandlers(bot: Bot, deps: AppServices): void {
           await ctx.reply('⚠️ پرداخت انجام شد اما تمدید با خطا مواجه شد.');
           await deps.notifierService.alertAdminsProvisionFailure(
             order.id,
-            ctx.from.id,
+            userId,
             res.outcome === 'failed' ? res.error : 'Not claimable',
           );
         }
       } catch (err) {
         await ctx.reply(err instanceof AppError ? err.message : 'خطا در تمدید');
+      } finally {
+        inFlightRenewals.delete(userId);
       }
       return;
     }
 
     await ctx.answerCallbackQuery();
     try {
+      const sub = deps.subscriptionService.getByIdForUser(subId, userId);
+      if (!sub || sub.isTrial === 1) {
+        await ctx.editMessageText('اطلاعات تمدید معتبر نیست.');
+        return;
+      }
       const quote = deps.pricingService.quoteOrder({ productId, days, gb, expectedAmountToman });
+      if (quote.providerKey !== sub.providerKey) {
+        await ctx.editMessageText('تعرفه انتخاب‌شده با سرویس این اشتراک همخوانی ندارد.');
+        return;
+      }
       const cfg = deps.settingsService.getAll();
       const pickedCard = deps.cardPoolService?.selectCardForTicket();
       const cardNumber = pickedCard?.cardNumber ?? cfg.payment_card_number;

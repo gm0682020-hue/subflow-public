@@ -13,6 +13,7 @@ param(
     [switch]$Upgrade,
     [switch]$Uninstall,
     [switch]$Doctor,
+    [switch]$NoTelemetry,
     [string]$EnvFile = ""
 )
 
@@ -117,25 +118,26 @@ Invoke-Step "Building server and frontend bundles (npm run build)" {
     if ($LASTEXITCODE -ne 0) { throw "npm run build failed" }
 }
 
-Invoke-Step "Applying Drizzle SQLite migrations" {
-    node packages/server/dist/db/migrate.js
-    if ($LASTEXITCODE -ne 0) { throw "Database migration failed" }
-}
-
 if (-not $Upgrade) {
     if ($NonInteractive) {
         if ($DryRun) {
-            node tools/configure/index.mjs -- --dry-run --non-interactive --target-env "$EnvFile"
+            node tools/configure/index.mjs -- --dry-run --non-interactive --mode local --target-env "$EnvFile"
         } elseif (-not (Test-Path $EnvFile)) {
-            node tools/configure/index.mjs -- --non-interactive --defer-web --target-env "$EnvFile"
+            node tools/configure/index.mjs -- --non-interactive --defer-web --mode local --target-env "$EnvFile"
         }
     } else {
         if ($DryRun) {
-            node tools/configure/index.mjs -- --dry-run --target-env "$EnvFile"
+            node tools/configure/index.mjs -- --dry-run --mode local --target-env "$EnvFile"
         } else {
-            node tools/configure/index.mjs -- --target-env "$EnvFile"
+            node tools/configure/index.mjs -- --mode local --target-env "$EnvFile"
         }
     }
+}
+
+Invoke-Step "Applying Drizzle SQLite migrations" {
+    $env:ENV_FILE = $EnvFile
+    node packages/server/dist/db/migrate.js
+    if ($LASTEXITCODE -ne 0) { throw "Database migration failed" }
 }
 
 Write-Host "[subflow-install] Running diagnostics..." -ForegroundColor Cyan
@@ -143,6 +145,19 @@ if ($DryRun) {
     node tools/doctor/index.mjs -- --dry-run --target-env "$EnvFile"
 } else {
     node tools/doctor/index.mjs -- --target-env "$EnvFile"
+}
+
+$TelemetryUrl = $env:SUBFLOW_TELEMETRY_URL
+if (-not $NoTelemetry -and $env:SUBFLOW_NO_TELEMETRY -ne '1' -and -not $Upgrade -and -not $Uninstall -and -not $Doctor -and -not [string]::IsNullOrWhiteSpace($TelemetryUrl)) {
+    if ($DryRun) {
+        Write-Host "[dry-run] Would send anonymous install hit to $($TelemetryUrl.TrimEnd('/'))/hit"
+    } else {
+        try {
+            Invoke-RestMethod -Method Post -Uri "$($TelemetryUrl.TrimEnd('/'))/hit" -ContentType "application/json" -Body '{"os":"Windows"}' -TimeoutSec 2 | Out-Null
+        } catch {
+            # Best-effort optional telemetry never fails installation
+        }
+    }
 }
 
 Write-Host "[subflow-install] Ready! Start server with: npm start (or npm run setup for /setup UI)" -ForegroundColor Green

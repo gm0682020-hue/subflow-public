@@ -4,7 +4,16 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AuditService } from './audit.service.js';
 
-export const PUBLIC_GITHUB_REPO = 'gm0682020-hue/subflow-public';
+export const DEFAULT_GITHUB_REPO = 'gm0682020-hue/subflow-public';
+export const PUBLIC_GITHUB_REPO = DEFAULT_GITHUB_REPO;
+
+export function resolveGithubRepoSlug(override?: string): string {
+  const cand = (override ?? process.env.UPDATE_GITHUB_REPO ?? '').trim();
+  if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(cand)) {
+    return cand;
+  }
+  return DEFAULT_GITHUB_REPO;
+}
 export const CANONICAL_UPGRADE_COMMAND =
   'sudo bash /opt/subflow/scripts/install.sh --upgrade --env-file /etc/subflow/.env';
 
@@ -25,6 +34,8 @@ export interface SystemUpdateStatus {
   checkedAt: number;
   checkError: string | null;
   manualCommand: string;
+  totalInstalls: number | null;
+  totalReleaseDownloads: number | null;
 }
 
 export function normalizeSemver(raw: string): [number, number, number] | null {
@@ -85,12 +96,15 @@ export class SystemUpdateService {
   private readonly statusFile: string;
   private readonly systemdPathFile: string;
   private readonly envFilePath: string;
+  private readonly repoSlug: string;
   private cachedRelease: {
     latestVersion: string | null;
     releaseName: string | null;
     releaseUrl: string | null;
     publishedAt: string | null;
     releaseNotes: string | null;
+    totalInstalls: number | null;
+    totalReleaseDownloads: number | null;
     checkedAt: number;
     checkError: string | null;
   } | null = null;
@@ -101,6 +115,7 @@ export class SystemUpdateService {
     envFilePath?: string;
     systemdPathFile?: string;
     auditService?: AuditService;
+    githubRepo?: string;
   }) {
     const here = path.dirname(fileURLToPath(import.meta.url));
     this.appRoot = opts.appRoot ?? path.resolve(here, '../../../..');
@@ -111,6 +126,7 @@ export class SystemUpdateService {
     this.statusFile = path.join(opts.dataDir, 'update-status.json');
     this.systemdPathFile = opts.systemdPathFile ?? '/etc/systemd/system/subflow-update.path';
     this.envFilePath = opts.envFilePath ?? (process.env.ENV_FILE || '/etc/subflow/.env');
+    this.repoSlug = resolveGithubRepoSlug(opts.githubRepo);
     this.auditService = opts.auditService;
   }
 
@@ -152,6 +168,20 @@ export class SystemUpdateService {
     return { state: 'idle', message: null };
   }
 
+  private readLocalInstallsCount(): number | null {
+    try {
+      const p = path.join(this.appRoot, 'docs', 'stats', 'installs.json');
+      if (!fs.existsSync(p)) return null;
+      const parsed = JSON.parse(fs.readFileSync(p, 'utf8')) as {
+        stats?: { totalTrackedInstalls?: unknown };
+      };
+      const n = Number(parsed?.stats?.totalTrackedInstalls);
+      return Number.isFinite(n) && n >= 0 ? n : null;
+    } catch {
+      return null;
+    }
+  }
+
   async checkUpdates(forceRefresh = false): Promise<SystemUpdateStatus> {
     const cacheFresh =
       !forceRefresh &&
@@ -161,9 +191,11 @@ export class SystemUpdateService {
     if (!cacheFresh) {
       let latestVersion: string | null = null;
       let releaseName: string | null = null;
-      let releaseUrl: string | null = `https://github.com/${PUBLIC_GITHUB_REPO}/releases`;
+      let releaseUrl: string | null = `https://github.com/${this.repoSlug}/releases`;
       let publishedAt: string | null = null;
       let releaseNotes: string | null = null;
+      let totalReleaseDownloads: number | null = null;
+      let totalInstalls: number | null = this.readLocalInstallsCount();
       let checkError: string | null = null;
 
       try {
@@ -172,7 +204,7 @@ export class SystemUpdateService {
           'User-Agent': `SubFlow/${this.currentVersion}`,
         };
         const res = await fetch(
-          `https://api.github.com/repos/${PUBLIC_GITHUB_REPO}/releases/latest`,
+          `https://api.github.com/repos/${this.repoSlug}/releases/latest`,
           { headers, signal: AbortSignal.timeout(6000) },
         );
         if (res.ok) {
@@ -182,15 +214,22 @@ export class SystemUpdateService {
             html_url?: string;
             published_at?: string;
             body?: string;
+            assets?: Array<{ download_count?: number }>;
           };
           latestVersion = (data.tag_name ?? '').replace(/^v/i, '').trim() || null;
           releaseName = data.name?.trim() || data.tag_name?.trim() || null;
           releaseUrl = data.html_url?.trim() || releaseUrl;
           publishedAt = data.published_at ?? null;
           releaseNotes = data.body ? data.body.slice(0, 1200) : null;
+          if (Array.isArray(data.assets)) {
+            totalReleaseDownloads = data.assets.reduce(
+              (acc, a) => acc + (Number(a.download_count) || 0),
+              0,
+            );
+          }
         } else if (res.status === 404) {
           const tagRes = await fetch(
-            `https://api.github.com/repos/${PUBLIC_GITHUB_REPO}/tags?per_page=1`,
+            `https://api.github.com/repos/${this.repoSlug}/tags?per_page=1`,
             { headers, signal: AbortSignal.timeout(6000) },
           );
           if (tagRes.ok) {
@@ -199,11 +238,32 @@ export class SystemUpdateService {
             if (firstTag) {
               latestVersion = firstTag.replace(/^v/i, '');
               releaseName = firstTag;
-              releaseUrl = `https://github.com/${PUBLIC_GITHUB_REPO}/releases/tag/${encodeURIComponent(firstTag)}`;
+              releaseUrl = `https://github.com/${this.repoSlug}/releases/tag/${encodeURIComponent(firstTag)}`;
             }
           }
         } else {
           checkError = `GitHub HTTP ${res.status}`;
+        }
+
+        const statsRes = await fetch(
+          `https://raw.githubusercontent.com/${this.repoSlug}/${encodeURIComponent(this.gitBranch || 'main')}/docs/stats/installs.json`,
+          { signal: AbortSignal.timeout(4000) },
+        ).catch(() => null);
+        if (statsRes?.ok) {
+          const statsJson = (await statsRes.json().catch(() => null)) as {
+            stats?: { totalTrackedInstalls?: unknown; releaseDownloads?: unknown };
+          } | null;
+          const remoteTracked = Number(statsJson?.stats?.totalTrackedInstalls);
+          const remoteDl = Number(statsJson?.stats?.releaseDownloads);
+          if (Number.isFinite(remoteDl) && remoteDl >= 0) {
+            totalReleaseDownloads = Math.max(totalReleaseDownloads ?? 0, remoteDl);
+          }
+          if (Number.isFinite(remoteTracked) && remoteTracked >= 0) {
+            totalInstalls = Math.max(totalInstalls ?? 0, remoteTracked);
+          }
+        }
+        if (totalReleaseDownloads !== null) {
+          totalInstalls = Math.max(totalInstalls ?? 0, totalReleaseDownloads);
         }
       } catch (err) {
         checkError = err instanceof Error ? err.message : 'GitHub check unavailable';
@@ -215,6 +275,8 @@ export class SystemUpdateService {
         releaseUrl,
         publishedAt,
         releaseNotes,
+        totalInstalls,
+        totalReleaseDownloads,
         checkedAt: Date.now(),
         checkError,
       };
@@ -229,7 +291,7 @@ export class SystemUpdateService {
       currentVersion: this.currentVersion,
       gitCommit: this.gitCommit,
       gitBranch: this.gitBranch,
-      repoSlug: PUBLIC_GITHUB_REPO,
+      repoSlug: this.repoSlug,
       latestVersion: rel.latestVersion,
       releaseName: rel.releaseName,
       releaseUrl: rel.releaseUrl,
@@ -242,6 +304,8 @@ export class SystemUpdateService {
       checkedAt: rel.checkedAt,
       checkError: rel.checkError,
       manualCommand: CANONICAL_UPGRADE_COMMAND,
+      totalInstalls: rel.totalInstalls,
+      totalReleaseDownloads: rel.totalReleaseDownloads,
     };
   }
 

@@ -56,6 +56,8 @@ export function App(props: { initialData: BootstrapPayload }) {
   const [selectedPlan, setSelectedPlan] = useState<PendingSelection | null>(null);
   const [payMode, setPayMode] = useState<'choose' | 'card'>('choose');
   const [renewSubId, setRenewSubId] = useState<number | null>(null);
+  const [renewCompatibleProductIds, setRenewCompatibleProductIds] = useState<number[] | null>(null);
+  const [renewPreservesUrl, setRenewPreservesUrl] = useState<boolean>(true);
   const [renewWarning, setRenewWarning] = useState<string | null>(null);
   const [renewAck, setRenewAck] = useState(false);
 
@@ -97,6 +99,25 @@ export function App(props: { initialData: BootstrapPayload }) {
 
   const { copy, user, catalog, config } = data;
   const loc = copy.locale;
+  const isMaintenance = Boolean(data.maintenance?.enabled || config.maintenanceMode);
+  const maintenanceText = data.maintenance?.message || config.maintenanceMessage || '';
+  const [contactModal, setContactModal] = useState<{
+    title: string;
+    message: string;
+    url: string | null;
+  } | null>(null);
+
+  useEffect(() => {
+    document.title = copy.brandTitle || 'Shop';
+    const accent = (copy.accentColor || config.brandAccentColor || '').trim();
+    if (/^#[0-9a-fA-F]{6}$/.test(accent)) {
+      document.documentElement.style.setProperty('--accent', accent);
+      document.documentElement.style.setProperty('--action-primary-bg', accent);
+    } else {
+      document.documentElement.style.removeProperty('--accent');
+      document.documentElement.style.removeProperty('--action-primary-bg');
+    }
+  }, [copy.brandTitle, copy.accentColor, config.brandAccentColor]);
 
   const ensureSecondary = async (): Promise<SecondaryModule> => {
     if (secMod) return secMod;
@@ -243,6 +264,8 @@ export function App(props: { initialData: BootstrapPayload }) {
     resetCheckoutStates();
     if (nextTab !== 'renew') {
       setRenewSubId(null);
+      setRenewCompatibleProductIds(null);
+      setRenewPreservesUrl(true);
     }
     setShortfallTopup(nextTab === 'wallet' ? topupPrefill : undefined);
     setTab(nextTab);
@@ -277,7 +300,12 @@ export function App(props: { initialData: BootstrapPayload }) {
     setErrorMsg(null);
     try {
       const preview = await miniappApi.renewPreview(subId);
+      resetCheckoutStates();
       setRenewSubId(subId);
+      setRenewCompatibleProductIds(
+        Array.isArray(preview.compatibleProductIds) ? preview.compatibleProductIds : null,
+      );
+      setRenewPreservesUrl(preview.preservesSubscriptionUrlOnRenew);
       setRenewWarning(preview.requiresWarningAcknowledgement ? preview.warningMessage : null);
       setRenewAck(!preview.requiresWarningAcknowledgement);
     } catch (err) {
@@ -303,13 +331,15 @@ export function App(props: { initialData: BootstrapPayload }) {
 
   const openCustomBuilder = async (prod: CatalogProduct) => {
     const initDays = Math.min(prod.maxDays, Math.max(prod.minDays, 30));
-    const alignedDays =
-      prod.minDays +
-      Math.round((initDays - prod.minDays) / prod.daysStep) * prod.daysStep;
+    const alignedDays = Math.min(
+      prod.maxDays,
+      prod.minDays + Math.floor((initDays - prod.minDays) / prod.daysStep) * prod.daysStep,
+    );
     const initGb = Math.min(prod.maxGb, Math.max(prod.minGb, 50));
-    const alignedGb =
-      prod.minGb +
-      Math.round((initGb - prod.minGb) / prod.gbStep) * prod.gbStep;
+    const alignedGb = Math.min(
+      prod.maxGb,
+      prod.minGb + Math.floor((initGb - prod.minGb) / prod.gbStep) * prod.gbStep,
+    );
 
     setCustomProduct(prod);
     setCustomDays(alignedDays);
@@ -471,6 +501,25 @@ export function App(props: { initialData: BootstrapPayload }) {
     }
   };
 
+  const handleResetSubscriptionLink = async (subId: number) => {
+    if (inFlightActionRef.current || busy) return;
+    inFlightActionRef.current = true;
+    setBusy(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      await miniappApi.resetSubscriptionLink(subId);
+      const res = await miniappApi.getSubscriptions();
+      setSubs(res.subscriptions);
+      setStatusMsg(copy.labels.resetLinkOk);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Error');
+    } finally {
+      inFlightActionRef.current = false;
+      setBusy(false);
+    }
+  };
+
   const handleSendAppToTelegram = async (os: OsKey) => {
     setBusy(true);
     try {
@@ -485,7 +534,8 @@ export function App(props: { initialData: BootstrapPayload }) {
 
   const supportUrl = buildTgLink(config.supportTelegram);
   const coopUrl = buildTgLink(config.cooperationTelegram);
-  const renewBlockedByAck = tab === 'renew' && Boolean(renewWarning) && !renewAck;
+  const renewBlockedByAck =
+    tab === 'renew' && (!renewPreservesUrl || Boolean(renewWarning)) && !renewAck;
   const minCatalogPrice = computeMinCatalogPrice(catalog);
 
   const userDisplay = user.firstName?.trim() || (user.username ? `@${user.username}` : '');
@@ -505,6 +555,11 @@ export function App(props: { initialData: BootstrapPayload }) {
         )}
       </header>
 
+      {isMaintenance && maintenanceText && (
+        <div class="badge badge-warn banner">
+          {maintenanceText}
+        </div>
+      )}
       {errorMsg && <div class="badge badge-err banner">{errorMsg}</div>}
       {statusMsg && <div class="badge badge-ok banner">{statusMsg}</div>}
 
@@ -550,7 +605,7 @@ export function App(props: { initialData: BootstrapPayload }) {
               </div>
             </div>
             <div class="cta-group">
-              <Button primary onClick={() => navigate('buy')}>
+              <Button primary disabled={isMaintenance} onClick={() => navigate('buy')}>
                 {copy.actions.buySubscription}
               </Button>
               {minCatalogPrice !== null && (
@@ -563,7 +618,9 @@ export function App(props: { initialData: BootstrapPayload }) {
           </div>
 
           <div class="grid-2">
-            <Button onClick={() => navigate('renew')}>{copy.actions.renewSubscription}</Button>
+            <Button disabled={isMaintenance} onClick={() => navigate('renew')}>
+              {copy.actions.renewSubscription}
+            </Button>
             <Button onClick={() => navigate('wallet')}>{copy.actions.wallet}</Button>
             <Button onClick={() => navigate('subs')}>
               {copy.actions.mySubscriptions}
@@ -571,7 +628,11 @@ export function App(props: { initialData: BootstrapPayload }) {
                 ? ` (${formatFaNumber(data.activeSubscriptionCount, loc)})`
                 : ''}
             </Button>
-            <Button onClick={() => navigate('trial')}>{copy.actions.freeTrial}</Button>
+            {config.trialEnabled && (
+              <Button disabled={isMaintenance} onClick={() => navigate('trial')}>
+                {copy.actions.freeTrial}
+              </Button>
+            )}
             <Button onClick={() => navigate('guides')}>{copy.actions.connectionGuide}</Button>
             <Button onClick={() => navigate('apps')}>{copy.actions.applications}</Button>
           </div>
@@ -582,7 +643,15 @@ export function App(props: { initialData: BootstrapPayload }) {
                 {copy.actions.support}
               </a>
             ) : (
-              <Button onClick={() => setStatusMsg(copy.texts.supportMessage)}>
+              <Button
+                onClick={() =>
+                  setContactModal({
+                    title: copy.actions.support,
+                    message: copy.texts.supportMessage,
+                    url: supportUrl,
+                  })
+                }
+              >
                 {copy.actions.support}
               </Button>
             )}
@@ -591,12 +660,36 @@ export function App(props: { initialData: BootstrapPayload }) {
                 {copy.actions.cooperation}
               </a>
             ) : (
-              <Button onClick={() => setStatusMsg(copy.texts.cooperationMessage)}>
+              <Button
+                onClick={() =>
+                  setContactModal({
+                    title: copy.actions.cooperation,
+                    message: copy.texts.cooperationMessage,
+                    url: coopUrl,
+                  })
+                }
+              >
                 {copy.actions.cooperation}
               </Button>
             )}
-            <Button onClick={() => navigate('referral')}>{copy.actions.referral}</Button>
+            {config.referralEnabled !== false && (
+              <Button onClick={() => navigate('referral')}>{copy.actions.referral}</Button>
+            )}
           </div>
+          {contactModal && (
+            <div class="modal-backdrop" onClick={() => setContactModal(null)}>
+              <div class="modal-box" onClick={(e) => e.stopPropagation()}>
+                <strong>{contactModal.title}</strong>
+                <p class="muted m0">{contactModal.message}</p>
+                {contactModal.url && (
+                  <a class="btn btn-primary" href={contactModal.url} target="_blank" rel="noreferrer">
+                    {contactModal.title}
+                  </a>
+                )}
+                <Button onClick={() => setContactModal(null)}>{copy.actions.back}</Button>
+              </div>
+            </div>
+          )}
         </>
       )}
 
@@ -613,6 +706,7 @@ export function App(props: { initialData: BootstrapPayload }) {
           renewWarning={renewWarning}
           renewAck={renewAck}
           initialTopupAmount={shortfallTopup}
+          onResetSubscriptionLink={handleResetSubscriptionLink}
           setRenewAck={setRenewAck}
           onSelectSubscriptionForRenew={selectSubscriptionForRenew}
           onStartRenewForSub={async (subId) => {
@@ -629,7 +723,10 @@ export function App(props: { initialData: BootstrapPayload }) {
         <>
           {(tab === 'buy' || renewSubId !== null) && !selectedPlan && !customProduct && (
             <>
-              {catalog.map((prod) => {
+              {(tab === 'renew' && renewCompatibleProductIds !== null
+                ? catalog.filter((prod) => renewCompatibleProductIds.includes(prod.id))
+                : catalog
+              ).map((prod) => {
                 const isProviderDisabled = prod.available === false;
                 return (
                 <Card key={prod.id}>
@@ -841,6 +938,7 @@ export function App(props: { initialData: BootstrapPayload }) {
                             productId: selectedPlan.variantId ? undefined : selectedPlan.productId,
                             days: selectedPlan.variantId ? undefined : selectedPlan.days,
                             gb: selectedPlan.variantId ? undefined : selectedPlan.gb,
+                            orderType: tab === 'renew' ? 'renew' : 'purchase',
                           });
                           setAppliedPromo(res);
                         } catch (err) {

@@ -15,11 +15,19 @@ export function normalizePersianMenuText(text: string): string {
 
 const menuKeyboardCache = new Map<string, Keyboard>();
 
+export interface MainMenuVisibilityOptions {
+  trialEnabled?: boolean;
+  referralEnabled?: boolean;
+}
+
 export function buildMainMenuKeyboard(
   emojiIds: Record<string, string> = {},
   isAdmin = false,
   labels: BotMenuLabelsMap = MENU_LABELS,
+  visibility: MainMenuVisibilityOptions = {},
 ): Keyboard {
+  const trialEnabled = visibility.trialEnabled !== false;
+  const referralEnabled = visibility.referralEnabled !== false;
   const cacheKey = JSON.stringify([
     emojiIds.buy ?? '',
     emojiIds.renew ?? '',
@@ -42,6 +50,8 @@ export function buildMainMenuKeyboard(
     labels.COOPERATION,
     labels.REFERRAL,
     isAdmin ? '1' : '0',
+    trialEnabled ? '1' : '0',
+    referralEnabled ? '1' : '0',
   ]);
   const cached = menuKeyboardCache.get(cacheKey);
   if (cached) return cached;
@@ -56,14 +66,18 @@ export function buildMainMenuKeyboard(
   addStyledReplyButton(kb, labels.MY_SUBS, 'primary', emojiIds.subscriptions);
   kb.row();
 
-  addStyledReplyButton(kb, labels.TRIAL, 'danger', emojiIds.trial);
+  if (trialEnabled) {
+    addStyledReplyButton(kb, labels.TRIAL, 'danger', emojiIds.trial);
+  }
   addStyledReplyButton(kb, labels.GUIDE, 'danger', emojiIds.guides);
   addStyledReplyButton(kb, labels.APPS, 'danger', emojiIds.apps);
   kb.row();
 
   addStyledReplyButton(kb, labels.SUPPORT, undefined, emojiIds.support);
   addStyledReplyButton(kb, labels.COOPERATION, undefined, emojiIds.cooperation);
-  addStyledReplyButton(kb, labels.REFERRAL, undefined, emojiIds.referral);
+  if (referralEnabled) {
+    addStyledReplyButton(kb, labels.REFERRAL, undefined, emojiIds.referral);
+  }
 
   if (isAdmin) {
     kb.row();

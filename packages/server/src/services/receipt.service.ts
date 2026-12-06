@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { and, count, desc, eq, like, or, sql, type SQL } from 'drizzle-orm';
 import type Database from 'better-sqlite3';
-import { RenewalWarningRequiredError } from '../core/domain/errors.js';
+import { AppError, RenewalWarningRequiredError } from '../core/domain/errors.js';
 import { normalizeCustomUsername } from '../core/domain/username.js';
 import {
   detectImageExtension,
@@ -122,6 +122,24 @@ export class ReceiptService {
 
     try {
       return runImmediateTx(this.sqlite, this.db, (txDb) => {
+        const existingOrder = txDb
+          .select()
+          .from(orders)
+          .where(eq(orders.idempotencyKey, input.idempotencyKey))
+          .get();
+        if (existingOrder) {
+          const existingReceipt = txDb
+            .select()
+            .from(receipts)
+            .where(eq(receipts.orderId, existingOrder.id))
+            .get();
+          if (!existingReceipt) {
+            throw new AppError('CONFLICT', 'سفارش تکراری بدون رسید مرتبط وجود دارد.', 409);
+          }
+          removeReceiptImageSafe(this.receiptsDir, imagePath);
+          return { order: existingOrder, receipt: existingReceipt };
+        }
+
         const user = txDb.select().from(users).where(eq(users.id, input.userId)).get();
         if (!user || user.isBanned === 1) {
           throw new Error('User is banned or does not exist');
@@ -150,11 +168,14 @@ export class ReceiptService {
               )
             : null;
         const finalAmountToman = promoEval ? promoEval.finalAmountToman : quote.amountToman;
+        if (hasPromo && input.expectedAmountToman !== undefined && finalAmountToman !== input.expectedAmountToman) {
+          throw new AppError('PRICE_CHANGED', 'Price changed after applying discount; please refresh.', 409);
+        }
 
         let providerKey = quote.providerKey;
         if (input.orderType === 'renew') {
           if (!input.targetSubscriptionId) {
-            throw new Error('Target subscription ID is required for renewal');
+            throw new AppError('VALIDATION_ERROR', 'انتخاب اشتراک هدف برای تمدید الزامی است.', 400);
           }
           const sub = txDb
             .select()
@@ -166,8 +187,15 @@ export class ReceiptService {
               ),
             )
             .get();
-          if (!sub || sub.isTrial === 1) {
-            throw new Error('Renewable subscription not found');
+          if (!sub || sub.isTrial === 1 || sub.supersededBySubscriptionId !== null) {
+            throw new AppError('NOT_FOUND', 'اشتراک قابل تمدید یافت نشد.', 404);
+          }
+          if (sub.providerKey !== quote.providerKey) {
+            throw new AppError(
+              'PROVIDER_MISMATCH',
+              'تعرفه انتخاب‌شده با سرویس‌دهنده این اشتراک همخوانی ندارد.',
+              400,
+            );
           }
           providerKey = sub.providerKey;
           if (!quote.preservesSubscriptionUrlOnRenew && !input.renewalWarningAcknowledged) {
@@ -455,6 +483,21 @@ export class ReceiptService {
         };
       }
 
+      if (input.decision === 'approved' && preCheck.purpose === 'order_payment' && preCheck.orderId !== null) {
+        const linkedOrder = txDb
+          .select({ status: orders.status })
+          .from(orders)
+          .where(eq(orders.id, preCheck.orderId))
+          .get();
+        if (!linkedOrder || linkedOrder.status !== 'awaiting_receipt') {
+          throw new AppError(
+            'ORDER_ALREADY_CLOSED',
+            'سفارش مرتبط با این رسید قبلاً بسته یا پردازش شده است و قابل تایید نیست.',
+            409,
+          );
+        }
+      }
+
       const finalApprovedAmount =
         input.decision === 'approved'
           ? (input.approvedAmountToman ?? preCheck.amountToman)
@@ -514,7 +557,6 @@ export class ReceiptService {
           const payer = txDb
             .select({
               referredByUserId: users.referredByUserId,
-              customCommissionPercent: users.customCommissionPercent,
             })
             .from(users)
             .where(eq(users.id, updated.userId))
@@ -524,6 +566,7 @@ export class ReceiptService {
               ? txDb
                   .select({
                     id: users.id,
+                    isBanned: users.isBanned,
                     customCommissionPercent: users.customCommissionPercent,
                   })
                   .from(users)
@@ -534,10 +577,7 @@ export class ReceiptService {
             referrer?.customCommissionPercent !== null &&
             referrer?.customCommissionPercent !== undefined
               ? referrer.customCommissionPercent
-              : payer?.customCommissionPercent !== null &&
-                  payer?.customCommissionPercent !== undefined
-                ? payer.customCommissionPercent
-                : cfg.referral_commission_percent;
+              : cfg.referral_commission_percent;
           const firstOnlyOk =
             cfg.referral_commission_mode !== 'first_receipt_only' ||
             txDb
@@ -553,15 +593,16 @@ export class ReceiptService {
               .get() === undefined;
 
           if (
-            payer?.referredByUserId &&
-            payer.referredByUserId !== updated.userId &&
+            referrer &&
+            referrer.isBanned === 0 &&
+            referrer.id !== updated.userId &&
             effectivePercent > 0 &&
             firstOnlyOk
           ) {
             const commission = Math.floor((finalApprovedAmount * effectivePercent) / 100);
             if (commission > 0) {
               const refTx = this.walletService.applyTxMutation(txDb, {
-                userId: payer.referredByUserId,
+                userId: referrer.id,
                 type: 'referral_commission',
                 amountToman: commission,
                 idempotencyKey: `ref_comm:receipt:${updated.id}`,
@@ -571,7 +612,7 @@ export class ReceiptService {
               });
               if (refTx.applied) {
                 referralReward = {
-                  referrerUserId: payer.referredByUserId,
+                  referrerUserId: referrer.id,
                   amountToman: commission,
                 };
               }

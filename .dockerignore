@@ -1,0 +1,16 @@
+.git
+node_modules
+*/node_modules
+data
+backups
+dist
+*/dist
+.env
+.env.*
+!.env.example
+.deploy-state.json
+*.db*
+*.log
+*.pem
+*.key
+release-assets

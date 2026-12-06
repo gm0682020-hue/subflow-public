@@ -53,12 +53,16 @@ export function registerWalletHandlers(bot: Bot, deps: AppServices): void {
   bot.callbackQuery('wallet:topup', async (ctx) => {
     await ctx.answerCallbackQuery();
     deps.userService.setBotState(ctx.from.id, null);
+    const cfg = deps.settingsService.getAll();
+    const presets = cfg.wallet_topup_presets?.length
+      ? cfg.wallet_topup_presets
+      : [100_000, 200_000, 500_000, 1_000_000];
+    const currencyLabel = cfg.currency_label?.trim() || 'تومان';
     const kb = new InlineKeyboard();
-    addStyledInlineButton(kb, '۱۰۰٬۰۰۰ تومان', 'wallet:amt:100000', 'primary');
-    addStyledInlineButton(kb, '۲۰۰٬۰۰۰ تومان', 'wallet:amt:200000', 'primary');
-    kb.row();
-    addStyledInlineButton(kb, '۵۰۰٬۰۰۰ تومان', 'wallet:amt:500000', 'primary');
-    addStyledInlineButton(kb, '۱٬۰۰۰٬۰۰۰ تومان', 'wallet:amt:1000000', 'primary');
+    presets.forEach((amt, idx) => {
+      addStyledInlineButton(kb, `${formatToman(amt)} ${currencyLabel}`, `wallet:amt:${amt}`, 'primary');
+      if (idx % 2 === 1 && idx < presets.length - 1) kb.row();
+    });
     kb.row();
     addStyledInlineButton(kb, 'مبلغ دلخواه', 'wallet:amt:custom');
     kb.row();
@@ -71,12 +75,15 @@ export function registerWalletHandlers(bot: Bot, deps: AppServices): void {
     await ctx.answerCallbackQuery();
     const raw = ctx.match[1];
     if (raw === 'custom') {
+      const cfg = deps.settingsService.getAll();
+      const minTopup = cfg.wallet_min_topup_toman ?? 10_000;
+      const currencyLabel = cfg.currency_label?.trim() || 'تومان';
       deps.userService.setBotState(ctx.from.id, { flow: 'topup_amount' });
       const kb = new InlineKeyboard();
       addStyledInlineButton(kb, '⬅️ بازگشت', 'wallet:topup');
       await safeEditMessageText(
         ctx,
-        'مبلغ دلخواه را به <b>تومان</b> و با اعداد انگلیسی یا فارسی وارد کنید (مثال: 150000):',
+        `مبلغ دلخواه را به <b>${escapeHtml(currencyLabel)}</b> وارد کنید (حداقل ${formatToman(minTopup)}):`,
         { parse_mode: 'HTML', reply_markup: kb },
       );
       return;

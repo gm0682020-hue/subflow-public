@@ -23,8 +23,8 @@ export function tryNormalizeCustomUsername(raw: string): string | null {
   }
 }
 
-export function generateRandomUsername(prefix = 'nd'): string {
-  const cleanPrefix = prefix.replace(/[^a-zA-Z0-9]/g, '').toLowerCase().slice(0, 6) || 'nd';
+export function generateRandomUsername(prefix = 'sf'): string {
+  const cleanPrefix = prefix.replace(/[^a-zA-Z0-9]/g, '').toLowerCase().slice(0, 8) || 'sf';
   const suffix = crypto.randomBytes(4).toString('hex');
   return `${cleanPrefix}_${suffix}`;
 }

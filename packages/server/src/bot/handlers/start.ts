@@ -42,7 +42,10 @@ export function registerStartHandler(bot: Bot, deps: AppServices): void {
       'فروشگاه SubFlow';
 
     await ctx.reply(settings.bot_texts.welcome, {
-      reply_markup: buildMainMenuKeyboard(settings.bot_button_emoji_ids, isAdmin, menuLabels),
+      reply_markup: buildMainMenuKeyboard(settings.bot_button_emoji_ids, isAdmin, menuLabels, {
+        trialEnabled: settings.trial_enabled,
+        referralEnabled: settings.referral_enabled,
+      }),
     });
 
     await ctx.reply('برای دسترسی سریع به نسخه وب‌اپلیکیشن فروشگاه روی دکمه زیر بزنید:', {
@@ -70,6 +73,10 @@ export function registerStartHandler(bot: Bot, deps: AppServices): void {
         settings.bot_button_emoji_ids,
         isAdmin,
         resolveBotMenuLabels(settings.bot_texts),
+        {
+          trialEnabled: settings.trial_enabled,
+          referralEnabled: settings.referral_enabled,
+        },
       ),
     });
   });

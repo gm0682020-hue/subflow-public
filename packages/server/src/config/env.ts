@@ -11,7 +11,6 @@ const optionalNonEmptyUrl = z
 const envSchema = z.object({
   APP_NAME: z.string().trim().min(1).default('SubFlow'),
   APP_TITLE: z.string().trim().min(1).default('SubFlow Admin Panel'),
-  BOT_NAME: z.string().trim().min(1).default('SubFlow Bot'),
   DEFAULT_LOCALE: z.string().trim().min(2).default('fa-IR'),
   TIMEZONE: z.string().trim().min(1).default('UTC'),
   SUPPORT_CONTACT: z.string().trim().optional().default(''),
@@ -34,6 +33,8 @@ const envSchema = z.object({
     .optional()
     .default('false')
     .transform((v) => v.toLowerCase() === 'true' || v === '1'),
+  SERVE_STATIC_FRONTENDS: z.enum(['auto', 'true', 'false']).optional().default('auto'),
+  UPDATE_GITHUB_REPO: z.string().trim().optional().default(''),
 
   ROOT_DOMAIN: z.string().min(1).default('example.com'),
   MINIAPP_DOMAIN: z.string().min(1).default('app.example.com'),
@@ -65,7 +66,6 @@ const envSchema = z.object({
     .default('true')
     .transform((v) => v.toLowerCase() !== 'false' && v !== '0'),
   SETUP_BOOTSTRAP_TOKEN: z.string().optional().default(''),
-  MCP_SERVERS_JSON: z.string().optional().default(''),
 
   SOLIDLAYER_BASE_URL: z.string().url().default('https://solidlayer.example.com'),
   SOLIDLAYER_API_KEY: z.string().optional().or(z.literal('')),
@@ -90,7 +90,6 @@ const envSchema = z.object({
 const setupEnvSchema = z.object({
   APP_NAME: z.string().trim().min(1).default('SubFlow'),
   APP_TITLE: z.string().trim().min(1).default('SubFlow Admin Panel'),
-  BOT_NAME: z.string().trim().min(1).default('SubFlow Bot'),
   DEFAULT_LOCALE: z.string().trim().min(2).default('fa-IR'),
   TIMEZONE: z.string().trim().min(1).default('UTC'),
   SUPPORT_CONTACT: z.string().trim().optional().default(''),
@@ -107,6 +106,8 @@ const setupEnvSchema = z.object({
     .optional()
     .default('false')
     .transform((v) => v.toLowerCase() === 'true' || v === '1'),
+  SERVE_STATIC_FRONTENDS: z.enum(['auto', 'true', 'false']).optional().default('auto'),
+  UPDATE_GITHUB_REPO: z.string().trim().optional().default(''),
   ROOT_DOMAIN: z.string().min(1).default('example.com'),
   MINIAPP_DOMAIN: z.string().min(1).default('app.example.com'),
   PANEL_DOMAIN: z.string().min(1).default('panel.example.com'),

@@ -223,6 +223,8 @@ export const orders = sqliteTable(
     idempotencyKey: text('idempotency_key').notNull().unique(),
     provisionAttempts: integer('provision_attempts').notNull().default(0),
     lastError: text('last_error'),
+    renewalAppliedAt: integer('renewal_applied_at'),
+    renewalCheckpointJson: text('renewal_checkpoint_json'),
     deliveryClaimedAt: integer('delivery_claimed_at'),
     deliveredToUserAt: integer('delivered_to_user_at'),
     nextRetryAt: integer('next_retry_at'),

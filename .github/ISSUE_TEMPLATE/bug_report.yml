@@ -1,0 +1,45 @@
+name: Bug Report
+description: Report a reproducible defect or unexpected behavior in SubFlow
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Thank you for helping improve SubFlow. Please never paste real bot tokens, API keys, or .env files.
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Configure ...
+        2. Run ...
+        3. Observe error ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: SubFlow version / commit
+      placeholder: "v1.0.0"
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Environment
+      options:
+        - Ubuntu 22.04 / 24.04 / 26.04 VPS (Nginx)
+        - Linux + Cloudflare Tunnel
+        - Windows (install.ps1)
+        - Docker
+        - Local dev
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant sanitized logs (redacted)
+      render: shell

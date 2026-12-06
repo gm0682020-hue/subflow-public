@@ -35,6 +35,24 @@ const SESSION_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 const SESSION_ABSOLUTE_TIMEOUT_MS = 12 * 60 * 60 * 1000;
 const LOCKOUT_15M_THRESHOLD = 5;
 const LOCKOUT_60M_THRESHOLD = 10;
+const CHALLENGE_TTL_MS = 5 * 60 * 1000;
+const CHALLENGE_MAX_ATTEMPTS = 5;
+const MAX_ACTIVE_CHALLENGES = 10_000;
+// Used for constant-time timing parity when username lookup yields no account
+const DUMMY_PASSWORD_HASH =
+  '00112233445566778899aabbccddeeff:' +
+  crypto.scryptSync('subflow-timing-parity', '00112233445566778899aabbccddeeff', 64, {
+    N: 16384,
+    r: 8,
+    p: 1,
+  }).toString('hex');
+
+interface TotpChallengeRecord {
+  adminId: number;
+  expiresAt: number;
+  attempts: number;
+  invalidated: boolean;
+}
 
 export type AdminLoginOutcome =
   | { outcome: 'invalid_credentials' }
@@ -53,6 +71,7 @@ export class AuthService {
   private readonly appEncryptionKey: string;
   private readonly sessionIdleMs: number;
   private readonly sessionAbsoluteMs: number;
+  private readonly totpChallenges = new Map<string, TotpChallengeRecord>();
 
   constructor(
     private readonly db: AppDatabase,
@@ -266,10 +285,33 @@ export class AuthService {
     return verifyPassword(password, storedHash);
   }
 
+  private pruneExpiredChallenges(nowMs: number): void {
+    if (this.totpChallenges.size <= 500) return;
+    for (const [jti, rec] of this.totpChallenges.entries()) {
+      if (rec.invalidated || rec.expiresAt <= nowMs || rec.attempts >= CHALLENGE_MAX_ATTEMPTS) {
+        this.totpChallenges.delete(jti);
+      }
+    }
+    while (this.totpChallenges.size > MAX_ACTIVE_CHALLENGES) {
+      const oldest = this.totpChallenges.keys().next().value;
+      if (!oldest) break;
+      this.totpChallenges.delete(oldest);
+    }
+  }
+
   private signChallengeToken(adminId: number, nowMs = Date.now()): string {
-    const exp = Math.floor(nowMs / 1000) + 300;
+    this.pruneExpiredChallenges(nowMs);
+    const jti = randomHexToken(16);
+    const expiresAt = nowMs + CHALLENGE_TTL_MS;
+    this.totpChallenges.set(jti, {
+      adminId,
+      expiresAt,
+      attempts: 0,
+      invalidated: false,
+    });
+    const exp = Math.floor(expiresAt / 1000);
     const payload = Buffer.from(
-      JSON.stringify({ sub: adminId, purpose: 'totp_pending', exp }),
+      JSON.stringify({ sub: adminId, purpose: 'totp_pending', jti, exp }),
       'utf8',
     ).toString('base64url');
     const sig = crypto
@@ -279,7 +321,10 @@ export class AuthService {
     return `${payload}.${sig}`;
   }
 
-  private verifyChallengeToken(token: string, nowMs = Date.now()): { adminId: number } | null {
+  private verifyChallengeToken(
+    token: string,
+    nowMs = Date.now(),
+  ): { adminId: number; jti: string } | null {
     const parts = token.split('.');
     if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
     const [payload, sig] = parts;
@@ -292,18 +337,32 @@ export class AuthService {
       const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
         sub?: unknown;
         purpose?: unknown;
+        jti?: unknown;
         exp?: unknown;
       };
       if (
         decoded.purpose !== 'totp_pending' ||
         typeof decoded.sub !== 'number' ||
         !Number.isInteger(decoded.sub) ||
+        typeof decoded.jti !== 'string' ||
+        !decoded.jti ||
         typeof decoded.exp !== 'number' ||
         decoded.exp < Math.floor(nowMs / 1000)
       ) {
         return null;
       }
-      return { adminId: decoded.sub };
+      const record = this.totpChallenges.get(decoded.jti);
+      if (
+        !record ||
+        record.adminId !== decoded.sub ||
+        record.invalidated ||
+        record.expiresAt <= nowMs ||
+        record.attempts >= CHALLENGE_MAX_ATTEMPTS
+      ) {
+        this.totpChallenges.delete(decoded.jti);
+        return null;
+      }
+      return { adminId: decoded.sub, jti: decoded.jti };
     } catch {
       return null;
     }
@@ -368,6 +427,63 @@ export class AuthService {
     return row?.total ?? 0;
   }
 
+  private recordAdminLockoutFailure(
+    admin: { id: number; username: string; failedLoginCount: number } | undefined,
+    attemptUsername: string,
+    meta: { ipAddress?: string; userAgent?: string },
+    ipFail15: number,
+    ipFail60: number,
+    nowMs: number,
+  ): AdminLoginOutcome {
+    const ip = meta.ipAddress || 'unknown';
+    this.recordLoginAttempt(ip, attemptUsername, false, nowMs);
+    const nextIp15 = ipFail15 + 1;
+    const nextIp60 = ipFail60 + 1;
+    let alertAdmin = false;
+
+    if (admin) {
+      const nextFails = admin.failedLoginCount + 1;
+      let lockedUntil: number | null = null;
+      if (nextFails >= LOCKOUT_60M_THRESHOLD) {
+        lockedUntil = nowMs + 60 * 60_000;
+        alertAdmin = true;
+      } else if (nextFails >= LOCKOUT_15M_THRESHOLD) {
+        lockedUntil = nowMs + 15 * 60_000;
+      }
+
+      this.db
+        .update(adminUsers)
+        .set({ failedLoginCount: nextFails, lockedUntil })
+        .where(eq(adminUsers.id, admin.id))
+        .run();
+
+      if (lockedUntil) {
+        this.db
+          .insert(auditLogs)
+          .values({
+            adminUserId: admin.id,
+            action: 'admin.login_lockout',
+            targetType: 'admin_user',
+            targetId: String(admin.id),
+            ipAddress: ip,
+            userAgent: meta.userAgent ?? null,
+            payloadJson: JSON.stringify({ failedCount: nextFails, lockedUntil }),
+            createdAt: nowMs,
+          })
+          .run();
+        return { outcome: 'locked', lockedUntilMs: lockedUntil, alertAdmin };
+      }
+    }
+
+    if (nextIp60 >= LOCKOUT_60M_THRESHOLD) {
+      return { outcome: 'locked', lockedUntilMs: nowMs + 60 * 60_000, alertAdmin: true };
+    }
+    if (nextIp15 >= LOCKOUT_15M_THRESHOLD) {
+      return { outcome: 'locked', lockedUntilMs: nowMs + 15 * 60_000, alertAdmin: false };
+    }
+    return { outcome: 'invalid_credentials' };
+  }
+
   startAdminLogin(
     username: string,
     password: string,
@@ -390,57 +506,18 @@ export class AuthService {
       .where(and(eq(adminUsers.username, username), eq(adminUsers.isActive, 1)))
       .get();
 
+    // Always execute scrypt verification to prevent timing-based username enumeration
+    const passwordValid = this.verifyPassword(
+      password,
+      admin ? admin.passwordHash : DUMMY_PASSWORD_HASH,
+    );
+
     if (admin?.lockedUntil && admin.lockedUntil > nowMs) {
       return { outcome: 'locked', lockedUntilMs: admin.lockedUntil, alertAdmin: false };
     }
 
-    if (!admin || !this.verifyPassword(password, admin.passwordHash)) {
-      this.recordLoginAttempt(ip, username, false, nowMs);
-      const nextIp15 = ipFail15 + 1;
-      const nextIp60 = ipFail60 + 1;
-      let alertAdmin = false;
-
-      if (admin) {
-        const nextFails = admin.failedLoginCount + 1;
-        let lockedUntil: number | null = null;
-        if (nextFails >= LOCKOUT_60M_THRESHOLD) {
-          lockedUntil = nowMs + 60 * 60_000;
-          alertAdmin = true;
-        } else if (nextFails >= LOCKOUT_15M_THRESHOLD) {
-          lockedUntil = nowMs + 15 * 60_000;
-        }
-
-        this.db
-          .update(adminUsers)
-          .set({ failedLoginCount: nextFails, lockedUntil })
-          .where(eq(adminUsers.id, admin.id))
-          .run();
-
-        if (lockedUntil) {
-          this.db
-            .insert(auditLogs)
-            .values({
-              adminUserId: admin.id,
-              action: 'admin.login_lockout',
-              targetType: 'admin_user',
-              targetId: String(admin.id),
-              ipAddress: ip,
-              userAgent: meta.userAgent ?? null,
-              payloadJson: JSON.stringify({ failedCount: nextFails, lockedUntil }),
-              createdAt: nowMs,
-            })
-            .run();
-          return { outcome: 'locked', lockedUntilMs: lockedUntil, alertAdmin };
-        }
-      }
-
-      if (nextIp60 >= LOCKOUT_60M_THRESHOLD) {
-        return { outcome: 'locked', lockedUntilMs: nowMs + 60 * 60_000, alertAdmin: true };
-      }
-      if (nextIp15 >= LOCKOUT_15M_THRESHOLD) {
-        return { outcome: 'locked', lockedUntilMs: nowMs + 15 * 60_000, alertAdmin: false };
-      }
-      return { outcome: 'invalid_credentials' };
+    if (!admin || !passwordValid) {
+      return this.recordAdminLockoutFailure(admin, username, meta, ipFail15, ipFail60, nowMs);
     }
 
     this.recordLoginAttempt(ip, username, true, nowMs);
@@ -469,8 +546,29 @@ export class AuthService {
     meta: { ipAddress?: string; userAgent?: string },
     nowMs = Date.now(),
   ): AdminLoginOutcome {
+    const ip = meta.ipAddress || 'unknown';
+    const ipFail15 = this.countRecentIpFailures(ip, 15 * 60_000, nowMs);
+    const ipFail60 = this.countRecentIpFailures(ip, 60 * 60_000, nowMs);
+    if (ipFail60 >= LOCKOUT_60M_THRESHOLD) {
+      return { outcome: 'locked', lockedUntilMs: nowMs + 60 * 60_000, alertAdmin: false };
+    }
+    if (ipFail15 >= LOCKOUT_15M_THRESHOLD) {
+      return { outcome: 'locked', lockedUntilMs: nowMs + 15 * 60_000, alertAdmin: false };
+    }
+
     const parsed = this.verifyChallengeToken(challengeToken, nowMs);
     if (!parsed) {
+      return { outcome: 'invalid_credentials' };
+    }
+
+    const challenge = this.totpChallenges.get(parsed.jti);
+    if (
+      !challenge ||
+      challenge.invalidated ||
+      challenge.expiresAt <= nowMs ||
+      challenge.attempts >= CHALLENGE_MAX_ATTEMPTS
+    ) {
+      this.totpChallenges.delete(parsed.jti);
       return { outcome: 'invalid_credentials' };
     }
 
@@ -481,8 +579,17 @@ export class AuthService {
       .get();
 
     if (!admin || admin.totpEnabled !== 1 || !admin.totpSecretEnc) {
+      this.totpChallenges.delete(parsed.jti);
       return { outcome: 'invalid_credentials' };
     }
+
+    if (admin.lockedUntil && admin.lockedUntil > nowMs) {
+      challenge.invalidated = true;
+      this.totpChallenges.delete(parsed.jti);
+      return { outcome: 'locked', lockedUntilMs: admin.lockedUntil, alertAdmin: false };
+    }
+
+    challenge.attempts += 1;
 
     const secretBase32 = decryptAtRest(admin.totpSecretEnc, this.appEncryptionKey);
     const totpCheck = verifyTotpCode({
@@ -493,9 +600,12 @@ export class AuthService {
     });
 
     if (totpCheck.valid && totpCheck.matchedStep !== null) {
+      challenge.invalidated = true;
+      this.totpChallenges.delete(parsed.jti);
+      this.recordLoginAttempt(ip, admin.username, true, nowMs);
       this.db
         .update(adminUsers)
-        .set({ lastUsedTotpStep: totpCheck.matchedStep })
+        .set({ lastUsedTotpStep: totpCheck.matchedStep, failedLoginCount: 0, lockedUntil: null })
         .where(eq(adminUsers.id, admin.id))
         .run();
       return {
@@ -509,10 +619,13 @@ export class AuthService {
       const hashes = JSON.parse(admin.recoveryCodesJson) as string[];
       const matchIdx = hashes.findIndex((h) => verifyPassword(codeOrRecovery.trim().toUpperCase(), h));
       if (matchIdx >= 0) {
+        challenge.invalidated = true;
+        this.totpChallenges.delete(parsed.jti);
+        this.recordLoginAttempt(ip, admin.username, true, nowMs);
         const remaining = hashes.filter((_, idx) => idx !== matchIdx);
         this.db
           .update(adminUsers)
-          .set({ recoveryCodesJson: JSON.stringify(remaining) })
+          .set({ recoveryCodesJson: JSON.stringify(remaining), failedLoginCount: 0, lockedUntil: null })
           .where(eq(adminUsers.id, admin.id))
           .run();
         return {
@@ -522,8 +635,19 @@ export class AuthService {
       }
     }
 
-    this.recordLoginAttempt(meta.ipAddress || 'unknown', admin.username, false, nowMs);
-    return { outcome: 'invalid_credentials' };
+    const failureOutcome = this.recordAdminLockoutFailure(
+      admin,
+      admin.username,
+      meta,
+      ipFail15,
+      ipFail60,
+      nowMs,
+    );
+    if (failureOutcome.outcome === 'locked' || challenge.attempts >= CHALLENGE_MAX_ATTEMPTS) {
+      challenge.invalidated = true;
+      this.totpChallenges.delete(parsed.jti);
+    }
+    return failureOutcome;
   }
 
   /**

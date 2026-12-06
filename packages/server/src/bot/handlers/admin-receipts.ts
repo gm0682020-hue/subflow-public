@@ -1,4 +1,5 @@
 import { InlineKeyboard, type Bot, type Context } from 'grammy';
+import { AppError } from '../../core/domain/errors.js';
 import { scrubSecretString } from '../../core/logging/logger.js';
 import type { ResolvedTelegramAdmin } from '../../services/telegram-admin.service.js';
 import type { AppServices } from '../types.js';
@@ -50,14 +51,23 @@ export async function executeTelegramReceiptDecision(
     answerCallback?: boolean;
   },
 ): Promise<{ ok: boolean; message: string }> {
-  const res = deps.receiptService.reviewReceipt({
-    receiptId: params.receiptId,
-    decision: params.decision,
-    adminUserId: admin.adminUserId,
-    rejectionReason: params.adminNote,
-    approvedAmountToman: params.approvedAmountToman,
-    via: 'telegram',
-  });
+  let res: ReturnType<typeof deps.receiptService.reviewReceipt>;
+  try {
+    res = deps.receiptService.reviewReceipt({
+      receiptId: params.receiptId,
+      decision: params.decision,
+      adminUserId: admin.adminUserId,
+      rejectionReason: params.adminNote,
+      approvedAmountToman: params.approvedAmountToman,
+      via: 'telegram',
+    });
+  } catch (err) {
+    const msg = err instanceof AppError ? err.message : 'خطا در بررسی رسید.';
+    if (params.answerCallback) {
+      await ctx.answerCallbackQuery({ text: msg, show_alert: true });
+    }
+    return { ok: false, message: msg };
+  }
 
   if (res.outcome === 'already_processed') {
     if (!res.receipt) {

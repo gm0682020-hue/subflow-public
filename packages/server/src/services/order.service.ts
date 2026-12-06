@@ -1,6 +1,6 @@
 import { and, desc, eq, inArray, like, lt, or, sql, type SQL } from 'drizzle-orm';
 import type Database from 'better-sqlite3';
-import { RenewalWarningRequiredError } from '../core/domain/errors.js';
+import { AppError, RenewalWarningRequiredError } from '../core/domain/errors.js';
 import { normalizeCustomUsername } from '../core/domain/username.js';
 import type { AppDatabase } from '../db/index.js';
 import {
@@ -91,7 +91,7 @@ export class OrderService {
       let providerKey = quote.providerKey;
       if (input.orderType === 'renew') {
         if (!input.targetSubscriptionId) {
-          throw new Error('Target subscription is required for renewal');
+          throw new AppError('VALIDATION_ERROR', 'انتخاب اشتراک هدف برای تمدید الزامی است.', 400);
         }
         const sub = txDb
           .select()
@@ -103,8 +103,15 @@ export class OrderService {
             ),
           )
           .get();
-        if (!sub || sub.isTrial === 1) {
-          throw new Error('Renewable subscription not found');
+        if (!sub || sub.isTrial === 1 || sub.supersededBySubscriptionId !== null) {
+          throw new AppError('NOT_FOUND', 'اشتراک قابل تمدید یافت نشد.', 404);
+        }
+        if (sub.providerKey !== quote.providerKey) {
+          throw new AppError(
+            'PROVIDER_MISMATCH',
+            'تعرفه انتخاب‌شده با سرویس‌دهنده این اشتراک همخوانی ندارد.',
+            400,
+          );
         }
         providerKey = sub.providerKey;
         if (!quote.preservesSubscriptionUrlOnRenew && !input.renewalWarningAcknowledged) {
@@ -278,6 +285,10 @@ export class OrderService {
           note: `بازگشت وجه سفارش ناموفق #${order.id}`,
           createdByAdminId: adminUserId,
         });
+      }
+
+      if (order.promoCodeId && this.promoService) {
+        this.promoService.releaseOnRefundInTx(txDb, order.id, 'order_refunded');
       }
 
       txDb
