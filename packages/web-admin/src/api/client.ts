@@ -407,6 +407,19 @@ export interface AdminUiCopy {
     stepConnTitle?: string;
     stepAdapterTitle?: string;
     stepAdvancedTitle?: string;
+    pricingStepTitle?: string;
+    pricingBtn?: string;
+    pricingModalTitle?: string;
+    defaultPricePerGbLabel?: string;
+    defaultPricePerGbTip?: string;
+    defaultCostPerGbLabel?: string;
+    defaultCostPerGbTip?: string;
+    pricingPreviewLabel?: string;
+    applyPricingCheckPrice?: string;
+    applyPricingCheckCost?: string;
+    applyPricingNowBtn?: string;
+    sellPerGbBadgePrefix?: string;
+    costPerGbBadgePrefix?: string;
   };
   receipts: {
     pending: string;
@@ -611,7 +624,25 @@ export interface AdminUiCopy {
     | 'quickPresetsTitle'
     | 'quickPresetsBtn'
     | 'marginPresetBtnPrefix'
-    | 'customSectionTitle',
+    | 'customSectionTitle'
+    | 'panelPricingBannerTitle'
+    | 'usePanelPricingLabel'
+    | 'panelRateHintPrefix'
+    | 'serviceCostSectionTitle'
+    | 'costModeLabel'
+    | 'costModeInherit'
+    | 'costModePerGb'
+    | 'costModeFixed'
+    | 'costPricePerGbLabel'
+    | 'costFixedLabel'
+    | 'inheritVariantPriceLabel'
+    | 'inheritVariantCostLabel'
+    | 'inheritedBadge'
+    | 'perGbUnit'
+    | 'applyPanelPricingBtn'
+    | 'effectiveCostBadgePrefix'
+    | 'effectiveSellBadgePrefix'
+    | 'sampleCostLabel',
     string
   >;
   users: {
@@ -1370,6 +1401,8 @@ export interface SafeProviderInstanceView {
     notes?: string;
     extraHeaders?: Record<string, string>;
     customEndpoints?: Record<string, string>;
+    defaultPricePerGbToman?: number;
+    defaultCostPerGbToman?: number;
     customHttp?: {
       authMode?: 'bearer' | 'header' | 'query' | 'basic' | 'cookie_login' | 'token_login' | 'none';
       authHeaderName?: string;
@@ -1654,6 +1687,15 @@ export interface AdminProduct {
   customBasePriceToman: number;
   customPricePerDayToman: number;
   customPricePerGbToman: number;
+  ownCustomPricePerGbToman?: number;
+  usePanelPricing?: boolean;
+  costMode?: 'inherit_panel' | 'per_gb' | 'fixed';
+  costPricePerGbToman?: number;
+  costPriceToman?: number;
+  effectiveCostPerGbToman?: number;
+  effectiveCostFixedToman?: number;
+  panelDefaultPricePerGbToman?: number;
+  panelDefaultCostPerGbToman?: number;
   providerConfig: Record<string, unknown>;
   prePurchaseMessageFa?: string;
   deliveryMessageFa?: string;
@@ -1667,10 +1709,20 @@ export interface AdminProduct {
     trafficGb: number;
     durationDays: number;
     priceToman: number;
+    rawPriceToman?: number;
+    inheritPrice?: boolean;
     costPriceToman?: number;
+    rawCostPriceToman?: number;
+    inheritCost?: boolean;
     upstreamParams: Record<string, unknown>;
     isActive: boolean;
   }>;
+}
+
+export interface PanelPricingSummary {
+  displayName: string;
+  defaultPricePerGbToman: number;
+  defaultCostPerGbToman: number;
 }
 
 export interface AdminUserListItem {
@@ -2318,6 +2370,15 @@ export const adminApi = {
       body: JSON.stringify(body),
     });
   },
+  applyPanelPricing(id: number, body: { applyPrice?: boolean; applyCost?: boolean }) {
+    return adminFetch<{ ok: boolean; result: { providerKey: string; updatedProducts: number; updatedVariants: number } }>(
+      `/panels/${id}/apply-pricing`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    );
+  },
   deletePanel(id: number) {
     return adminFetch<{ deleted: boolean }>(`/panels/${id}`, { method: 'DELETE' });
   },
@@ -2774,7 +2835,7 @@ export const adminApi = {
     );
   },
   getCatalog() {
-    return adminFetch<{ products: AdminProduct[] }>('/catalog');
+    return adminFetch<{ products: AdminProduct[]; panelPricing?: Record<string, PanelPricingSummary> }>('/catalog');
   },
   createProduct(body: Record<string, unknown>) {
     return adminFetch('/products', { method: 'POST', body: JSON.stringify(body) });
@@ -2792,6 +2853,8 @@ export const adminApi = {
     durationDays: number;
     priceToman: number;
     costPriceToman?: number;
+    inheritPrice?: boolean;
+    inheritCost?: boolean;
     upstreamParams: Record<string, unknown>;
   }) {
     return adminFetch('/variants', { method: 'POST', body: JSON.stringify(body) });

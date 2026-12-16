@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { AppEnv } from '../config/env.js';
 import { AppError } from '../core/domain/errors.js';
 import { decryptAtRest, encryptAtRest } from '../core/security/crypto.js';
+import { resolvePanelPricingFromConfigJson } from '../core/domain/pricing.js';
 import type { AppDatabase } from '../db/index.js';
 import {
   auditLogs,
@@ -90,6 +91,8 @@ export function buildProviderInstanceSchemas(urlPolicy?: SafeProviderUrlOptions)
       .optional()
       .default({}),
     customHttp: customHttpConfigSchema.optional(),
+    defaultPricePerGbToman: z.number().int().min(0).max(50_000_000).optional().default(0),
+    defaultCostPerGbToman: z.number().int().min(0).max(50_000_000).optional().default(0),
   });
 
   const urlErrMsg = urlPolicy?.allowLoopback
@@ -117,6 +120,8 @@ export function buildProviderInstanceSchemas(urlPolicy?: SafeProviderUrlOptions)
         notes: '',
         extraHeaders: {},
         customEndpoints: {},
+        defaultPricePerGbToman: 0,
+        defaultCostPerGbToman: 0,
       }),
       isEnabled: z.boolean().default(true),
       sortOrder: z.number().int().default(0),
@@ -201,6 +206,7 @@ function sanitizeBaseUrl(adapterType: ProviderAdapterType, rawUrl: string): stri
 
 export class PanelManagerService {
   private readonly schemas: ReturnType<typeof buildProviderInstanceSchemas>;
+  private changeHooks: Array<() => void> = [];
 
   constructor(
     private readonly db: AppDatabase,
@@ -210,6 +216,29 @@ export class PanelManagerService {
     private readonly urlPolicy: SafeProviderUrlOptions = {},
   ) {
     this.schemas = buildProviderInstanceSchemas(urlPolicy);
+  }
+
+  onChanged(cb: () => void): void {
+    this.changeHooks.push(cb);
+  }
+
+  getPanelPricingMap(): Record<
+    string,
+    { displayName: string; defaultPricePerGbToman: number; defaultCostPerGbToman: number }
+  > {
+    const out: Record<
+      string,
+      { displayName: string; defaultPricePerGbToman: number; defaultCostPerGbToman: number }
+    > = {};
+    for (const row of this.db.select().from(providerInstances).all()) {
+      const p = resolvePanelPricingFromConfigJson(row.configJson);
+      out[row.instanceKey] = {
+        displayName: row.displayName,
+        defaultPricePerGbToman: p.defaultPricePerGbToman,
+        defaultCostPerGbToman: p.defaultCostPerGbToman,
+      };
+    }
+    return out;
   }
 
   getSchemas(): ReturnType<typeof buildProviderInstanceSchemas> {
@@ -469,6 +498,13 @@ export class PanelManagerService {
     }
 
     this.registry.applyControls(this.settingsService.getAll().provider_controls ?? {});
+    for (const hook of this.changeHooks) {
+      try {
+        hook();
+      } catch {
+        // Ignore hook listener errors
+      }
+    }
   }
 
   listInstances(): SafeProviderInstanceView[] {

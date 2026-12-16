@@ -8,6 +8,12 @@ import {
 } from '../../../server/src/api/middleware/admin-auth.js';
 import { verifyAllowedOrigin } from '../../../server/src/api/middleware/csrf.js';
 import { AppError } from '../../../server/src/core/domain/errors.js';
+import {
+  resolveEffectiveProductPricing,
+  resolveEffectiveVariantPricing,
+  resolvePanelPricingFromConfigJson,
+  type PanelPricingDefaults,
+} from '../../../server/src/core/domain/pricing.js';
 import { timingSafeEqualsUtf8 } from '../../../server/src/core/security/crypto.js';
 import { scrubSecretString } from '../../../server/src/core/logging/logger.js';
 import {
@@ -407,6 +413,69 @@ export function mountCfCoreAdminRoutes(router: Hono<CfAdminRouterEnv>, deps: CfA
     }
   });
 
+  router.post('/panels/:id/apply-pricing', async (c) => {
+    const id = Number(c.req.param('id'));
+    const panelRow = firstRow(
+      await deps.db.select().from(providerInstances).where(eq(providerInstances.id, id)),
+    );
+    if (!panelRow) {
+      return c.json({ error: { code: 'NOT_FOUND', message: 'پنل یافت نشد.' } }, 404);
+    }
+    const b = (await c.req.json().catch(() => ({}))) as { applyPrice?: boolean; applyCost?: boolean };
+    const applyPrice = b.applyPrice !== false;
+    const applyCost = b.applyCost !== false;
+    const panelDefaults = resolvePanelPricingFromConfigJson(panelRow.configJson);
+    const now = Date.now();
+    const targetProducts = await deps.db
+      .select()
+      .from(products)
+      .where(eq(products.providerKey, panelRow.instanceKey));
+
+    let updatedProducts = 0;
+    let updatedVariants = 0;
+    for (const p of targetProducts) {
+      const prodPatch: Record<string, unknown> = { updatedAt: now };
+      let prodChanged = false;
+      if (applyPrice && p.usePanelPricing !== 1) {
+        prodPatch.usePanelPricing = 1;
+        prodChanged = true;
+      }
+      if (applyCost && p.costMode !== 'inherit_panel') {
+        prodPatch.costMode = 'inherit_panel';
+        prodChanged = true;
+      }
+      if (prodChanged) {
+        await deps.db.update(products).set(prodPatch).where(eq(products.id, p.id));
+        updatedProducts += 1;
+      }
+      const vars = await deps.db.select().from(productVariants).where(eq(productVariants.productId, p.id));
+      for (const v of vars) {
+        const varPatch: Record<string, unknown> = { updatedAt: now };
+        let varChanged = false;
+        if (applyPrice) {
+          const formulaPrice =
+            p.customBasePriceToman +
+            v.durationDays * p.customPricePerDayToman +
+            v.trafficGb * panelDefaults.defaultPricePerGbToman;
+          if (v.inheritPrice !== 1 || v.priceToman !== formulaPrice) {
+            varPatch.inheritPrice = 1;
+            varPatch.priceToman = formulaPrice;
+            varChanged = true;
+          }
+        }
+        if (applyCost && v.inheritCost !== 1) {
+          varPatch.inheritCost = 1;
+          varChanged = true;
+        }
+        if (varChanged) {
+          await deps.db.update(productVariants).set(varPatch).where(eq(productVariants.id, v.id));
+          updatedVariants += 1;
+        }
+      }
+    }
+    return c.json({ ok: true, result: { providerKey: panelRow.instanceKey, updatedProducts, updatedVariants } });
+  });
+
   router.post('/panels/:id/test', async (c) => {
     const id = Number(c.req.param('id'));
     try {
@@ -480,9 +549,28 @@ export function mountCfCoreAdminRoutes(router: Hono<CfAdminRouterEnv>, deps: CfA
 
   // Catalog & Pricing
   router.get('/catalog', async (c) => {
-    const prods = await deps.db.select().from(products).orderBy(products.sortOrder, products.id);
-    const vars = await deps.db.select().from(productVariants).orderBy(productVariants.sortOrder, productVariants.id);
+    const [prods, vars, panelRows] = await Promise.all([
+      deps.db.select().from(products).orderBy(products.sortOrder, products.id),
+      deps.db.select().from(productVariants).orderBy(productVariants.sortOrder, productVariants.id),
+      deps.db.select().from(providerInstances),
+    ]);
+    const panelPricing: Record<
+      string,
+      { displayName: string; defaultPricePerGbToman: number; defaultCostPerGbToman: number }
+    > = {};
+    const panelDefaultsMap = new Map<string, PanelPricingDefaults>();
+    for (const r of panelRows) {
+      const def = resolvePanelPricingFromConfigJson(r.configJson);
+      panelDefaultsMap.set(r.instanceKey, def);
+      panelPricing[r.instanceKey] = {
+        displayName: r.displayName,
+        defaultPricePerGbToman: def.defaultPricePerGbToman,
+        defaultCostPerGbToman: def.defaultCostPerGbToman,
+      };
+    }
+
     return c.json({
+      panelPricing,
       products: prods.map((p) => {
         let providerConfig: Record<string, unknown> = {};
         try {
@@ -490,8 +578,20 @@ export function mountCfCoreAdminRoutes(router: Hono<CfAdminRouterEnv>, deps: CfA
         } catch {
           providerConfig = {};
         }
+        const pd = panelDefaultsMap.get(p.providerKey);
+        const rp = resolveEffectiveProductPricing(p, pd);
         return {
           ...p,
+          customPricePerGbToman: rp.effectiveCustomPricePerGbToman,
+          ownCustomPricePerGbToman: rp.ownCustomPricePerGbToman,
+          usePanelPricing: rp.usePanelPricing,
+          costMode: rp.costMode,
+          effectiveCostPerGbToman: rp.effectiveCostPerGbToman,
+          effectiveCostFixedToman: rp.effectiveCostFixedToman,
+          panelDefaultPricePerGbToman: rp.panelDefaultPricePerGbToman,
+          panelDefaultCostPerGbToman: rp.panelDefaultCostPerGbToman,
+          allowInstantDelivery: p.allowInstantDelivery !== 0,
+          isActive: p.isActive === 1,
           providerConfig,
           variants: vars
             .filter((v) => v.productId === p.id)
@@ -502,7 +602,18 @@ export function mountCfCoreAdminRoutes(router: Hono<CfAdminRouterEnv>, deps: CfA
               } catch {
                 upstreamParams = {};
               }
-              return { ...v, upstreamParams };
+              const rv = resolveEffectiveVariantPricing(v, p, pd);
+              return {
+                ...v,
+                priceToman: rv.priceToman,
+                rawPriceToman: rv.rawPriceToman,
+                inheritPrice: rv.inheritPrice,
+                costPriceToman: rv.costPriceToman,
+                rawCostPriceToman: rv.rawCostPriceToman,
+                inheritCost: rv.inheritCost,
+                isActive: v.isActive === 1,
+                upstreamParams,
+              };
             }),
         };
       }),
@@ -530,6 +641,10 @@ export function mountCfCoreAdminRoutes(router: Hono<CfAdminRouterEnv>, deps: CfA
         customBasePriceToman: Number(b.customBasePriceToman ?? 0),
         customPricePerDayToman: Number(b.customPricePerDayToman ?? 0),
         customPricePerGbToman: Number(b.customPricePerGbToman ?? 0),
+        usePanelPricing: b.usePanelPricing ? 1 : 0,
+        costMode: b.costMode === 'per_gb' || b.costMode === 'fixed' ? b.costMode : 'inherit_panel',
+        costPricePerGbToman: Number(b.costPricePerGbToman ?? 0),
+        costPriceToman: Number(b.costPriceToman ?? 0),
         providerConfigJson: JSON.stringify(b.providerConfig ?? {}),
         allowInstantDelivery: b.allowInstantDelivery === false ? 0 : 1,
         sortOrder: Number(b.sortOrder ?? 0),
@@ -548,10 +663,12 @@ export function mountCfCoreAdminRoutes(router: Hono<CfAdminRouterEnv>, deps: CfA
     for (const k of [
       'name', 'description', 'prePurchaseMessageFa', 'deliveryMessageFa', 'providerKey',
       'pricingMode', 'minDays', 'maxDays', 'daysStep', 'minGb', 'maxGb', 'gbStep',
-      'customBasePriceToman', 'customPricePerDayToman', 'customPricePerGbToman', 'sortOrder',
+      'customBasePriceToman', 'customPricePerDayToman', 'customPricePerGbToman',
+      'costMode', 'costPricePerGbToman', 'costPriceToman', 'sortOrder',
     ]) {
       if (k in b) patch[k] = b[k];
     }
+    if ('usePanelPricing' in b) patch.usePanelPricing = b.usePanelPricing ? 1 : 0;
     if ('providerConfig' in b) patch.providerConfigJson = JSON.stringify(b.providerConfig ?? {});
     if ('isActive' in b) patch.isActive = b.isActive ? 1 : 0;
     if ('allowInstantDelivery' in b) patch.allowInstantDelivery = b.allowInstantDelivery ? 1 : 0;
@@ -568,15 +685,34 @@ export function mountCfCoreAdminRoutes(router: Hono<CfAdminRouterEnv>, deps: CfA
   router.post('/variants', async (c) => {
     const b = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
     const now = Date.now();
+    const productId = Number(b.productId);
+    const parentProd = firstRow(await deps.db.select().from(products).where(eq(products.id, productId)));
+    const panelRow = parentProd
+      ? firstRow(await deps.db.select().from(providerInstances).where(eq(providerInstances.instanceKey, parentProd.providerKey)))
+      : null;
+    const inheritPrice = Boolean(b.inheritPrice);
+    const inheritCost = b.inheritCost === undefined ? true : Boolean(b.inheritCost);
+    const trafficGb = Number(b.trafficGb ?? 10);
+    const durationDays = Number(b.durationDays ?? 30);
+    let priceToman = Number(b.priceToman ?? 0);
+    if (inheritPrice && parentProd) {
+      priceToman = resolveEffectiveVariantPricing(
+        { trafficGb, durationDays, priceToman, inheritPrice: true, inheritCost },
+        parentProd,
+        resolvePanelPricingFromConfigJson(panelRow?.configJson),
+      ).priceToman;
+    }
     const rows = await deps.db
       .insert(productVariants)
       .values({
-        productId: Number(b.productId),
+        productId,
         name: String(b.name || 'Plan'),
-        trafficGb: Number(b.trafficGb ?? 10),
-        durationDays: Number(b.durationDays ?? 30),
-        priceToman: Number(b.priceToman ?? 0),
+        trafficGb,
+        durationDays,
+        priceToman,
         costPriceToman: Number(b.costPriceToman ?? 0),
+        inheritPrice: inheritPrice ? 1 : 0,
+        inheritCost: inheritCost ? 1 : 0,
         solidlayerParamsJson: JSON.stringify(b.upstreamParams ?? b.solidlayerParams ?? {}),
         sortOrder: Number(b.sortOrder ?? 0),
         isActive: b.isActive === false ? 0 : 1,
@@ -594,6 +730,8 @@ export function mountCfCoreAdminRoutes(router: Hono<CfAdminRouterEnv>, deps: CfA
     for (const k of ['name', 'trafficGb', 'durationDays', 'priceToman', 'costPriceToman', 'sortOrder']) {
       if (k in b) patch[k] = b[k];
     }
+    if ('inheritPrice' in b) patch.inheritPrice = b.inheritPrice ? 1 : 0;
+    if ('inheritCost' in b) patch.inheritCost = b.inheritCost ? 1 : 0;
     if ('upstreamParams' in b || 'solidlayerParams' in b) {
       patch.solidlayerParamsJson = JSON.stringify(b.upstreamParams ?? b.solidlayerParams ?? {});
     }
@@ -614,13 +752,21 @@ export function mountCfCoreAdminRoutes(router: Hono<CfAdminRouterEnv>, deps: CfA
       const v = firstRow(await deps.db.select().from(productVariants).where(eq(productVariants.id, b.variantId)));
       if (!v) return c.json({ error: { code: 'NOT_FOUND', message: 'پلن یافت نشد' } }, 404);
       const p = firstRow(await deps.db.select().from(products).where(eq(products.id, v.productId)));
-      return c.json({ quote: { providerKey: p?.providerKey ?? 'solidlayer', productId: v.productId, days: v.durationDays, gb: v.trafficGb, amountToman: v.priceToman, trafficGb: v.trafficGb, durationDays: v.durationDays } });
+      const panelRow = p
+        ? firstRow(await deps.db.select().from(providerInstances).where(eq(providerInstances.instanceKey, p.providerKey)))
+        : null;
+      const rv = p
+        ? resolveEffectiveVariantPricing(v, p, resolvePanelPricingFromConfigJson(panelRow?.configJson))
+        : { priceToman: v.priceToman };
+      return c.json({ quote: { providerKey: p?.providerKey ?? 'solidlayer', productId: v.productId, days: v.durationDays, gb: v.trafficGb, amountToman: rv.priceToman, trafficGb: v.trafficGb, durationDays: v.durationDays } });
     }
     const p = firstRow(await deps.db.select().from(products).where(eq(products.id, Number(b.productId))));
     if (!p) return c.json({ error: { code: 'NOT_FOUND', message: 'محصول یافت نشد' } }, 404);
+    const panelRow = firstRow(await deps.db.select().from(providerInstances).where(eq(providerInstances.instanceKey, p.providerKey)));
+    const rp = resolveEffectiveProductPricing(p, resolvePanelPricingFromConfigJson(panelRow?.configJson));
     const days = Number(b.days ?? p.minDays);
     const gb = Number(b.gb ?? p.minGb);
-    const amountToman = p.customBasePriceToman + days * p.customPricePerDayToman + gb * p.customPricePerGbToman;
+    const amountToman = p.customBasePriceToman + days * p.customPricePerDayToman + gb * rp.effectiveCustomPricePerGbToman;
     return c.json({ quote: { providerKey: p.providerKey, productId: p.id, days, gb, amountToman, trafficGb: gb, durationDays: days } });
   });
 
@@ -630,13 +776,21 @@ export function mountCfCoreAdminRoutes(router: Hono<CfAdminRouterEnv>, deps: CfA
       const v = firstRow(await deps.db.select().from(productVariants).where(eq(productVariants.id, b.variantId)));
       if (!v) return c.json({ error: { code: 'NOT_FOUND', message: 'پلن یافت نشد' } }, 404);
       const p = firstRow(await deps.db.select().from(products).where(eq(products.id, v.productId)));
-      return c.json({ quote: { providerKey: p?.providerKey ?? 'solidlayer', productId: v.productId, days: v.durationDays, gb: v.trafficGb, amountToman: v.priceToman } });
+      const panelRow = p
+        ? firstRow(await deps.db.select().from(providerInstances).where(eq(providerInstances.instanceKey, p.providerKey)))
+        : null;
+      const rv = p
+        ? resolveEffectiveVariantPricing(v, p, resolvePanelPricingFromConfigJson(panelRow?.configJson))
+        : { priceToman: v.priceToman };
+      return c.json({ quote: { providerKey: p?.providerKey ?? 'solidlayer', productId: v.productId, days: v.durationDays, gb: v.trafficGb, amountToman: rv.priceToman } });
     }
     const p = firstRow(await deps.db.select().from(products).where(eq(products.id, Number(b.productId))));
     if (!p) return c.json({ error: { code: 'NOT_FOUND', message: 'محصول یافت نشد' } }, 404);
+    const panelRow = firstRow(await deps.db.select().from(providerInstances).where(eq(providerInstances.instanceKey, p.providerKey)));
+    const rp = resolveEffectiveProductPricing(p, resolvePanelPricingFromConfigJson(panelRow?.configJson));
     const days = Number(b.days ?? p.minDays);
     const gb = Number(b.gb ?? p.minGb);
-    const amountToman = p.customBasePriceToman + days * p.customPricePerDayToman + gb * p.customPricePerGbToman;
+    const amountToman = p.customBasePriceToman + days * p.customPricePerDayToman + gb * rp.effectiveCustomPricePerGbToman;
     return c.json({ quote: { providerKey: p.providerKey, productId: p.id, days, gb, amountToman } });
   });
 
@@ -672,7 +826,7 @@ export function mountCfCoreAdminRoutes(router: Hono<CfAdminRouterEnv>, deps: CfA
     if (b.applyToVariants !== false) {
       for (const v of allVars) {
         const prod = prodMap.get(v.productId);
-        if (!prod) continue;
+        if (!prod || v.inheritPrice === 1) continue;
         const afterPriceToman = roundPrice(v.priceToman);
         variantChanges.push({
           id: v.id,
@@ -689,6 +843,7 @@ export function mountCfCoreAdminRoutes(router: Hono<CfAdminRouterEnv>, deps: CfA
     }
     if (b.applyToCustomRates !== false) {
       for (const p of matchedProds) {
+        if (p.pricingMode === 'fixed_variants' || p.usePanelPricing === 1) continue;
         const afterPerGb = roundPrice(p.customPricePerGbToman);
         const afterPerDay = roundPrice(p.customPricePerDayToman);
         const afterBase = roundPrice(p.customBasePriceToman);

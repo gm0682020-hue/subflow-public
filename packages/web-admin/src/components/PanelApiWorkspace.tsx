@@ -217,10 +217,19 @@ export function PanelApiWorkspace(props: {
   const [defaultInboundId, setDefaultInboundId] = useState('');
   const [defaultFlow, setDefaultFlow] = useState('');
   const [notes, setNotes] = useState('');
+  const [defaultPricePerGbToman, setDefaultPricePerGbToman] = useState('0');
+  const [defaultCostPerGbToman, setDefaultCostPerGbToman] = useState('0');
   const [sortOrder, setSortOrder] = useState('0');
   const [isEnabled, setIsEnabled] = useState(true);
   const [extraHeadersText, setExtraHeadersText] = useState('{}');
   const [customEndpointsText, setCustomEndpointsText] = useState('{}');
+
+  // Quick Panel Pricing modal state
+  const [pricingPanel, setPricingPanel] = useState<SafeProviderInstanceView | null>(null);
+  const [pricingSellPerGb, setPricingSellPerGb] = useState('0');
+  const [pricingCostPerGb, setPricingCostPerGb] = useState('0');
+  const [pricingApplySell, setPricingApplySell] = useState(true);
+  const [pricingApplyCost, setPricingApplyCost] = useState(true);
 
   // Custom HTTP builder state
   const [sanaeiAuthPref, setSanaeiAuthPref] = useState<'token' | 'session'>('token');
@@ -303,6 +312,8 @@ export function PanelApiWorkspace(props: {
     setDefaultInboundId('');
     setDefaultFlow('');
     setNotes('');
+    setDefaultPricePerGbToman('0');
+    setDefaultCostPerGbToman('0');
     setSortOrder(String(panels.length));
     setIsEnabled(true);
     setExtraHeadersText('{}');
@@ -343,6 +354,8 @@ export function PanelApiWorkspace(props: {
     );
     setDefaultFlow(source.config.defaultFlow ?? '');
     setNotes(source.config.notes ?? '');
+    setDefaultPricePerGbToman(String(source.config.defaultPricePerGbToman ?? 0));
+    setDefaultCostPerGbToman(String(source.config.defaultCostPerGbToman ?? 0));
     setSortOrder(String(panels.length));
     setIsEnabled(true);
     setExtraHeadersText(JSON.stringify(source.config.extraHeaders ?? {}, null, 2));
@@ -383,6 +396,8 @@ export function PanelApiWorkspace(props: {
     );
     setDefaultFlow(p.config.defaultFlow ?? '');
     setNotes(p.config.notes ?? '');
+    setDefaultPricePerGbToman(String(p.config.defaultPricePerGbToman ?? 0));
+    setDefaultCostPerGbToman(String(p.config.defaultCostPerGbToman ?? 0));
     setSortOrder(String(p.sortOrder));
     setIsEnabled(p.isEnabled);
     setExtraHeadersText(JSON.stringify(p.config.extraHeaders ?? {}, null, 2));
@@ -447,6 +462,8 @@ export function PanelApiWorkspace(props: {
       panelGroup: panelGroup.trim(),
       defaultFlow: defaultFlow.trim(),
       notes: notes.trim(),
+      defaultPricePerGbToman: Math.max(0, Math.trunc(Number(normalizeDigitsInput(defaultPricePerGbToman)) || 0)),
+      defaultCostPerGbToman: Math.max(0, Math.trunc(Number(normalizeDigitsInput(defaultCostPerGbToman)) || 0)),
       extraHeaders,
       customEndpoints,
     };
@@ -561,6 +578,43 @@ export function PanelApiWorkspace(props: {
       }
       props.setFeedback(uiCopy.statusFeedback.savedOk);
       setModalOpen(false);
+      await Promise.all([loadPanels(), props.onRefreshProviders()]);
+    } catch (err) {
+      props.setFeedback(err instanceof Error ? err.message : 'Error', true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openPricingModal = (p: SafeProviderInstanceView) => {
+    setPricingPanel(p);
+    setPricingSellPerGb(String(p.config.defaultPricePerGbToman ?? 0));
+    setPricingCostPerGb(String(p.config.defaultCostPerGbToman ?? 0));
+    setPricingApplySell((p.config.defaultPricePerGbToman ?? 0) > 0);
+    setPricingApplyCost(true);
+  };
+
+  const handleSaveQuickPricing = async (syncCatalog: boolean) => {
+    if (!pricingPanel) return;
+    setBusy(true);
+    try {
+      const sellVal = Math.max(0, Math.trunc(Number(normalizeDigitsInput(pricingSellPerGb)) || 0));
+      const costVal = Math.max(0, Math.trunc(Number(normalizeDigitsInput(pricingCostPerGb)) || 0));
+      await adminApi.updatePanel(pricingPanel.id, {
+        config: {
+          ...pricingPanel.config,
+          defaultPricePerGbToman: sellVal,
+          defaultCostPerGbToman: costVal,
+        },
+      });
+      if (syncCatalog && (pricingApplySell || pricingApplyCost)) {
+        await adminApi.applyPanelPricing(pricingPanel.id, {
+          applyPrice: pricingApplySell && sellVal > 0,
+          applyCost: pricingApplyCost,
+        });
+      }
+      props.setFeedback(uiCopy.statusFeedback.savedOk);
+      setPricingPanel(null);
       await Promise.all([loadPanels(), props.onRefreshProviders()]);
     } catch (err) {
       props.setFeedback(err instanceof Error ? err.message : 'Error', true);
@@ -795,6 +849,16 @@ export function PanelApiWorkspace(props: {
                     {ctrl?.killSwitch && (
                       <span class="badge badge-err">{uiCopy.providers.killSwitchActive}</span>
                     )}
+                    {(p.config.defaultPricePerGbToman ?? 0) > 0 && (
+                      <span class="badge badge-info num">
+                        {`${uiCopy.panels.sellPerGbBadgePrefix ?? ''} ${fmtNum(p.config.defaultPricePerGbToman ?? 0, loc)} ${uiCopy.toman}`}
+                      </span>
+                    )}
+                    {(p.config.defaultCostPerGbToman ?? 0) > 0 && (
+                      <span class="badge badge-ok num">
+                        {`${uiCopy.panels.costPerGbBadgePrefix ?? ''} ${fmtNum(p.config.defaultCostPerGbToman ?? 0, loc)} ${uiCopy.toman}`}
+                      </span>
+                    )}
                   </div>
                   <div class="row-wrap muted">
                     <span class="badge mono">{p.instanceKey}</span>
@@ -814,6 +878,9 @@ export function PanelApiWorkspace(props: {
                 </button>
                 <button type="button" class="btn btn-sm" onClick={() => openEditModal(p)}>
                   {uiCopy.common.edit}
+                </button>
+                <button type="button" class="btn btn-sm" onClick={() => openPricingModal(p)}>
+                  {uiCopy.panels.pricingBtn ?? uiCopy.catalog.priceToman}
                 </button>
                 <button type="button" class="btn btn-sm" onClick={() => openCloneModal(p)}>
                   {uiCopy.panels.cloneApiBtn}
@@ -1424,6 +1491,65 @@ export function PanelApiWorkspace(props: {
                 </div>
               )}
 
+              <div class="step-card">
+                <div class="step-card-header">
+                  <Icon name="reports" size="sm" />
+                  <strong>{uiCopy.panels.pricingStepTitle ?? uiCopy.catalog.priceToman}</strong>
+                </div>
+                <div class="grid grid-2">
+                  <Field
+                    label={uiCopy.panels.defaultPricePerGbLabel ?? uiCopy.catalog.gbPrice}
+                    tip={uiCopy.panels.defaultPricePerGbTip}
+                  >
+                    <input
+                      type="text"
+                      class="input num"
+                      dir="ltr"
+                      inputMode="numeric"
+                      value={defaultPricePerGbToman}
+                      onInput={(e) => setDefaultPricePerGbToman((e.target as HTMLInputElement).value)}
+                    />
+                  </Field>
+                  <Field
+                    label={uiCopy.panels.defaultCostPerGbLabel ?? uiCopy.catalog.costPriceLabel}
+                    tip={uiCopy.panels.defaultCostPerGbTip}
+                  >
+                    <input
+                      type="text"
+                      class="input num"
+                      dir="ltr"
+                      inputMode="numeric"
+                      value={defaultCostPerGbToman}
+                      onInput={(e) => setDefaultCostPerGbToman((e.target as HTMLInputElement).value)}
+                    />
+                  </Field>
+                </div>
+                {(() => {
+                  const sGb = Math.max(0, Math.trunc(Number(normalizeDigitsInput(defaultPricePerGbToman)) || 0));
+                  const cGb = Math.max(0, Math.trunc(Number(normalizeDigitsInput(defaultCostPerGbToman)) || 0));
+                  if (sGb <= 0 && cGb <= 0) return null;
+                  const sell20 = sGb * 20;
+                  const cost20 = cGb * 20;
+                  const net20 = sell20 - cost20;
+                  return (
+                    <div class="calc-preview-bar row-wrap">
+                      <span>{uiCopy.panels.pricingPreviewLabel ?? ''}</span>
+                      {sGb > 0 && (
+                        <span class="badge badge-info num">{`${fmtNum(sell20, loc)} ${uiCopy.toman}`}</span>
+                      )}
+                      {cGb > 0 && (
+                        <span class="badge num">{`${uiCopy.catalog.effectiveCostBadgePrefix ?? ''} ${fmtNum(cost20, loc)} ${uiCopy.toman}`}</span>
+                      )}
+                      {sGb > 0 && cGb > 0 && (
+                        <span class={`badge num ${net20 > 0 ? 'badge-ok' : 'badge-warn'}`}>
+                          {`${uiCopy.catalog.profitCol ?? ''}: ${fmtNum(net20, loc)} ${uiCopy.toman}`}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })()}
+              </div>
+
               <details class="step-card">
                 <summary class="row-inline">
                   <Icon name="sliders" size="sm" />
@@ -1615,6 +1741,88 @@ export function PanelApiWorkspace(props: {
                 </pre>
               </div>
             )}
+          </div>
+        )}
+      </Modal>
+
+      {/* Quick Panel Per-GB Pricing Modal */}
+      <Modal
+        open={Boolean(pricingPanel)}
+        onClose={() => setPricingPanel(null)}
+        title={
+          pricingPanel
+            ? `${uiCopy.panels.pricingModalTitle ?? uiCopy.panels.pricingBtn ?? ''} — ${pricingPanel.displayName}`
+            : (uiCopy.panels.pricingModalTitle ?? '')
+        }
+        closeLabel={uiCopy.common.closeModal}
+      >
+        {pricingPanel && (
+          <div class="stack-md">
+            <div class="grid grid-2">
+              <Field
+                label={uiCopy.panels.defaultPricePerGbLabel ?? uiCopy.catalog.gbPrice}
+                tip={uiCopy.panels.defaultPricePerGbTip}
+              >
+                <input
+                  type="text"
+                  class="input num"
+                  dir="ltr"
+                  inputMode="numeric"
+                  value={pricingSellPerGb}
+                  onInput={(e) => setPricingSellPerGb((e.target as HTMLInputElement).value)}
+                />
+              </Field>
+              <Field
+                label={uiCopy.panels.defaultCostPerGbLabel ?? uiCopy.catalog.costPriceLabel}
+                tip={uiCopy.panels.defaultCostPerGbTip}
+              >
+                <input
+                  type="text"
+                  class="input num"
+                  dir="ltr"
+                  inputMode="numeric"
+                  value={pricingCostPerGb}
+                  onInput={(e) => setPricingCostPerGb((e.target as HTMLInputElement).value)}
+                />
+              </Field>
+            </div>
+            <label class="checkbox-row">
+              <input
+                type="checkbox"
+                checked={pricingApplySell}
+                onChange={(e) => setPricingApplySell((e.target as HTMLInputElement).checked)}
+              />
+              <span>{uiCopy.panels.applyPricingCheckPrice ?? ''}</span>
+            </label>
+            <label class="checkbox-row">
+              <input
+                type="checkbox"
+                checked={pricingApplyCost}
+                onChange={(e) => setPricingApplyCost((e.target as HTMLInputElement).checked)}
+              />
+              <span>{uiCopy.panels.applyPricingCheckCost ?? ''}</span>
+            </label>
+            <div class="row-wrap">
+              <button
+                type="button"
+                class="btn btn-primary"
+                disabled={busy}
+                onClick={() => void handleSaveQuickPricing(true)}
+              >
+                {uiCopy.panels.applyPricingNowBtn ?? uiCopy.common.save}
+              </button>
+              <button
+                type="button"
+                class="btn"
+                disabled={busy}
+                onClick={() => void handleSaveQuickPricing(false)}
+              >
+                {uiCopy.common.save}
+              </button>
+              <button type="button" class="btn" onClick={() => setPricingPanel(null)}>
+                {uiCopy.common.cancel}
+              </button>
+            </div>
           </div>
         )}
       </Modal>

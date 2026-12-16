@@ -1,8 +1,14 @@
 import { and, count, eq, inArray, isNull, ne, notInArray, sql } from 'drizzle-orm';
 import {
+  resolveEffectiveOrderCostToman,
+  resolveEffectiveVariantPricing,
+  resolvePanelPricingFromConfigJson,
+} from '../../../server/src/core/domain/pricing.js';
+import {
   orders,
   products,
   productVariants,
+  providerInstances,
   receipts,
   subscriptions,
   telegramAdmins,
@@ -267,7 +273,7 @@ export class CfMetricsService {
     const allAdminIdSet = new Set(activeAdminIds);
     const toTehranDay = (ms: number) => new Date(ms + 210 * 60_000).toISOString().slice(0, 10);
 
-    const [allUsers, allOrders, allSubs, allReceipts, allWalletTx, allProducts, allVariantCosts] = await Promise.all([
+    const [allUsers, allOrders, allSubs, allReceipts, allWalletTx, allProductsList, allVariantRows, allPanels] = await Promise.all([
       this.db.select().from(users),
       this.db
         .select({
@@ -277,28 +283,34 @@ export class CfMetricsService {
           paymentMethod: orders.paymentMethod,
           providerKey: orders.providerKey,
           productId: orders.productId,
+          variantId: orders.variantId,
+          requestedGb: orders.requestedGb,
           amountToman: orders.amountToman,
+          costTomanSnapshot: orders.costTomanSnapshot,
           discountToman: orders.discountToman,
           status: orders.status,
           createdAt: orders.createdAt,
           completedAt: orders.completedAt,
-          costPriceToman: productVariants.costPriceToman,
         })
-        .from(orders)
-        .leftJoin(productVariants, eq(orders.variantId, productVariants.id)),
+        .from(orders),
       this.db.select().from(subscriptions),
       this.db.select().from(receipts),
       this.db.select().from(walletTransactions),
-      this.db.select({ id: products.id, name: products.name }).from(products),
-      this.db
-        .select({ id: productVariants.id, isActive: productVariants.isActive, costPriceToman: productVariants.costPriceToman })
-        .from(productVariants),
+      this.db.select().from(products),
+      this.db.select().from(productVariants),
+      this.db.select({ instanceKey: providerInstances.instanceKey, configJson: providerInstances.configJson }).from(providerInstances),
     ]);
 
-    const zeroCostVariantsCount = allVariantCosts.filter(
-      (v) => v.isActive === 1 && Number(v.costPriceToman) <= 0,
-    ).length;
-    const productNameMap = new Map(allProducts.map((p) => [p.id, p.name]));
+    const panelMap = new Map(allPanels.map((r) => [r.instanceKey, resolvePanelPricingFromConfigJson(r.configJson)]));
+    const fullProdMap = new Map(allProductsList.map((p) => [p.id, p]));
+    const fullVarMap = new Map(allVariantRows.map((v) => [v.id, v]));
+    const zeroCostVariantsCount = allVariantRows.filter((v) => {
+      if (v.isActive !== 1) return false;
+      const prod = fullProdMap.get(v.productId);
+      if (!prod) return Number(v.costPriceToman) <= 0;
+      return resolveEffectiveVariantPricing(v, prod, panelMap.get(prod.providerKey) ?? null).costPriceToman <= 0;
+    }).length;
+    const productNameMap = new Map(allProductsList.map((p) => [p.id, p.name]));
 
     const buckets = new Map<
       string,
@@ -429,7 +441,19 @@ export class CfMetricsService {
         userPaidSum.set(o.userId, (userPaidSum.get(o.userId) ?? 0) + o.amountToman);
         if (inWindow) {
           const rev = Number(o.amountToman) || 0;
-          const cost = Number(o.costPriceToman) || 0;
+          const variant = o.variantId ? (fullVarMap.get(o.variantId) ?? null) : null;
+          const prod = o.productId
+            ? (fullProdMap.get(o.productId) ?? null)
+            : variant
+              ? (fullProdMap.get(variant.productId) ?? null)
+              : null;
+          const cost = resolveEffectiveOrderCostToman({
+            costTomanSnapshot: o.costTomanSnapshot,
+            requestedGb: o.requestedGb ?? variant?.trafficGb ?? null,
+            variant,
+            product: prod,
+            panel: panelMap.get(prod?.providerKey ?? o.providerKey) ?? null,
+          });
           const disc = Number(o.discountToman) || 0;
           windowRevenue += rev;
           windowCost += cost;

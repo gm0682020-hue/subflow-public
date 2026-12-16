@@ -644,6 +644,7 @@ export function createAdminRoutes(
         extractReqMeta(c, trustProxy),
       );
       invalidateProvidersCache();
+      deps.catalogService.invalidateCache();
       return c.json({ panel }, 201);
     } catch (err) {
       if (err instanceof AppError) {
@@ -712,10 +713,47 @@ export function createAdminRoutes(
       c.get('admin').id,
       extractReqMeta(c, trustProxy),
     );
-    if (updated) invalidateProvidersCache();
+    if (updated) {
+      invalidateProvidersCache();
+      deps.catalogService.invalidateCache();
+    }
     return updated
       ? c.json({ panel: updated })
       : c.json({ error: { code: 'NOT_FOUND', message: 'پنل یافت نشد.' } }, 404);
+  });
+
+  router.post('/panels/:id/apply-pricing', async (c) => {
+    if (!deps.panelManagerService) {
+      return c.json({ error: { code: 'UNAVAILABLE', message: 'مدیریت پنل در دسترس نیست.' } }, 503);
+    }
+    const id = parsePositiveId(c.req.param('id'));
+    if (!id) return c.json({ error: { code: 'INVALID_ID', message: 'شناسه پنل نامعتبر است.' } }, 400);
+    const panel = deps.panelManagerService.listInstances().find((p) => p.id === id);
+    if (!panel) {
+      return c.json({ error: { code: 'NOT_FOUND', message: 'پنل یافت نشد.' } }, 404);
+    }
+    const body = await c.req.json().catch(() => ({}));
+    const applyPricingSchema = z.object({
+      applyPrice: z.boolean().optional().default(true),
+      applyCost: z.boolean().optional().default(true),
+    });
+    const parsed = applyPricingSchema.safeParse(body ?? {});
+    if (!parsed.success) {
+      return c.json({ error: { code: 'VALIDATION_ERROR', message: 'پارامترهای اعمال قیمت پنل نامعتبر است.' } }, 400);
+    }
+    try {
+      const result = deps.catalogService.applyPanelPricingToCatalog(
+        panel.instanceKey,
+        parsed.data,
+        c.get('admin').id,
+      );
+      return c.json({ ok: true, result });
+    } catch (err) {
+      return c.json(
+        { error: { code: 'APPLY_PRICING_FAILED', message: err instanceof Error ? scrubSecretString(err.message) : 'اعمال نرخ پنل ناموفق بود.' } },
+        400,
+      );
+    }
   });
 
   router.delete('/panels/:id', (c) => {
@@ -726,7 +764,10 @@ export function createAdminRoutes(
     if (!id) return c.json({ error: { code: 'INVALID_ID', message: 'شناسه پنل نامعتبر است.' } }, 400);
     try {
       const ok = deps.panelManagerService.deleteInstance(id, c.get('admin').id, extractReqMeta(c, trustProxy));
-      if (ok) invalidateProvidersCache();
+      if (ok) {
+        invalidateProvidersCache();
+        deps.catalogService.invalidateCache();
+      }
       return ok ? c.json({ deleted: true }) : c.json({ error: { code: 'NOT_FOUND', message: 'پنل یافت نشد.' } }, 404);
     } catch (err) {
       if (err instanceof AppError) {
@@ -2141,13 +2182,18 @@ export function createAdminRoutes(
         trafficGb: v.trafficGb,
         durationDays: v.durationDays,
         priceToman: v.priceToman,
+        rawPriceToman: v.rawPriceToman,
+        inheritPrice: v.inheritPrice,
         costPriceToman: v.costPriceToman,
+        rawCostPriceToman: v.rawCostPriceToman,
+        inheritCost: v.inheritCost,
         upstreamParams: v.solidlayerParams,
         sortOrder: v.sortOrder,
         isActive: v.isActive,
       })),
     }));
-    return c.json({ products });
+    const panelPricing = deps.panelManagerService?.getPanelPricingMap() ?? {};
+    return c.json({ products, panelPricing });
   });
 
   router.post('/products', async (c) => {

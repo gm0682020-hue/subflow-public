@@ -17,6 +17,7 @@ export interface PricedSelection {
   days: number;
   gb: number;
   amountToman: number;
+  costToman: number;
   quoteHash: string;
   preservesSubscriptionUrlOnRenew: boolean;
 }
@@ -72,6 +73,7 @@ export class PricingService {
         days: variant.durationDays,
         gb: variant.trafficGb,
         amountToman: variant.priceToman,
+        costToman: Math.max(0, Math.trunc(Number(variant.costPriceToman) || 0)),
         quoteHash: computeQuoteHash({
           productId: variant.productId,
           variantId: variant.id,
@@ -149,6 +151,11 @@ export class PricingService {
       ? this.registry.get(product.providerKey).capabilities.preservesSubscriptionUrlOnRenew
       : true;
 
+    const costToman =
+      product.costMode === 'fixed'
+        ? Math.max(0, Math.trunc(Number(product.effectiveCostFixedToman) || 0))
+        : gb * Math.max(0, Math.trunc(Number(product.effectiveCostPerGbToman) || 0));
+
     return {
       providerKey: product.providerKey,
       productId: product.id,
@@ -156,6 +163,7 @@ export class PricingService {
       days,
       gb,
       amountToman,
+      costToman,
       quoteHash: computeQuoteHash({
         productId: product.id,
         days,

@@ -3,6 +3,7 @@ import {
   adminApi,
   type AdminProduct,
   type AdminUiCopy,
+  type PanelPricingSummary,
   type ProviderCapabilityItem,
 } from '../api/client.js';
 import { Field, fmtNum, fmtPercent, normalizeDigitsInput } from '../components/Field.js';
@@ -19,6 +20,10 @@ interface ProductFormState {
   allowInstantDelivery: boolean;
   providerKey: string;
   pricingMode: 'fixed_variants' | 'custom_builder' | 'both';
+  usePanelPricing: boolean;
+  costMode: 'inherit_panel' | 'per_gb' | 'fixed';
+  costPricePerGbToman: string;
+  costPriceToman: string;
   minDays: string;
   maxDays: string;
   daysStep: string;
@@ -43,7 +48,7 @@ interface ProductFormState {
   extraJsonRaw: string;
 }
 
-function emptyProductForm(defaultProviderKey: string): ProductFormState {
+function emptyProductForm(defaultProviderKey: string, hasPanelPrice = false): ProductFormState {
   return {
     editId: 0,
     name: '',
@@ -53,6 +58,10 @@ function emptyProductForm(defaultProviderKey: string): ProductFormState {
     allowInstantDelivery: true,
     providerKey: defaultProviderKey,
     pricingMode: 'both',
+    usePanelPricing: hasPanelPrice,
+    costMode: 'inherit_panel',
+    costPricePerGbToman: '0',
+    costPriceToman: '0',
     minDays: '1',
     maxDays: '90',
     daysStep: '1',
@@ -81,6 +90,7 @@ function emptyProductForm(defaultProviderKey: string): ProductFormState {
 export function CatalogTab(props: {
   uiCopy: AdminUiCopy;
   products: AdminProduct[];
+  panelPricing?: Record<string, PanelPricingSummary>;
   providers: ProviderCapabilityItem[];
   providerOptions: Record<string, Array<{ id: number | string; name: string }>>;
   quickCreateProviderKey?: string | null;
@@ -91,15 +101,19 @@ export function CatalogTab(props: {
 }) {
   const { uiCopy } = props;
   const loc = uiCopy.locale;
+  const panelPricing = props.panelPricing ?? {};
 
+  const [panelDrafts, setPanelDrafts] = useState<Record<string, { sell: string; cost: string }>>({});
   const [prodModalOpen, setProdModalOpen] = useState(false);
-  const [prodForm, setProdForm] = useState<ProductFormState>(() =>
-    emptyProductForm(props.providers[0]?.providerKey ?? ''),
-  );
+  const [prodForm, setProdForm] = useState<ProductFormState>(() => {
+    const dk = props.providers[0]?.providerKey ?? '';
+    return emptyProductForm(dk, (panelPricing[dk]?.defaultPricePerGbToman ?? 0) > 0);
+  });
 
   useEffect(() => {
     if (props.quickCreateProviderKey) {
-      setProdForm(emptyProductForm(props.quickCreateProviderKey));
+      const qk = props.quickCreateProviderKey;
+      setProdForm(emptyProductForm(qk, (panelPricing[qk]?.defaultPricePerGbToman ?? 0) > 0));
       setProdModalOpen(true);
       props.onConsumeQuickCreate?.();
     }
@@ -114,6 +128,8 @@ export function CatalogTab(props: {
     durationDays: '30',
     priceToman: '50000',
     costPriceToman: '0',
+    inheritPrice: false,
+    inheritCost: true,
     isActive: true,
     idsRaw: '',
   });
@@ -178,7 +194,8 @@ export function CatalogTab(props: {
   const showLifecycleFields = Boolean(activeProviderCap?.supportsAccountLifecycleFields);
 
   const openCreateProduct = () => {
-    setProdForm(emptyProductForm(props.providers[0]?.providerKey ?? ''));
+    const dk = props.providers[0]?.providerKey ?? '';
+    setProdForm(emptyProductForm(dk, (panelPricing[dk]?.defaultPricePerGbToman ?? 0) > 0));
     setProdModalOpen(true);
   };
 
@@ -200,6 +217,10 @@ export function CatalogTab(props: {
       allowInstantDelivery: p.allowInstantDelivery !== false,
       providerKey: p.providerKey,
       pricingMode: p.pricingMode,
+      usePanelPricing: Boolean(p.usePanelPricing),
+      costMode: p.costMode ?? 'inherit_panel',
+      costPricePerGbToman: String(p.costPricePerGbToman ?? 0),
+      costPriceToman: String(p.costPriceToman ?? 0),
       minDays: String(p.minDays),
       maxDays: String(p.maxDays),
       daysStep: String(p.daysStep),
@@ -208,7 +229,7 @@ export function CatalogTab(props: {
       gbStep: String(p.gbStep),
       customBasePriceToman: String(p.customBasePriceToman),
       customPricePerDayToman: String(p.customPricePerDayToman),
-      customPricePerGbToman: String(p.customPricePerGbToman),
+      customPricePerGbToman: String(p.ownCustomPricePerGbToman ?? p.customPricePerGbToman),
       selectedOptionIds: optArr.map((x) => Number(x)).filter((n) => Number.isInteger(n)),
       allowCustomUsername: cfg.allowCustomUsername !== false,
       initialStatus: cfg.initial_status === 'on_hold' ? 'on_hold' : 'active',
@@ -242,6 +263,7 @@ export function CatalogTab(props: {
       product.customBasePriceToman +
       defaultDays * product.customPricePerDayToman +
       defaultGb * product.customPricePerGbToman;
+    const shouldInheritPrice = Boolean(product.usePanelPricing) || formulaPrice > 0;
     setVarForm({
       editId: 0,
       productId: product.id,
@@ -250,6 +272,8 @@ export function CatalogTab(props: {
       durationDays: String(defaultDays),
       priceToman: String(formulaPrice > 0 ? formulaPrice : 50000),
       costPriceToman: '0',
+      inheritPrice: shouldInheritPrice,
+      inheritCost: true,
       isActive: true,
       idsRaw: '',
     });
@@ -269,6 +293,7 @@ export function CatalogTab(props: {
         const existingGbs = new Set(
           product.variants.filter((v) => v.durationDays === 30).map((v) => v.trafficGb),
         );
+        const shouldInheritPrice = Boolean(product.usePanelPricing || product.customPricePerGbToman > 0);
         for (const s of specs) {
           if (existingGbs.has(s.gb)) continue;
           const formulaPrice =
@@ -283,6 +308,8 @@ export function CatalogTab(props: {
             durationDays: s.days,
             priceToman,
             costPriceToman: 0,
+            inheritPrice: shouldInheritPrice && formulaPrice > 0,
+            inheritCost: true,
             upstreamParams: {},
           });
         }
@@ -306,10 +333,12 @@ export function CatalogTab(props: {
       name: v.name,
       trafficGb: String(v.trafficGb),
       durationDays: String(v.durationDays),
-      priceToman: String(v.priceToman),
-      costPriceToman: String(v.costPriceToman ?? 0),
+      priceToman: String(v.rawPriceToman ?? v.priceToman),
+      costPriceToman: String(v.rawCostPriceToman ?? v.costPriceToman ?? 0),
+      inheritPrice: Boolean(v.inheritPrice),
+      inheritCost: v.inheritCost !== false,
       isActive: v.isActive,
-      idsRaw: ids.join(','),
+      idsRaw: ids.map(String).join(','),
     });
     setVarModalOpen(true);
   };
@@ -437,6 +466,120 @@ export function CatalogTab(props: {
         <div class="alert-banner">{uiCopy.settings.noPanelsHint}</div>
       )}
 
+      {props.providers.length > 0 && (
+        <section class="card stack-sm">
+          <div class="row-inline">
+            <Icon name="panels" size="sm" />
+            <strong>{uiCopy.catalog.panelPricingBannerTitle ?? uiCopy.panels.pricingStepTitle}</strong>
+          </div>
+          <div class="grid grid-2">
+            {props.providers.map((prov) => {
+              const cur = panelPricing[prov.providerKey];
+              const draft = panelDrafts[prov.providerKey] ?? {
+                sell: String(cur?.defaultPricePerGbToman ?? 0),
+                cost: String(cur?.defaultCostPerGbToman ?? 0),
+              };
+              const savePanelRate = async (alsoSync: boolean) => {
+                const sellVal = Math.max(0, Math.trunc(Number(normalizeDigitsInput(draft.sell)) || 0));
+                const costVal = Math.max(0, Math.trunc(Number(normalizeDigitsInput(draft.cost)) || 0));
+                const panelsRes = await adminApi.getPanels();
+                const targetPanel = panelsRes.panels.find((x) => x.instanceKey === prov.providerKey);
+                if (!targetPanel) throw new Error(uiCopy.common.noData);
+                await adminApi.updatePanel(targetPanel.id, {
+                  config: {
+                    ...targetPanel.config,
+                    defaultPricePerGbToman: sellVal,
+                    defaultCostPerGbToman: costVal,
+                  },
+                });
+                if (alsoSync) {
+                  await adminApi.applyPanelPricing(targetPanel.id, {
+                    applyPrice: sellVal > 0,
+                    applyCost: true,
+                  });
+                }
+                setPanelDrafts((prev) => {
+                  const next = { ...prev };
+                  delete next[prov.providerKey];
+                  return next;
+                });
+                await props.onReload();
+              };
+              return (
+                <div key={prov.providerKey} class="step-card stack-xs">
+                  <div class="row-between">
+                    <div class="row-wrap">
+                      <strong>{prov.displayName}</strong>
+                      <span class="badge ltr-code">{prov.providerKey}</span>
+                    </div>
+                  </div>
+                  <div class="grid grid-2">
+                    <Field label={uiCopy.panels.defaultPricePerGbLabel ?? uiCopy.catalog.gbPrice}>
+                      <input
+                        class="input num"
+                        dir="ltr"
+                        inputMode="numeric"
+                        value={draft.sell}
+                        onInput={(e) =>
+                          setPanelDrafts((prev) => ({
+                            ...prev,
+                            [prov.providerKey]: { ...draft, sell: (e.target as HTMLInputElement).value },
+                          }))
+                        }
+                      />
+                    </Field>
+                    <Field label={uiCopy.panels.defaultCostPerGbLabel ?? uiCopy.catalog.costPriceLabel}>
+                      <input
+                        class="input num"
+                        dir="ltr"
+                        inputMode="numeric"
+                        value={draft.cost}
+                        onInput={(e) =>
+                          setPanelDrafts((prev) => ({
+                            ...prev,
+                            [prov.providerKey]: { ...draft, cost: (e.target as HTMLInputElement).value },
+                          }))
+                        }
+                      />
+                    </Field>
+                  </div>
+                  <div class="row-wrap">
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-primary"
+                      disabled={props.busyKey !== null}
+                      onClick={() =>
+                        void props.onRunAction(
+                          `panel-rate-save-${prov.providerKey}`,
+                          () => savePanelRate(false),
+                          uiCopy.statusFeedback.savedOk,
+                        )
+                      }
+                    >
+                      {uiCopy.catalog.save}
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      disabled={props.busyKey !== null}
+                      onClick={() =>
+                        void props.onRunAction(
+                          `panel-rate-sync-${prov.providerKey}`,
+                          () => savePanelRate(true),
+                          uiCopy.statusFeedback.savedOk,
+                        )
+                      }
+                    >
+                      {uiCopy.catalog.applyPanelPricingBtn ?? uiCopy.panels.applyPricingNowBtn}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       <div class="stack-sm">
         {props.products.length === 0 && (
           <div class="empty-box">{uiCopy.common.noData}</div>
@@ -542,7 +685,16 @@ export function CatalogTab(props: {
             <div class="row-wrap muted num">
               <span>{`${uiCopy.catalog.basePrice}: ${fmtNum(p.customBasePriceToman, loc)}`}</span>
               <span>{`${uiCopy.catalog.dayPrice}: ${fmtNum(p.customPricePerDayToman, loc)}`}</span>
-              <span>{`${uiCopy.catalog.gbPrice}: ${fmtNum(p.customPricePerGbToman, loc)}`}</span>
+              <span>
+                {`${uiCopy.catalog.effectiveSellBadgePrefix ?? uiCopy.catalog.gbPrice}: ${fmtNum(p.customPricePerGbToman, loc)}${p.usePanelPricing ? ` (${uiCopy.catalog.inheritedBadge ?? ''})` : ''}`}
+              </span>
+              <span>
+                {`${uiCopy.catalog.effectiveCostBadgePrefix ?? ''} ${
+                  (p.costMode ?? 'inherit_panel') === 'fixed'
+                    ? `${fmtNum(p.effectiveCostFixedToman ?? p.costPriceToman ?? 0, loc)} ${uiCopy.toman}`
+                    : `${fmtNum(p.effectiveCostPerGbToman ?? 0, loc)} ${uiCopy.catalog.perGbUnit ?? ''}${(p.costMode ?? 'inherit_panel') === 'inherit_panel' ? ` (${uiCopy.catalog.inheritedBadge ?? ''})` : ''}`
+                }`}
+              </span>
               <span>{`${p.minGb}-${p.maxGb} ${uiCopy.catalog.gbUnit}`}</span>
               <span>{`${p.minDays}-${p.maxDays} ${uiCopy.catalog.dayUnit}`}</span>
             </div>
@@ -598,10 +750,20 @@ export function CatalogTab(props: {
                         <td>{v.name}</td>
                         <td class="num">{`${fmtNum(v.trafficGb, loc)} ${uiCopy.catalog.gbUnit}`}</td>
                         <td class="num">{`${fmtNum(v.durationDays, loc)} ${uiCopy.catalog.dayUnit}`}</td>
-                        <td class="num">{`${fmtNum(v.priceToman, loc)} ${uiCopy.toman}`}</td>
+                        <td class="num">
+                          <div class="row-wrap">
+                            <span>{`${fmtNum(v.priceToman, loc)} ${uiCopy.toman}`}</span>
+                            {v.inheritPrice && (
+                              <span class="badge badge-info">{uiCopy.catalog.inheritedBadge}</span>
+                            )}
+                          </div>
+                        </td>
                         <td class="num">
                           <div class="row-wrap">
                             <span>{`${fmtNum(v.costPriceToman ?? 0, loc)} ${uiCopy.toman}`}</span>
+                            {v.inheritCost !== false && (v.costPriceToman ?? 0) > 0 && (
+                              <span class="badge">{uiCopy.catalog.inheritedBadge}</span>
+                            )}
                             {(v.costPriceToman ?? 0) <= 0 && (
                               <span class="badge badge-warn">{uiCopy.catalog.zeroCostWarningBadge}</span>
                             )}
@@ -652,8 +814,10 @@ export function CatalogTab(props: {
                                   name: `${v.name} (2)`,
                                   trafficGb: String(v.trafficGb),
                                   durationDays: String(v.durationDays),
-                                  priceToman: String(v.priceToman),
-                                  costPriceToman: String(v.costPriceToman ?? 0),
+                                  priceToman: String(v.rawPriceToman ?? v.priceToman),
+                                  costPriceToman: String(v.rawCostPriceToman ?? v.costPriceToman ?? 0),
+                                  inheritPrice: Boolean(v.inheritPrice),
+                                  inheritCost: v.inheritCost !== false,
                                   isActive: true,
                                   idsRaw: ids.map(String).join(','),
                                 });
@@ -1016,6 +1180,106 @@ export function CatalogTab(props: {
             </Field>
           </div>
 
+          <div class="step-card">
+            <div class="step-card-header">
+              <Icon name="reports" size="sm" />
+              <strong>{uiCopy.catalog.serviceCostSectionTitle ?? uiCopy.catalog.costPriceLabel}</strong>
+            </div>
+            {(() => {
+              const pRates = panelPricing[activeProviderKey];
+              const pSellPerGb = pRates?.defaultPricePerGbToman ?? 0;
+              const pCostPerGb = pRates?.defaultCostPerGbToman ?? 0;
+              const effPerGbSell = prodForm.usePanelPricing
+                ? pSellPerGb
+                : (Number(normalizeDigitsInput(prodForm.customPricePerGbToman)) || 0);
+              const effCost20 =
+                prodForm.costMode === 'fixed'
+                  ? (Number(normalizeDigitsInput(prodForm.costPriceToman)) || 0)
+                  : 20 *
+                    (prodForm.costMode === 'per_gb'
+                      ? (Number(normalizeDigitsInput(prodForm.costPricePerGbToman)) || 0)
+                      : pCostPerGb);
+              const effSell20 =
+                (Number(normalizeDigitsInput(prodForm.customBasePriceToman)) || 0) +
+                30 * (Number(normalizeDigitsInput(prodForm.customPricePerDayToman)) || 0) +
+                20 * effPerGbSell;
+              return (
+                <div class="stack-sm">
+                  <label class="checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={prodForm.usePanelPricing}
+                      onChange={(e) =>
+                        setProdForm({
+                          ...prodForm,
+                          usePanelPricing: (e.target as HTMLInputElement).checked,
+                        })
+                      }
+                    />
+                    <span>
+                      {uiCopy.catalog.usePanelPricingLabel}
+                      {pSellPerGb > 0
+                        ? ` (${uiCopy.catalog.panelRateHintPrefix ?? ''} ${fmtNum(pSellPerGb, loc)} ${uiCopy.catalog.perGbUnit ?? ''})`
+                        : ''}
+                    </span>
+                  </label>
+                  <div class="grid grid-2">
+                    <Field label={uiCopy.catalog.costModeLabel}>
+                      <select
+                        class="select"
+                        value={prodForm.costMode}
+                        onChange={(e) =>
+                          setProdForm({
+                            ...prodForm,
+                            costMode: (e.target as HTMLSelectElement).value as ProductFormState['costMode'],
+                          })
+                        }
+                      >
+                        <option value="inherit_panel">
+                          {`${uiCopy.catalog.costModeInherit} (${fmtNum(pCostPerGb, loc)} ${uiCopy.catalog.perGbUnit ?? ''})`}
+                        </option>
+                        <option value="per_gb">{uiCopy.catalog.costModePerGb}</option>
+                        <option value="fixed">{uiCopy.catalog.costModeFixed}</option>
+                      </select>
+                    </Field>
+                    {prodForm.costMode === 'per_gb' && (
+                      <Field label={uiCopy.catalog.costPricePerGbLabel}>
+                        <input
+                          class="input num"
+                          dir="ltr"
+                          value={prodForm.costPricePerGbToman}
+                          onInput={(e) =>
+                            setProdForm({ ...prodForm, costPricePerGbToman: (e.target as HTMLInputElement).value })
+                          }
+                        />
+                      </Field>
+                    )}
+                    {prodForm.costMode === 'fixed' && (
+                      <Field label={uiCopy.catalog.costFixedLabel}>
+                        <input
+                          class="input num"
+                          dir="ltr"
+                          value={prodForm.costPriceToman}
+                          onInput={(e) =>
+                            setProdForm({ ...prodForm, costPriceToman: (e.target as HTMLInputElement).value })
+                          }
+                        />
+                      </Field>
+                    )}
+                  </div>
+                  {(effSell20 > 0 || effCost20 > 0) && (
+                    <div class="calc-preview-bar row-wrap">
+                      <span>{uiCopy.catalog.sampleQuoteLabel ?? ''}</span>
+                      <strong class="num">{`${fmtNum(effSell20, loc)} ${uiCopy.toman}`}</strong>
+                      <span class="muted">{`| ${uiCopy.catalog.sampleCostLabel ?? ''}`}</span>
+                      <strong class="num">{`${fmtNum(effCost20, loc)} ${uiCopy.toman}`}</strong>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+          </div>
+
           {prodForm.pricingMode !== 'fixed_variants' && (
             <div class="step-card">
               <div class="step-card-header">
@@ -1095,7 +1359,12 @@ export function CatalogTab(props: {
                   <input
                     class="input"
                     dir="ltr"
-                    value={prodForm.customPricePerGbToman}
+                    disabled={prodForm.usePanelPricing}
+                    value={
+                      prodForm.usePanelPricing
+                        ? String(panelPricing[activeProviderKey]?.defaultPricePerGbToman ?? 0)
+                        : prodForm.customPricePerGbToman
+                    }
                     onInput={(e) =>
                       setProdForm({ ...prodForm, customPricePerGbToman: (e.target as HTMLInputElement).value })
                     }
@@ -1105,7 +1374,9 @@ export function CatalogTab(props: {
               {(() => {
                 const sampleBase = Number(normalizeDigitsInput(prodForm.customBasePriceToman)) || 0;
                 const sampleDay = Number(normalizeDigitsInput(prodForm.customPricePerDayToman)) || 0;
-                const sampleGb = Number(normalizeDigitsInput(prodForm.customPricePerGbToman)) || 0;
+                const sampleGb = prodForm.usePanelPricing
+                  ? (panelPricing[activeProviderKey]?.defaultPricePerGbToman ?? 0)
+                  : (Number(normalizeDigitsInput(prodForm.customPricePerGbToman)) || 0);
                 const sampleTotal = sampleBase + 30 * sampleDay + 20 * sampleGb;
                 return (
                   <div class="calc-preview-bar">
@@ -1356,6 +1627,10 @@ export function CatalogTab(props: {
                       customBasePriceToman: Number(normalizeDigitsInput(prodForm.customBasePriceToman)) || 0,
                       customPricePerDayToman: Number(normalizeDigitsInput(prodForm.customPricePerDayToman)) || 0,
                       customPricePerGbToman: Number(normalizeDigitsInput(prodForm.customPricePerGbToman)) || 0,
+                      usePanelPricing: prodForm.usePanelPricing,
+                      costMode: prodForm.costMode,
+                      costPricePerGbToman: Number(normalizeDigitsInput(prodForm.costPricePerGbToman)) || 0,
+                      costPriceToman: Number(normalizeDigitsInput(prodForm.costPriceToman)) || 0,
                       providerConfig: buildProviderConfig(),
                     };
                     if (prodForm.editId > 0) {
@@ -1400,6 +1675,16 @@ export function CatalogTab(props: {
               : [...selectedVarIds, idStr];
             setVarForm({ ...varForm, idsRaw: next.join(',') });
           };
+          const formulaSell = varProd
+            ? varProd.customBasePriceToman +
+              (Number(normalizeDigitsInput(varForm.durationDays)) || 0) * varProd.customPricePerDayToman +
+              (Number(normalizeDigitsInput(varForm.trafficGb)) || 0) * varProd.customPricePerGbToman
+            : 0;
+          const inheritedCostVal = varProd
+            ? (varProd.costMode ?? 'inherit_panel') === 'fixed'
+              ? (varProd.effectiveCostFixedToman ?? varProd.costPriceToman ?? 0)
+              : (Number(normalizeDigitsInput(varForm.trafficGb)) || 0) * (varProd.effectiveCostPerGbToman ?? 0)
+            : 0;
           return (
         <div class="stack-sm">
           <div class="grid grid-2">
@@ -1430,7 +1715,8 @@ export function CatalogTab(props: {
               <input
                 class="input"
                 dir="ltr"
-                value={varForm.priceToman}
+                disabled={varForm.inheritPrice}
+                value={varForm.inheritPrice ? String(formulaSell) : varForm.priceToman}
                 onInput={(e) => setVarForm({ ...varForm, priceToman: (e.target as HTMLInputElement).value })}
               />
             </Field>
@@ -1438,7 +1724,8 @@ export function CatalogTab(props: {
               <input
                 class="input"
                 dir="ltr"
-                value={varForm.costPriceToman}
+                disabled={varForm.inheritCost}
+                value={varForm.inheritCost ? String(inheritedCostVal) : varForm.costPriceToman}
                 onInput={(e) => setVarForm({ ...varForm, costPriceToman: (e.target as HTMLInputElement).value })}
               />
             </Field>
@@ -1451,18 +1738,29 @@ export function CatalogTab(props: {
               />
             </Field>
           </div>
+          <div class="stack-xs">
+            <label class="checkbox-row">
+              <input
+                type="checkbox"
+                checked={varForm.inheritPrice}
+                onChange={(e) => setVarForm({ ...varForm, inheritPrice: (e.target as HTMLInputElement).checked })}
+              />
+              <span>{`${uiCopy.catalog.inheritVariantPriceLabel ?? ''} (${fmtNum(formulaSell, loc)} ${uiCopy.toman})`}</span>
+            </label>
+            <label class="checkbox-row">
+              <input
+                type="checkbox"
+                checked={varForm.inheritCost}
+                onChange={(e) => setVarForm({ ...varForm, inheritCost: (e.target as HTMLInputElement).checked })}
+              />
+              <span>{`${uiCopy.catalog.inheritVariantCostLabel ?? ''} (${fmtNum(inheritedCostVal, loc)} ${uiCopy.toman})`}</span>
+            </label>
+          </div>
           {(() => {
-            const sell = Number(normalizeDigitsInput(varForm.priceToman)) || 0;
-            const cost = Number(normalizeDigitsInput(varForm.costPriceToman)) || 0;
-            const days = Number(normalizeDigitsInput(varForm.durationDays)) || 0;
-            const gb = Number(normalizeDigitsInput(varForm.trafficGb)) || 0;
+            const sell = varForm.inheritPrice ? formulaSell : (Number(normalizeDigitsInput(varForm.priceToman)) || 0);
+            const cost = varForm.inheritCost ? inheritedCostVal : (Number(normalizeDigitsInput(varForm.costPriceToman)) || 0);
             const net = sell - cost;
             const marginPct = sell > 0 ? (net / sell) * 100 : 0;
-            const formulaSell = varProd
-              ? varProd.customBasePriceToman +
-                days * varProd.customPricePerDayToman +
-                gb * varProd.customPricePerGbToman
-              : 0;
             return (
               <div class="calc-preview-bar">
                 <div class="row-wrap">
@@ -1474,7 +1772,7 @@ export function CatalogTab(props: {
                   </strong>
                 </div>
                 <div class="row-wrap">
-                  {varProd && formulaSell > 0 && (
+                  {!varForm.inheritPrice && varProd && formulaSell > 0 && (
                     <button
                       type="button"
                       class="btn btn-sm"
@@ -1483,7 +1781,7 @@ export function CatalogTab(props: {
                       {`${uiCopy.catalog.calcFromProductBtn ?? ''} (${fmtNum(formulaSell, loc)})`}
                     </button>
                   )}
-                  {cost > 0 &&
+                  {!varForm.inheritPrice && cost > 0 &&
                     [25, 50, 100].map((pct) => (
                       <button
                         key={pct}
@@ -1561,8 +1859,10 @@ export function CatalogTab(props: {
                         name: varForm.name.trim(),
                         trafficGb: Number(normalizeDigitsInput(varForm.trafficGb)) || 1,
                         durationDays: Number(normalizeDigitsInput(varForm.durationDays)) || 1,
-                        priceToman: Number(normalizeDigitsInput(varForm.priceToman)) || 0,
-                        costPriceToman: Number(normalizeDigitsInput(varForm.costPriceToman)) || 0,
+                        priceToman: varForm.inheritPrice ? formulaSell : (Number(normalizeDigitsInput(varForm.priceToman)) || 0),
+                        costPriceToman: varForm.inheritCost ? 0 : (Number(normalizeDigitsInput(varForm.costPriceToman)) || 0),
+                        inheritPrice: varForm.inheritPrice,
+                        inheritCost: varForm.inheritCost,
                         isActive: varForm.isActive,
                         upstreamParams,
                       });
@@ -1572,8 +1872,10 @@ export function CatalogTab(props: {
                         name: varForm.name.trim(),
                         trafficGb: Number(normalizeDigitsInput(varForm.trafficGb)) || 1,
                         durationDays: Number(normalizeDigitsInput(varForm.durationDays)) || 1,
-                        priceToman: Number(normalizeDigitsInput(varForm.priceToman)) || 0,
-                        costPriceToman: Number(normalizeDigitsInput(varForm.costPriceToman)) || 0,
+                        priceToman: varForm.inheritPrice ? formulaSell : (Number(normalizeDigitsInput(varForm.priceToman)) || 0),
+                        costPriceToman: varForm.inheritCost ? 0 : (Number(normalizeDigitsInput(varForm.costPriceToman)) || 0),
+                        inheritPrice: varForm.inheritPrice,
+                        inheritCost: varForm.inheritCost,
                         upstreamParams,
                       });
                     }

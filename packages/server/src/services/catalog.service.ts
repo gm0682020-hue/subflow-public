@@ -1,8 +1,14 @@
 import { asc, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { assertValidProductBoundsConfig } from '../core/domain/bounds.js';
+import {
+  resolveEffectiveProductPricing,
+  resolveEffectiveVariantPricing,
+  resolvePanelPricingFromConfigJson,
+  type PanelPricingDefaults,
+} from '../core/domain/pricing.js';
 import type { AppDatabase } from '../db/index.js';
-import { auditLogs, orders, products, productVariants, subscriptions } from '../db/schema.js';
+import { auditLogs, orders, products, productVariants, providerInstances, subscriptions } from '../db/schema.js';
 import type { ProviderRegistry } from '../providers/registry.js';
 import { pasargadProviderConfigSchema } from '../providers/pasargad/schemas.js';
 import { sanaeiProviderConfigSchema } from '../providers/sanaei/schemas.js';
@@ -23,6 +29,10 @@ export const createProductSchema = z.object({
   customBasePriceToman: z.number().int().min(0).default(0),
   customPricePerDayToman: z.number().int().min(0).default(0),
   customPricePerGbToman: z.number().int().min(0).default(0),
+  usePanelPricing: z.boolean().optional().default(false),
+  costMode: z.enum(['inherit_panel', 'per_gb', 'fixed']).optional().default('inherit_panel'),
+  costPricePerGbToman: z.number().int().min(0).max(50_000_000).optional().default(0),
+  costPriceToman: z.number().int().min(0).max(500_000_000).optional().default(0),
   providerConfig: z.record(z.string(), z.unknown()).default({}),
   prePurchaseMessageFa: z.string().trim().max(2000).nullable().optional(),
   deliveryMessageFa: z.string().trim().max(2000).nullable().optional(),
@@ -38,6 +48,8 @@ export const createVariantSchema = z.object({
   durationDays: z.number().int().min(1).max(3650),
   priceToman: z.number().int().min(0),
   costPriceToman: z.number().int().min(0).default(0),
+  inheritPrice: z.boolean().optional().default(false),
+  inheritCost: z.boolean().optional().default(true),
   solidlayerParams: z.record(z.string(), z.unknown()).default({}),
   sortOrder: z.number().int().default(0),
   isActive: z.boolean().default(true),
@@ -76,10 +88,30 @@ export class CatalogService {
     return this.revision;
   }
 
-  private invalidateCache(): void {
+  public invalidateCache(): void {
     this.revision += 1;
     this.activeCache = null;
     this.allCache = null;
+  }
+
+  private getPanelPricingMap(): Map<string, PanelPricingDefaults> {
+    const map = new Map<string, PanelPricingDefaults>();
+    for (const row of this.db
+      .select({ instanceKey: providerInstances.instanceKey, configJson: providerInstances.configJson })
+      .from(providerInstances)
+      .all()) {
+      map.set(row.instanceKey, resolvePanelPricingFromConfigJson(row.configJson));
+    }
+    return map;
+  }
+
+  private getPanelPricingForProvider(providerKey: string): PanelPricingDefaults {
+    const row = this.db
+      .select({ configJson: providerInstances.configJson })
+      .from(providerInstances)
+      .where(eq(providerInstances.instanceKey, providerKey))
+      .get();
+    return resolvePanelPricingFromConfigJson(row?.configJson);
   }
 
   listCatalog(onlyActive: boolean) {
@@ -125,6 +157,8 @@ export class CatalogService {
           .orderBy(asc(productVariants.sortOrder), asc(productVariants.id))
           .all();
 
+    const panelMap = this.getPanelPricingMap();
+
     return allProducts.map((p) => {
       let providerConfig: Record<string, unknown> = {};
       try {
@@ -135,6 +169,8 @@ export class CatalogService {
       const caps = this.registry?.has(p.providerKey)
         ? this.registry.get(p.providerKey).capabilities
         : null;
+      const panelDefaults = panelMap.get(p.providerKey);
+      const resolvedProd = resolveEffectiveProductPricing(p, panelDefaults);
 
       return {
         id: p.id,
@@ -150,7 +186,16 @@ export class CatalogService {
         gbStep: p.gbStep,
         customBasePriceToman: p.customBasePriceToman,
         customPricePerDayToman: p.customPricePerDayToman,
-        customPricePerGbToman: p.customPricePerGbToman,
+        customPricePerGbToman: resolvedProd.effectiveCustomPricePerGbToman,
+        ownCustomPricePerGbToman: resolvedProd.ownCustomPricePerGbToman,
+        usePanelPricing: resolvedProd.usePanelPricing,
+        costMode: resolvedProd.costMode,
+        costPricePerGbToman: p.costPricePerGbToman,
+        costPriceToman: p.costPriceToman,
+        effectiveCostPerGbToman: resolvedProd.effectiveCostPerGbToman,
+        effectiveCostFixedToman: resolvedProd.effectiveCostFixedToman,
+        panelDefaultPricePerGbToman: resolvedProd.panelDefaultPricePerGbToman,
+        panelDefaultCostPerGbToman: resolvedProd.panelDefaultCostPerGbToman,
         providerConfig,
         prePurchaseMessageFa: p.prePurchaseMessageFa ?? '',
         deliveryMessageFa: p.deliveryMessageFa ?? '',
@@ -173,14 +218,19 @@ export class CatalogService {
             } catch {
               paramsObj = {};
             }
+            const resolvedVar = resolveEffectiveVariantPricing(v, p, panelDefaults);
             return {
               id: v.id,
               productId: v.productId,
               name: v.name,
               trafficGb: v.trafficGb,
               durationDays: v.durationDays,
-              priceToman: v.priceToman,
-              costPriceToman: v.costPriceToman,
+              priceToman: resolvedVar.priceToman,
+              rawPriceToman: resolvedVar.rawPriceToman,
+              inheritPrice: resolvedVar.inheritPrice,
+              costPriceToman: resolvedVar.costPriceToman,
+              rawCostPriceToman: resolvedVar.rawCostPriceToman,
+              inheritCost: resolvedVar.inheritCost,
               solidlayerParams: paramsObj,
               sortOrder: v.sortOrder,
               isActive: v.isActive === 1,
@@ -199,8 +249,18 @@ export class CatalogService {
     } catch {
       providerConfig = {};
     }
+    const panelDefaults = this.getPanelPricingForProvider(row.providerKey);
+    const resolvedProd = resolveEffectiveProductPricing(row, panelDefaults);
     return {
       ...row,
+      customPricePerGbToman: resolvedProd.effectiveCustomPricePerGbToman,
+      ownCustomPricePerGbToman: resolvedProd.ownCustomPricePerGbToman,
+      usePanelPricing: resolvedProd.usePanelPricing,
+      costMode: resolvedProd.costMode,
+      effectiveCostPerGbToman: resolvedProd.effectiveCostPerGbToman,
+      effectiveCostFixedToman: resolvedProd.effectiveCostFixedToman,
+      panelDefaultPricePerGbToman: resolvedProd.panelDefaultPricePerGbToman,
+      panelDefaultCostPerGbToman: resolvedProd.panelDefaultCostPerGbToman,
       isActiveBool: row.isActive === 1,
       providerConfig,
     };
@@ -222,9 +282,24 @@ export class CatalogService {
     } catch {
       paramsObj = {};
     }
+    const panelDefaults = this.getPanelPricingForProvider(product.providerKey);
+    const resolvedVar = resolveEffectiveVariantPricing(
+      row,
+      {
+        ...product,
+        customPricePerGbToman: product.ownCustomPricePerGbToman,
+      },
+      panelDefaults,
+    );
 
     return {
       ...row,
+      priceToman: resolvedVar.priceToman,
+      rawPriceToman: resolvedVar.rawPriceToman,
+      inheritPrice: resolvedVar.inheritPrice,
+      costPriceToman: resolvedVar.costPriceToman,
+      rawCostPriceToman: resolvedVar.rawCostPriceToman,
+      inheritCost: resolvedVar.inheritCost,
       isActiveBool: row.isActive === 1 && product.isActiveBool,
       productName: product.name,
       providerKey: product.providerKey,
@@ -262,13 +337,21 @@ export class CatalogService {
       throw new Error(`Unknown providerKey: ${data.providerKey}`);
     }
     const allowZero = this.settingsService?.getAll().allow_zero_price ?? false;
+    const panelDefaults = this.getPanelPricingForProvider(data.providerKey);
+    const effectivePerGb = data.usePanelPricing
+      ? panelDefaults.defaultPricePerGbToman
+      : data.customPricePerGbToman;
     if (!allowZero && data.pricingMode !== 'fixed_variants') {
       const minTotal =
         data.customBasePriceToman +
         data.minDays * data.customPricePerDayToman +
-        data.minGb * data.customPricePerGbToman;
+        data.minGb * effectivePerGb;
       if (minTotal <= 0) {
-        throw new Error('حداقل مبلغ بسته دلخواه باید بزرگتر از صفر تومان باشد.');
+        throw new Error(
+          data.usePanelPricing
+            ? 'برای این پنل هنوز قیمت فروش هر گیگ تعریف نشده است؛ ابتدا نرخ پنل را ثبت کنید یا قیمت اختصاصی وارد نمایید.'
+            : 'حداقل مبلغ بسته دلخواه باید بزرگتر از صفر تومان باشد.',
+        );
       }
     }
     const validatedConfig = validateProviderConfig(
@@ -293,6 +376,10 @@ export class CatalogService {
         customBasePriceToman: data.customBasePriceToman,
         customPricePerDayToman: data.customPricePerDayToman,
         customPricePerGbToman: data.customPricePerGbToman,
+        usePanelPricing: data.usePanelPricing ? 1 : 0,
+        costMode: data.costMode,
+        costPricePerGbToman: data.costPricePerGbToman,
+        costPriceToman: data.costPriceToman,
         providerConfigJson: JSON.stringify(validatedConfig),
         prePurchaseMessageFa: data.prePurchaseMessageFa?.trim() || null,
         deliveryMessageFa: data.deliveryMessageFa?.trim() || null,
@@ -342,17 +429,27 @@ export class CatalogService {
 
     const allowZero = this.settingsService?.getAll().allow_zero_price ?? false;
     const nextPricingMode = patch.pricingMode ?? existing.pricingMode;
+    const nextProviderKey = patch.providerKey ?? existing.providerKey;
+    const panelDefaults = this.getPanelPricingForProvider(nextProviderKey);
+    const nextUsePanelPricing = patch.usePanelPricing ?? existing.usePanelPricing;
+    const nextOwnPerGb = patch.customPricePerGbToman ?? existing.ownCustomPricePerGbToman;
+    const effectivePerGb = nextUsePanelPricing
+      ? panelDefaults.defaultPricePerGbToman
+      : nextOwnPerGb;
+
     if (!allowZero && (nextPricingMode === 'custom_builder' || nextPricingMode === 'both')) {
       const base = patch.customBasePriceToman ?? existing.customBasePriceToman;
       const perDay = patch.customPricePerDayToman ?? existing.customPricePerDayToman;
-      const perGb = patch.customPricePerGbToman ?? existing.customPricePerGbToman;
-      const minComputed = base + nextBounds.minDays * perDay + nextBounds.minGb * perGb;
+      const minComputed = base + nextBounds.minDays * perDay + nextBounds.minGb * effectivePerGb;
       if (minComputed <= 0) {
-        throw new Error('قیمت محاسبه‌شده بسته دلخواه با حداقل مقادیر باید بزرگتر از صفر تومان باشد.');
+        throw new Error(
+          nextUsePanelPricing
+            ? 'برای این پنل هنوز قیمت فروش هر گیگ تعریف نشده است؛ ابتدا نرخ پنل را ثبت کنید یا قیمت اختصاصی وارد نمایید.'
+            : 'قیمت محاسبه‌شده بسته دلخواه با حداقل مقادیر باید بزرگتر از صفر تومان باشد.',
+        );
       }
     }
 
-    const nextProviderKey = patch.providerKey ?? existing.providerKey;
     if (this.registry && !this.registry.has(nextProviderKey)) {
       throw new Error(`Unknown providerKey: ${nextProviderKey}`);
     }
@@ -388,6 +485,16 @@ export class CatalogService {
           : {}),
         ...(patch.customPricePerGbToman !== undefined
           ? { customPricePerGbToman: patch.customPricePerGbToman }
+          : {}),
+        ...(patch.usePanelPricing !== undefined
+          ? { usePanelPricing: patch.usePanelPricing ? 1 : 0 }
+          : {}),
+        ...(patch.costMode !== undefined ? { costMode: patch.costMode } : {}),
+        ...(patch.costPricePerGbToman !== undefined
+          ? { costPricePerGbToman: patch.costPricePerGbToman }
+          : {}),
+        ...(patch.costPriceToman !== undefined
+          ? { costPriceToman: patch.costPriceToman }
           : {}),
         ...(nextConfig !== undefined ? { providerConfigJson: JSON.stringify(nextConfig) } : {}),
         ...(patch.prePurchaseMessageFa !== undefined
@@ -428,13 +535,32 @@ export class CatalogService {
 
   createVariant(input: z.input<typeof createVariantSchema>, adminUserId: number) {
     const data = createVariantSchema.parse(input);
-    const allowZero = this.settingsService?.getAll().allow_zero_price ?? false;
-    if (!allowZero && data.priceToman <= 0) {
-      throw new Error('قیمت تعرفه باید بزرگتر از صفر تومان باشد.');
-    }
     const parent = this.getProductById(data.productId);
     if (!parent) throw new Error(`Product ${data.productId} not found`);
 
+    const panelDefaults = this.getPanelPricingForProvider(parent.providerKey);
+    const resolvedVar = resolveEffectiveVariantPricing(
+      {
+        trafficGb: data.trafficGb,
+        durationDays: data.durationDays,
+        priceToman: data.priceToman,
+        costPriceToman: data.costPriceToman,
+        inheritPrice: data.inheritPrice,
+        inheritCost: data.inheritCost,
+      },
+      { ...parent, customPricePerGbToman: parent.ownCustomPricePerGbToman },
+      panelDefaults,
+    );
+    const allowZero = this.settingsService?.getAll().allow_zero_price ?? false;
+    if (!allowZero && resolvedVar.priceToman <= 0) {
+      throw new Error(
+        data.inheritPrice
+          ? 'برای ارث‌بری قیمت پلن، ابتدا نرخ فروش هر گیگ را روی پنل یا سرویس تنظیم کنید.'
+          : 'قیمت تعرفه باید بزرگتر از صفر تومان باشد.',
+      );
+    }
+
+    const storedPriceToman = data.inheritPrice ? resolvedVar.priceToman : data.priceToman;
     const validatedParams = validateProviderConfig(
       parent.providerKey,
       Object.keys(data.solidlayerParams).length > 0
@@ -450,8 +576,10 @@ export class CatalogService {
         name: data.name,
         trafficGb: data.trafficGb,
         durationDays: data.durationDays,
-        priceToman: data.priceToman,
+        priceToman: storedPriceToman,
         costPriceToman: data.costPriceToman,
+        inheritPrice: data.inheritPrice ? 1 : 0,
+        inheritCost: data.inheritCost ? 1 : 0,
         solidlayerParamsJson: JSON.stringify(validatedParams),
         sortOrder: data.sortOrder,
         isActive: data.isActive ? 1 : 0,
@@ -486,9 +614,39 @@ export class CatalogService {
     const existing = this.getVariantById(id);
     if (!existing) return null;
 
+    const parent = this.getProductById(existing.productId);
+    if (!parent) return null;
+    const nextInheritPrice = patch.inheritPrice ?? existing.inheritPrice;
+    const nextInheritCost = patch.inheritCost ?? existing.inheritCost;
+    const nextGb = patch.trafficGb ?? existing.trafficGb;
+    const nextDays = patch.durationDays ?? existing.durationDays;
+    const nextRawPrice = patch.priceToman ?? existing.rawPriceToman;
+    const nextRawCost = patch.costPriceToman ?? existing.rawCostPriceToman;
+    const panelDefaults = this.getPanelPricingForProvider(existing.providerKey);
+    const resolvedNext = resolveEffectiveVariantPricing(
+      {
+        trafficGb: nextGb,
+        durationDays: nextDays,
+        priceToman: nextRawPrice,
+        costPriceToman: nextRawCost,
+        inheritPrice: nextInheritPrice,
+        inheritCost: nextInheritCost,
+      },
+      { ...parent, customPricePerGbToman: parent.ownCustomPricePerGbToman },
+      panelDefaults,
+    );
+
     const allowZero = this.settingsService?.getAll().allow_zero_price ?? false;
-    if (patch.priceToman !== undefined && !allowZero && patch.priceToman <= 0) {
-      throw new Error('قیمت تعرفه باید بزرگتر از صفر تومان باشد.');
+    if (
+      (patch.priceToman !== undefined || patch.inheritPrice !== undefined) &&
+      !allowZero &&
+      resolvedNext.priceToman <= 0
+    ) {
+      throw new Error(
+        nextInheritPrice
+          ? 'برای ارث‌بری قیمت پلن، ابتدا نرخ فروش هر گیگ را روی پنل یا سرویس تنظیم کنید.'
+          : 'قیمت تعرفه باید بزرگتر از صفر تومان باشد.',
+      );
     }
 
     const now = Date.now();
@@ -506,8 +664,14 @@ export class CatalogService {
         ...(patch.name !== undefined ? { name: patch.name } : {}),
         ...(patch.trafficGb !== undefined ? { trafficGb: patch.trafficGb } : {}),
         ...(patch.durationDays !== undefined ? { durationDays: patch.durationDays } : {}),
-        ...(patch.priceToman !== undefined ? { priceToman: patch.priceToman } : {}),
+        ...(patch.priceToman !== undefined
+          ? { priceToman: patch.priceToman }
+          : patch.inheritPrice
+            ? { priceToman: resolvedNext.priceToman }
+            : {}),
         ...(patch.costPriceToman !== undefined ? { costPriceToman: patch.costPriceToman } : {}),
+        ...(patch.inheritPrice !== undefined ? { inheritPrice: patch.inheritPrice ? 1 : 0 } : {}),
+        ...(patch.inheritCost !== undefined ? { inheritCost: patch.inheritCost ? 1 : 0 } : {}),
         ...(validatedParams !== undefined
           ? { solidlayerParamsJson: JSON.stringify(validatedParams) }
           : {}),
@@ -651,7 +815,7 @@ export class CatalogService {
     if (applyVariants) {
       for (const v of allVars) {
         const prod = prodMap.get(v.productId);
-        if (!prod) continue;
+        if (!prod || v.inheritPrice === 1) continue;
         const nextPrice = roundPrice(v.priceToman);
         variantChanges.push({
           id: v.id,
@@ -677,7 +841,7 @@ export class CatalogService {
 
     if (applyCustom) {
       for (const p of targetProds) {
-        if (p.pricingMode === 'fixed_variants') continue;
+        if (p.pricingMode === 'fixed_variants' || p.usePanelPricing === 1) continue;
         productRateChanges.push({
           id: p.id,
           name: p.name,
@@ -737,5 +901,89 @@ export class CatalogService {
       variantChanges,
       productRateChanges,
     };
+  }
+
+  applyPanelPricingToCatalog(
+    providerKey: string,
+    opts: { applyPrice?: boolean; applyCost?: boolean },
+    adminUserId: number,
+  ) {
+    const applyPrice = opts.applyPrice !== false;
+    const applyCost = opts.applyCost !== false;
+    const panelDefaults = this.getPanelPricingForProvider(providerKey);
+    if (applyPrice && panelDefaults.defaultPricePerGbToman <= 0 && !(this.settingsService?.getAll().allow_zero_price ?? false)) {
+      throw new Error('ابتدا قیمت فروش هر گیگ را برای این پنل وارد و ذخیره کنید.');
+    }
+
+    const now = Date.now();
+    const targetProducts = this.db
+      .select()
+      .from(products)
+      .where(eq(products.providerKey, providerKey))
+      .all();
+
+    let updatedProducts = 0;
+    let updatedVariants = 0;
+
+    for (const p of targetProducts) {
+      const prodPatch: Record<string, unknown> = { updatedAt: now };
+      let changedProd = false;
+      if (applyPrice && p.usePanelPricing !== 1) {
+        prodPatch.usePanelPricing = 1;
+        changedProd = true;
+      }
+      if (applyCost && p.costMode !== 'inherit_panel') {
+        prodPatch.costMode = 'inherit_panel';
+        changedProd = true;
+      }
+      if (changedProd) {
+        this.db.update(products).set(prodPatch).where(eq(products.id, p.id)).run();
+        updatedProducts += 1;
+      }
+
+      const vars = this.db
+        .select()
+        .from(productVariants)
+        .where(eq(productVariants.productId, p.id))
+        .all();
+      for (const v of vars) {
+        const varPatch: Record<string, unknown> = { updatedAt: now };
+        let changedVar = false;
+        if (applyPrice) {
+          const formulaPrice =
+            p.customBasePriceToman +
+            v.durationDays * p.customPricePerDayToman +
+            v.trafficGb * panelDefaults.defaultPricePerGbToman;
+          if (v.inheritPrice !== 1 || v.priceToman !== formulaPrice) {
+            varPatch.inheritPrice = 1;
+            varPatch.priceToman = formulaPrice;
+            changedVar = true;
+          }
+        }
+        if (applyCost && v.inheritCost !== 1) {
+          varPatch.inheritCost = 1;
+          changedVar = true;
+        }
+        if (changedVar) {
+          this.db.update(productVariants).set(varPatch).where(eq(productVariants.id, v.id)).run();
+          updatedVariants += 1;
+        }
+      }
+    }
+
+    this.db
+      .insert(auditLogs)
+      .values({
+        adminUserId,
+        action: 'catalog.apply_panel_pricing',
+        targetType: 'provider_instance',
+        targetId: providerKey,
+        payloadJson: JSON.stringify({ applyPrice, applyCost, updatedProducts, updatedVariants }),
+        createdAt: now,
+      })
+      .run();
+
+    this.invalidateCache();
+    return { providerKey, updatedProducts, updatedVariants };
   }
 }

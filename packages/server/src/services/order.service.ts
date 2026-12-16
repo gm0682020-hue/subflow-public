@@ -135,6 +135,7 @@ export class OrderService {
           desiredUsername: normalizedUsername,
           renewalWarningAcknowledged: input.renewalWarningAcknowledged ? 1 : 0,
           amountToman: finalAmountToman,
+          costTomanSnapshot: quote.costToman,
           promoCodeId: promoEval?.promoCodeId ?? null,
           discountToman: promoEval?.discountToman ?? 0,
           status: 'paid_provisioning',

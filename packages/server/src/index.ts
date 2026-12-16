@@ -150,6 +150,7 @@ function buildRuntimeApp(
   const userService = new UserService(conn.db);
   const cardPoolService = new CardPoolService(conn.sqlite, conn.db, settingsService);
   const catalogService = new CatalogService(conn.db, registry, settingsService);
+  panelManagerService.onChanged(() => catalogService.invalidateCache());
   const pricingService = new PricingService(catalogService, registry, settingsService);
   registry.applyControls(settingsService.getAll().provider_controls ?? {});
   const walletService = new WalletService(conn.sqlite, conn.db);

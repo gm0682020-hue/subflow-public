@@ -4,9 +4,15 @@ import type Database from 'better-sqlite3';
 import { and, count, eq, inArray, isNull, ne, notInArray, sql } from 'drizzle-orm';
 import type { AppDatabase } from '../db/index.js';
 import {
+  resolveEffectiveOrderCostToman,
+  resolveEffectiveVariantPricing,
+  resolvePanelPricingFromConfigJson,
+} from '../core/domain/pricing.js';
+import {
   orders,
   products,
   productVariants,
+  providerInstances,
   receipts,
   subscriptions,
   telegramAdmins,
@@ -366,14 +372,26 @@ export class MetricsService {
     const rows = this.db
       .select({
         providerKey: orders.providerKey,
+        productId: orders.productId,
+        variantId: orders.variantId,
+        requestedGb: orders.requestedGb,
         amountToman: orders.amountToman,
+        costTomanSnapshot: orders.costTomanSnapshot,
         discountToman: orders.discountToman,
-        costPriceToman: productVariants.costPriceToman,
       })
       .from(orders)
-      .leftJoin(productVariants, eq(orders.variantId, productVariants.id))
       .where(and(...orderConds))
       .all();
+
+    const prodMap = new Map(this.db.select().from(products).all().map((p) => [p.id, p]));
+    const varMap = new Map(this.db.select().from(productVariants).all().map((v) => [v.id, v]));
+    const panelMap = new Map(
+      this.db
+        .select({ instanceKey: providerInstances.instanceKey, configJson: providerInstances.configJson })
+        .from(providerInstances)
+        .all()
+        .map((r) => [r.instanceKey, resolvePanelPricingFromConfigJson(r.configJson)]),
+    );
 
     let grossRevenueToman = 0;
     let estimatedCostToman = 0;
@@ -385,7 +403,21 @@ export class MetricsService {
 
     for (const r of rows) {
       const rev = Number(r.amountToman) || 0;
-      const cost = Number(r.costPriceToman) || 0;
+      const variant = r.variantId ? (varMap.get(r.variantId) ?? null) : null;
+      const product =
+        r.productId
+          ? (prodMap.get(r.productId) ?? null)
+          : variant
+            ? (prodMap.get(variant.productId) ?? null)
+            : null;
+      const panel = panelMap.get(product?.providerKey ?? r.providerKey) ?? null;
+      const cost = resolveEffectiveOrderCostToman({
+        costTomanSnapshot: r.costTomanSnapshot,
+        requestedGb: r.requestedGb ?? variant?.trafficGb ?? null,
+        variant,
+        product,
+        panel,
+      });
       const disc = Number(r.discountToman) || 0;
       grossRevenueToman += rev;
       estimatedCostToman += cost;
@@ -461,32 +493,39 @@ export class MetricsService {
         paymentMethod: orders.paymentMethod,
         providerKey: orders.providerKey,
         productId: orders.productId,
+        variantId: orders.variantId,
+        requestedGb: orders.requestedGb,
         amountToman: orders.amountToman,
+        costTomanSnapshot: orders.costTomanSnapshot,
         discountToman: orders.discountToman,
         status: orders.status,
         createdAt: orders.createdAt,
         completedAt: orders.completedAt,
-        costPriceToman: productVariants.costPriceToman,
       })
       .from(orders)
-      .leftJoin(productVariants, eq(orders.variantId, productVariants.id))
       .all();
     const allSubs = this.db.select().from(subscriptions).all();
     const allReceipts = this.db.select().from(receipts).all();
     const allWalletTx = this.db.select().from(walletTransactions).all();
-    const allProducts = this.db.select({ id: products.id, name: products.name }).from(products).all();
-    const allVariantCosts = this.db
-      .select({
-        id: productVariants.id,
-        isActive: productVariants.isActive,
-        costPriceToman: productVariants.costPriceToman,
-      })
-      .from(productVariants)
-      .all();
-    const zeroCostVariantsCount = allVariantCosts.filter(
-      (v) => v.isActive === 1 && Number(v.costPriceToman) <= 0,
-    ).length;
-    const productNameMap = new Map(allProducts.map((p) => [p.id, p.name]));
+    const allProductsList = this.db.select().from(products).all();
+    const allVariantRows = this.db.select().from(productVariants).all();
+    const panelMap = new Map(
+      this.db
+        .select({ instanceKey: providerInstances.instanceKey, configJson: providerInstances.configJson })
+        .from(providerInstances)
+        .all()
+        .map((r) => [r.instanceKey, resolvePanelPricingFromConfigJson(r.configJson)]),
+    );
+    const fullProdMap = new Map(allProductsList.map((p) => [p.id, p]));
+    const fullVarMap = new Map(allVariantRows.map((v) => [v.id, v]));
+    const zeroCostVariantsCount = allVariantRows.filter((v) => {
+      if (v.isActive !== 1) return false;
+      const prod = fullProdMap.get(v.productId);
+      if (!prod) return Number(v.costPriceToman) <= 0;
+      const resolved = resolveEffectiveVariantPricing(v, prod, panelMap.get(prod.providerKey) ?? null);
+      return resolved.costPriceToman <= 0;
+    }).length;
+    const productNameMap = new Map(allProductsList.map((p) => [p.id, p.name]));
 
     // Daily buckets
     const buckets = new Map<
@@ -631,7 +670,19 @@ export class MetricsService {
 
         if (inWindow) {
           const rev = Number(o.amountToman) || 0;
-          const cost = Number(o.costPriceToman) || 0;
+          const variant = o.variantId ? (fullVarMap.get(o.variantId) ?? null) : null;
+          const prod = o.productId
+            ? (fullProdMap.get(o.productId) ?? null)
+            : variant
+              ? (fullProdMap.get(variant.productId) ?? null)
+              : null;
+          const cost = resolveEffectiveOrderCostToman({
+            costTomanSnapshot: o.costTomanSnapshot,
+            requestedGb: o.requestedGb ?? variant?.trafficGb ?? null,
+            variant,
+            product: prod,
+            panel: panelMap.get(prod?.providerKey ?? o.providerKey) ?? null,
+          });
           const disc = Number(o.discountToman) || 0;
           windowRevenue += rev;
           windowCost += cost;

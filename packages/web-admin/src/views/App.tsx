@@ -14,6 +14,7 @@ import {
   type BankCardEntry,
   type ComprehensiveAnalytics,
   type DatabaseAnalyticsPayload,
+  type PanelPricingSummary,
   type SetupChecklistPayload,
   type SystemLogEntry,
   type SystemUpdateStatus,
@@ -161,6 +162,7 @@ export function AdminApp(props: {
 
   // Catalog state
   const [products, setProducts] = useState<AdminProduct[]>([]);
+  const [panelPricing, setPanelPricing] = useState<Record<string, PanelPricingSummary>>({});
 
   // Users & Subscriptions state
   const [userQuery, setUserQuery] = useState('');
@@ -297,6 +299,7 @@ export function AdminApp(props: {
       } else if (t === 'catalog') {
         const c = await adminApi.getCatalog();
         setProducts(c.products);
+        setPanelPricing(c.panelPricing ?? {});
         void adminApi
           .getProviders({ quick: true })
           .then((quickP) => {
@@ -672,6 +675,7 @@ export function AdminApp(props: {
             <CatalogTab
               uiCopy={uiCopy}
               products={products}
+              panelPricing={panelPricing}
               providers={providersInfo?.providers ?? []}
               providerOptions={providersInfo?.options ?? {}}
               quickCreateProviderKey={quickCreateProviderKey}

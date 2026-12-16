@@ -519,16 +519,23 @@ test('BackupRestoreService validates backups, restores latest or manual .db.gz, 
     INSERT INTO provider_instances (instance_key, adapter_type, display_name, base_url, credentials_enc, config_json, is_enabled, sort_order, created_at, updated_at)
     VALUES ('solidlayer', 'solidlayer', 'Solid', 'https://example.com', 'enc', '{}', 1, 0, 1700000000000, 1700000000000);
   `);
-  // Revert 0012..0014 state inside legacy backup to verify auto-upgrade rebuilds missing schema + settings!
+  // Revert 0012..0015 state inside legacy backup to verify auto-upgrade rebuilds missing schema + settings!
   legacyConn.sqlite.exec(`
     DROP TABLE IF EXISTS user_messages;
     DROP INDEX IF EXISTS idx_receipts_image_sha256;
     ALTER TABLE products DROP COLUMN delivery_message_fa;
     ALTER TABLE products DROP COLUMN pre_purchase_message_fa;
     ALTER TABLE products DROP COLUMN allow_instant_delivery;
+    ALTER TABLE products DROP COLUMN use_panel_pricing;
+    ALTER TABLE products DROP COLUMN cost_mode;
+    ALTER TABLE products DROP COLUMN cost_price_per_gb_toman;
+    ALTER TABLE products DROP COLUMN cost_price_toman;
+    ALTER TABLE product_variants DROP COLUMN inherit_price;
+    ALTER TABLE product_variants DROP COLUMN inherit_cost;
     ALTER TABLE users DROP COLUMN instant_delivery_blocked;
     ALTER TABLE users DROP COLUMN instant_trust_note;
     ALTER TABLE orders DROP COLUMN is_provisional;
+    ALTER TABLE orders DROP COLUMN cost_toman_snapshot;
     ALTER TABLE receipts DROP COLUMN image_sha256;
     ALTER TABLE receipts DROP COLUMN instant_provisioned;
     ALTER TABLE receipts DROP COLUMN provisional_wallet_credit_toman;
