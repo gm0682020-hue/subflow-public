@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
-import type { Bot, Context } from 'grammy';
+import { InlineKeyboard, type Bot, type Context } from 'grammy';
+import { AppError } from '../../core/domain/errors.js';
 import { formatToman } from '../../services/notifier.service.js';
 import { resolveBotMenuLabels, type BotMenuLabelsMap } from '../../services/settings.service.js';
 import {
@@ -8,9 +9,11 @@ import {
   buildMainMenuKeyboard,
   normalizePersianMenuText,
 } from '../keyboards/menus.js';
+import { addStyledInlineButton } from '../keyboards/styled.js';
 import { safeEditMessageText } from '../safe-edit.js';
 import type { AppServices } from '../types.js';
 import { resolveTelegramAdminActor } from './admin-panel.js';
+import { showReferralView, showSupportView } from './support.js';
 
 export function registerStartHandler(bot: Bot, deps: AppServices): void {
   bot.command('start', async (ctx) => {
@@ -61,6 +64,30 @@ export function registerStartHandler(bot: Bot, deps: AppServices): void {
     await ctx.answerCallbackQuery();
     deps.userService.setBotState(ctx.from.id, null);
     await safeEditMessageText(ctx, 'لطفاً گزینه مورد نظر خود را از منوی پایین انتخاب کنید.');
+  });
+
+  bot.callbackQuery('nav:cancel', async (ctx) => {
+    await ctx.answerCallbackQuery('عملیات لغو شد.');
+    deps.userService.setBotState(ctx.from.id, null);
+    await safeEditMessageText(ctx, 'عملیات فعلی لغو شد. می‌توانید از منوی پایین گزینه دیگری انتخاب کنید.');
+  });
+
+  bot.callbackQuery('nav:support', async (ctx) => {
+    await ctx.answerCallbackQuery();
+    await showSupportView(
+      (txt, kb) => ctx.reply(txt, kb ? { reply_markup: kb } : undefined),
+      deps,
+    );
+  });
+
+  bot.callbackQuery('nav:referral', async (ctx) => {
+    await ctx.answerCallbackQuery();
+    await showReferralView(
+      ctx.from.id,
+      (txt, kb) => ctx.reply(txt, { parse_mode: 'HTML', ...(kb ? { reply_markup: kb } : {}) }),
+      deps,
+      ctx.me?.username,
+    );
   });
 
   bot.command('cancel', async (ctx) => {
@@ -141,6 +168,7 @@ export async function processReceiptPhotoSubmission(
   deps: AppServices,
   fileId: string,
   referenceCode?: string,
+  preDownloadedBuffer?: Buffer,
 ): Promise<boolean> {
   if (!ctx.from) return false;
   const state = deps.userService.getBotState(ctx.from.id);
@@ -148,21 +176,54 @@ export async function processReceiptPhotoSubmission(
     return false;
   }
 
-  const imageBuffer = await downloadTelegramPhotoBestEffort(deps, ctx, fileId);
+  const imageBuffer =
+    preDownloadedBuffer ?? (await downloadTelegramPhotoBestEffort(deps, ctx, fileId));
 
-  if (state.flow === 'topup_receipt') {
-    const receipt = deps.receiptService.submitTopupReceipt({
+  try {
+    if (state.flow === 'topup_receipt') {
+      const receipt = deps.receiptService.submitTopupReceipt({
+        userId: ctx.from.id,
+        amountToman: state.amountToman,
+        referenceCode,
+        imageBuffer,
+        telegramFileId: fileId,
+        cardId: state.cardId ?? null,
+        cardNumberSnapshot: state.cardNumberSnapshot ?? null,
+        cardHolderSnapshot: state.cardHolderSnapshot ?? null,
+      });
+      deps.userService.setBotState(ctx.from.id, null);
+      const summary = `✅ رسید شارژ کیف پول به مبلغ ${formatToman(state.amountToman)} تومان ثبت شد (شماره رسید: #${receipt.id}).\nپس از بررسی ادمین به موجودی شما اضافه می‌شود.`;
+      try {
+        await ctx.replyWithPhoto(fileId, { caption: summary });
+      } catch {
+        await ctx.reply(summary);
+      }
+      await deps.notifierService.dispatchReceiptToAdmins(receipt.id);
+      return true;
+    }
+
+    const { order, receipt } = deps.receiptService.submitOrderReceipt({
       userId: ctx.from.id,
-      amountToman: state.amountToman,
+      orderType: state.orderType,
+      variantId: state.variantId,
+      productId: state.productId,
+      days: state.days,
+      gb: state.gb,
+      expectedAmountToman: state.amountToman,
+      targetSubscriptionId: state.targetSubscriptionId,
+      desiredUsername: state.desiredUsername,
+      promoCode: state.promoCode,
+      renewalWarningAcknowledged: state.renewalWarningAcknowledged,
       referenceCode,
       imageBuffer,
       telegramFileId: fileId,
       cardId: state.cardId ?? null,
       cardNumberSnapshot: state.cardNumberSnapshot ?? null,
       cardHolderSnapshot: state.cardHolderSnapshot ?? null,
+      idempotencyKey: `bot-rcpt:${ctx.from.id}:${crypto.randomUUID()}`,
     });
     deps.userService.setBotState(ctx.from.id, null);
-    const summary = `✅ رسید شارژ کیف پول به مبلغ ${formatToman(state.amountToman)} تومان ثبت شد (شماره رسید: #${receipt.id}).\nپس از بررسی ادمین به موجودی شما اضافه می‌شود.`;
+    const summary = `✅ رسید سفارش #${order.id} ثبت شد (شماره رسید: #${receipt.id}).\nپس از تایید ادمین، اشتراک به صورت خودکار فعال و ارسال می‌شود.`;
     try {
       await ctx.replyWithPhoto(fileId, { caption: summary });
     } catch {
@@ -170,37 +231,21 @@ export async function processReceiptPhotoSubmission(
     }
     await deps.notifierService.dispatchReceiptToAdmins(receipt.id);
     return true;
+  } catch (err) {
+    const kb = new InlineKeyboard();
+    addStyledInlineButton(
+      kb,
+      '⬅️ شروع مجدد',
+      state.flow === 'topup_receipt' ? 'wallet:topup' : 'buy:back',
+    );
+    addStyledInlineButton(kb, '❌ لغو', 'nav:cancel');
+    const message =
+      err instanceof AppError
+        ? `❌ ${err.message}`
+        : '⚠️ خطا در ثبت رسید رخ داد. لطفاً دوباره تصویر رسید را ارسال کنید یا عملیات را لغو نمایید.';
+    await ctx.reply(message, { reply_markup: kb });
+    return true;
   }
-
-  const { order, receipt } = deps.receiptService.submitOrderReceipt({
-    userId: ctx.from.id,
-    orderType: state.orderType,
-    variantId: state.variantId,
-    productId: state.productId,
-    days: state.days,
-    gb: state.gb,
-    expectedAmountToman: state.amountToman,
-    targetSubscriptionId: state.targetSubscriptionId,
-    desiredUsername: state.desiredUsername,
-    promoCode: state.promoCode,
-    renewalWarningAcknowledged: state.renewalWarningAcknowledged,
-    referenceCode,
-    imageBuffer,
-    telegramFileId: fileId,
-    cardId: state.cardId ?? null,
-    cardNumberSnapshot: state.cardNumberSnapshot ?? null,
-    cardHolderSnapshot: state.cardHolderSnapshot ?? null,
-    idempotencyKey: `bot-rcpt:${ctx.from.id}:${crypto.randomUUID()}`,
-  });
-  deps.userService.setBotState(ctx.from.id, null);
-  const summary = `✅ رسید سفارش #${order.id} ثبت شد (شماره رسید: #${receipt.id}).\nپس از تایید ادمین، اشتراک به صورت خودکار فعال و ارسال می‌شود.`;
-  try {
-    await ctx.replyWithPhoto(fileId, { caption: summary });
-  } catch {
-    await ctx.reply(summary);
-  }
-  await deps.notifierService.dispatchReceiptToAdmins(receipt.id);
-  return true;
 }
 
 export function isMainMenuLabel(text: string, customLabels?: BotMenuLabelsMap): boolean {

@@ -37,6 +37,10 @@ function buildTgLink(handle: string): string | null {
   return /^\d+$/.test(clean) ? `tg://user?id=${clean}` : `https://t.me/${clean}`;
 }
 
+function getAlignedPresets(presets: number[], min: number, max: number, step: number): number[] {
+  return presets.filter((val) => val >= min && val <= max && (val - min) % Math.max(1, step) === 0);
+}
+
 function FaqAccordion(props: {
   items: FaqItem[];
   title: string;
@@ -44,8 +48,6 @@ function FaqAccordion(props: {
   emptyLabel: string;
   loc: string;
 }) {
-  const [openId, setOpenId] = useState<string | null>(props.items[0]?.id ?? null);
-
   return (
     <Card>
       <strong>{props.title}</strong>
@@ -55,25 +57,16 @@ function FaqAccordion(props: {
         <>
           <span class="muted">{props.intro}</span>
           <div class="stack-sm">
-            {props.items.map((item, idx) => {
-              const isOpen = openId === item.id;
-              return (
-                <div key={item.id} class="card item-divider stack-sm">
-                  <button
-                    type="button"
-                    class="row-between"
-                    style="background:none;border:0;padding:0;color:inherit;text-align:start;cursor:pointer;width:100%"
-                    onClick={() => setOpenId(isOpen ? null : item.id)}
-                  >
-                    <strong>
-                      {formatFaNumber(idx + 1, props.loc)}. {item.question}
-                    </strong>
-                    <span class="muted">{isOpen ? '▲' : '▼'}</span>
-                  </button>
-                  {isOpen && <p class="muted m0" style="white-space:pre-line">{item.answer}</p>}
-                </div>
-              );
-            })}
+            {props.items.map((item, idx) => (
+              <details key={item.id} class="card faq-details">
+                <summary class="faq-summary">
+                  <span>
+                    {formatFaNumber(idx + 1, props.loc)}. {item.question}
+                  </span>
+                </summary>
+                <p class="faq-answer">{item.answer}</p>
+              </details>
+            ))}
           </div>
         </>
       )}
@@ -98,6 +91,8 @@ export function CustomPackageBuilder(props: {
   const loc = copy.locale;
   const gbCost = props.customGb * product.customPricePerGbToman;
   const daysCost = props.customDays * product.customPricePerDayToman;
+  const dayPresets = getAlignedPresets([15, 30, 60, 90], product.minDays, product.maxDays, product.daysStep);
+  const gbPresets = getAlignedPresets([10, 20, 50, 100, 200], product.minGb, product.maxGb, product.gbStep);
 
   return (
     <Card>
@@ -110,6 +105,24 @@ export function CustomPackageBuilder(props: {
           {formatFaNumber(product.maxDays, loc)} {copy.labels.days}
           {product.daysStep > 1 ? ` • ${copy.labels.stepHint} ${formatFaNumber(product.daysStep, loc)}` : ''})
         </label>
+        <input
+          class="range-input"
+          type="range"
+          min={product.minDays}
+          max={product.maxDays}
+          step={product.daysStep}
+          value={props.customDays}
+          onInput={(e) => props.onChangeDays(Number((e.target as HTMLInputElement).value))}
+        />
+        {dayPresets.length > 0 && (
+          <div class="flex-wrap">
+            {dayPresets.map((d) => (
+              <Button key={d} small primary={props.customDays === d} onClick={() => props.onChangeDays(d)}>
+                {formatFaNumber(d, loc)} {copy.labels.days}
+              </Button>
+            ))}
+          </div>
+        )}
         <input
           class="input num"
           type="number"
@@ -127,6 +140,24 @@ export function CustomPackageBuilder(props: {
           {formatFaNumber(product.maxGb, loc)} {copy.labels.gb}
           {product.gbStep > 1 ? ` • ${copy.labels.stepHint} ${formatFaNumber(product.gbStep, loc)}` : ''})
         </label>
+        <input
+          class="range-input"
+          type="range"
+          min={product.minGb}
+          max={product.maxGb}
+          step={product.gbStep}
+          value={props.customGb}
+          onInput={(e) => props.onChangeGb(Number((e.target as HTMLInputElement).value))}
+        />
+        {gbPresets.length > 0 && (
+          <div class="flex-wrap">
+            {gbPresets.map((g) => (
+              <Button key={g} small primary={props.customGb === g} onClick={() => props.onChangeGb(g)}>
+                {formatFaNumber(g, loc)} {copy.labels.gb}
+              </Button>
+            ))}
+          </div>
+        )}
         <input
           class="input num"
           type="number"
@@ -388,13 +419,17 @@ export function SecondaryViews(props: {
   busy: boolean;
   subs: Awaited<ReturnType<typeof miniappApi.getSubscriptions>>['subscriptions'];
   walletTxs: Awaited<ReturnType<typeof miniappApi.getWallet>>['transactions'];
+  historyData?: Awaited<ReturnType<typeof miniappApi.getHistory>> | null;
   appsData: Awaited<ReturnType<typeof miniappApi.getApps>>['apps'] | null;
   guidesData: Awaited<ReturnType<typeof miniappApi.getGuides>>['guides'] | null;
   renewSubId: number | null;
   renewWarning: string | null;
   renewAck: boolean;
+  selectedSubId: number | null;
   initialTopupAmount?: number;
   setRenewAck: (ack: boolean) => void;
+  onSelectSubId: (id: number | null) => void;
+  onNavigateTab?: (tab: 'guides' | 'apps') => void;
   onSelectSubscriptionForRenew: (subId: number) => Promise<void>;
   onStartRenewForSub: (subId: number) => Promise<void>;
   onResetSubscriptionLink?: (subId: number) => Promise<void>;
@@ -407,7 +442,6 @@ export function SecondaryViews(props: {
   const [selectedOs, setSelectedOs] = useState<OsKey>('android');
   const [qrView, setQrView] = useState<{ svg: string; url: string } | null>(null);
   const [subCategory, setSubCategory] = useState<string>('all');
-  const [selectedSubId, setSelectedSubId] = useState<number | null>(null);
   const [confirmResetSubId, setConfirmResetSubId] = useState<number | null>(null);
 
   const trialOptions = props.data.trialOptions ?? config.trialOptions ?? [];
@@ -419,7 +453,7 @@ export function SecondaryViews(props: {
             String(s.productId ?? '') === subCategory ||
             s.productName === catalog.find((p) => String(p.id) === subCategory)?.name,
         );
-  const selectedSub = selectedSubId !== null ? props.subs.find((s) => s.id === selectedSubId) ?? null : null;
+  const selectedSub = props.selectedSubId !== null ? props.subs.find((s) => s.id === props.selectedSubId) ?? null : null;
 
   const statusBadge = (st: string) => {
     if (st === 'active') return <span class="badge badge-ok">{copy.labels.active}</span>;
@@ -508,6 +542,97 @@ export function SecondaryViews(props: {
               </div>
             ))}
           </Card>
+
+          <Card>
+            <strong>{copy.labels.orderHistoryTitle}</strong>
+            {!props.historyData ||
+            (props.historyData.orders.length === 0 && props.historyData.receipts.length === 0) ? (
+              <span class="muted">{copy.labels.historyEmpty}</span>
+            ) : (
+              <>
+                {props.historyData.orders.slice(0, 8).map((o) => {
+                  const typeLabel =
+                    o.orderType === 'renew'
+                      ? copy.labels.orderTypeRenew
+                      : o.orderType === 'trial'
+                        ? copy.labels.orderTypeTrial
+                        : copy.labels.orderTypePurchase;
+                  const statusText =
+                    o.status === 'completed'
+                      ? copy.labels.statusCompleted
+                      : o.status === 'refunded'
+                        ? copy.labels.statusRefunded
+                        : o.status === 'paid_provisioning_failed'
+                          ? copy.labels.statusFailed
+                          : o.status === 'awaiting_receipt'
+                            ? copy.labels.statusPending
+                            : copy.labels.statusProcessing;
+                  const badgeCls =
+                    o.status === 'completed'
+                      ? 'badge-ok'
+                      : o.status === 'paid_provisioning_failed'
+                        ? 'badge-err'
+                        : 'badge-warn';
+                  return (
+                    <div key={`ord-${o.id}`} class="row-between item-divider">
+                      <div class="stack-xs">
+                        <span>
+                          #<bdi dir="ltr">{o.id}</bdi> • {typeLabel}
+                        </span>
+                        <span class="muted num">
+                          {formatJalali(o.createdAt, loc)}
+                          {o.requestedGb ? ` • ${formatFaNumber(o.requestedGb, loc)} ${copy.labels.gb}` : ''}
+                        </span>
+                      </div>
+                      <div class="stack-xs">
+                        <span class={`badge ${badgeCls}`}>{statusText}</span>
+                        {o.amountToman > 0 && (
+                          <span class="muted num">
+                            {formatFaNumber(o.amountToman, loc)} {copy.labels.toman}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+                {props.historyData.receipts.slice(0, 6).map((r) => {
+                  const rLabel =
+                    r.purpose === 'wallet_topup'
+                      ? copy.labels.orderTypeTopup
+                      : copy.labels.orderTypePurchase;
+                  const rStatus =
+                    r.status === 'approved'
+                      ? copy.labels.statusApproved
+                      : r.status === 'rejected'
+                        ? copy.labels.statusRejected
+                        : copy.labels.statusPending;
+                  const rCls =
+                    r.status === 'approved'
+                      ? 'badge-ok'
+                      : r.status === 'rejected'
+                        ? 'badge-err'
+                        : 'badge-warn';
+                  return (
+                    <div key={`rcpt-${r.id}`} class="row-between item-divider">
+                      <div class="stack-xs">
+                        <span>
+                          #<bdi dir="ltr">{r.id}</bdi> • {rLabel}
+                        </span>
+                        <span class="muted num">{formatJalali(r.createdAt, loc)}</span>
+                        {r.rejectionReason && <span class="muted">{r.rejectionReason}</span>}
+                      </div>
+                      <div class="stack-xs">
+                        <span class={`badge ${rCls}`}>{rStatus}</span>
+                        <span class="muted num">
+                          {formatFaNumber(r.approvedAmountToman ?? r.amountToman, loc)} {copy.labels.toman}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </>
+            )}
+          </Card>
         </>
       )}
 
@@ -522,7 +647,26 @@ export function SecondaryViews(props: {
               const s = selectedSub;
               const usedGb = (s.usedBytes / (1024 * 1024 * 1024)).toFixed(2);
               const totalGb =
-                s.totalBytes > 0 ? (s.totalBytes / (1024 * 1024 * 1024)).toFixed(1) : '∞';
+                s.totalBytes > 0
+                  ? (s.totalBytes / (1024 * 1024 * 1024)).toFixed(1)
+                  : copy.labels.unlimitedLabel;
+              const remGb =
+                s.totalBytes > 0
+                  ? (Math.max(0, s.totalBytes - s.usedBytes) / (1024 * 1024 * 1024)).toFixed(1)
+                  : null;
+              const pct =
+                s.totalBytes > 0
+                  ? Math.min(100, Math.round((s.usedBytes * 100) / s.totalBytes))
+                  : 0;
+              const diffMs = s.expiresAtMs ? s.expiresAtMs - Date.now() : null;
+              const remDur =
+                diffMs === null
+                  ? null
+                  : diffMs <= 0
+                    ? copy.labels.expired
+                    : diffMs < 86_400_000
+                      ? `${formatFaNumber(Math.max(1, Math.floor(diffMs / 3600_000)), loc)} ${copy.labels.hoursRemainingSuffix}`
+                      : `${formatFaNumber(Math.ceil(diffMs / 86_400_000), loc)} ${copy.labels.daysRemainingSuffix}`;
               return (
                 <Card>
                   <div class="row-between">
@@ -532,10 +676,21 @@ export function SecondaryViews(props: {
                   <div class="muted">{s.productName ?? s.label}</div>
                   <div class="row-between muted num item-divider">
                     <span>
-                      {usedGb} / {totalGb} {copy.labels.gb}
+                      {usedGb} / {totalGb} {s.totalBytes > 0 ? copy.labels.gb : ''}
+                      {remGb !== null ? ` (${remGb} ${copy.labels.usageRemainingLabel})` : ''}
                     </span>
-                    <span>{s.expiresAtMs ? formatJalali(s.expiresAtMs, loc) : '—'}</span>
+                    <span>
+                      {s.expiresAtMs ? formatJalali(s.expiresAtMs, loc) : '—'}
+                      {remDur ? ` • ${remDur}` : ''}
+                    </span>
                   </div>
+                  {s.totalBytes > 0 && (
+                    <progress
+                      class={`usage-progress${pct >= 95 ? ' err' : pct >= 80 ? ' warn' : ''}`}
+                      max={100}
+                      value={pct}
+                    />
+                  )}
                   <CopyField
                     value={s.subscriptionUrl}
                     copyLabel={copy.actions.copyLink}
@@ -564,6 +719,16 @@ export function SecondaryViews(props: {
                         {copy.actions.resetLink}
                       </Button>
                     )}
+                    {props.onNavigateTab && (
+                      <>
+                        <Button small onClick={() => props.onNavigateTab?.('guides')}>
+                          {copy.actions.connectionGuide}
+                        </Button>
+                        <Button small onClick={() => props.onNavigateTab?.('apps')}>
+                          {copy.actions.applications}
+                        </Button>
+                      </>
+                    )}
                   </div>
                   {confirmResetSubId === s.id && props.onResetSubscriptionLink && (
                     <div class="card item-divider">
@@ -590,7 +755,7 @@ export function SecondaryViews(props: {
                     small
                     onClick={() => {
                       setConfirmResetSubId(null);
-                      setSelectedSubId(null);
+                      props.onSelectSubId(null);
                     }}
                   >
                     {copy.actions.back}
@@ -631,11 +796,11 @@ export function SecondaryViews(props: {
                   return (
                     <Button
                       key={s.id}
-                      onClick={() => setSelectedSubId(s.id)}
+                      onClick={() => props.onSelectSubId(s.id)}
                     >
                       <div class="row-between">
                         <span>{s.upstreamId || s.label}</span>
-                        <span class="muted num">{totalGb}</span>
+                        {statusBadge(s.status)}
                       </div>
                     </Button>
                   );

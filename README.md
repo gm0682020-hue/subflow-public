@@ -3,7 +3,7 @@
 > **Language / زبان:** **English** | [**🇮🇷 نسخه کامل فارسی (Persian Guide → README.fa.md)**](./README.fa.md)
 
 [![Persian Docs](https://img.shields.io/badge/Docs-%D9%81%D8%A7%D8%B1%D8%B3%DB%8C%20(README.fa.md)-0f766e)](./README.fa.md)
-[![Version v1.0.0](https://img.shields.io/badge/Release-v1.0.0-111827)](./CHANGELOG.md)
+[![Version v1.1.1](https://img.shields.io/badge/Release-v1.1.1-111827)](./CHANGELOG.md)
 [![Tracked Installs](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fgm0682020-hue%2Fsubflow-public%2Fmain%2Fdocs%2Fstats%2Finstalls.json&label=Installs)](#install-metrics)
 [![GitHub Downloads](https://img.shields.io/github/downloads/gm0682020-hue/subflow-public/total?color=0f766e&label=Release%20Downloads)](#install-metrics)
 [![Ubuntu 22 | 24 | 26](https://img.shields.io/badge/Ubuntu-22.04%20%7C%2024.04%20%7C%2026.04-E95420?logo=ubuntu&logoColor=white)](#quick-installation)

@@ -9,6 +9,8 @@ export type CampaignAudience =
   | 'all'
   | 'active_subs'
   | 'no_orders'
+  | 'trial_no_purchase'
+  | 'has_wallet_balance'
   | 'expiring_soon_3d'
   | 'expired_subs'
   | `product:${number}`;
@@ -55,6 +57,12 @@ export class CampaignService {
     }
     if (audience === 'no_orders') {
       return sql`NOT EXISTS (SELECT 1 FROM ${orders} o WHERE o.user_id = ${users.id} AND o.order_type IN ('purchase', 'renew') AND o.status = 'completed')`;
+    }
+    if (audience === 'trial_no_purchase') {
+      return sql`EXISTS (SELECT 1 FROM ${subscriptions} s WHERE s.user_id = ${users.id} AND s.is_trial = 1) AND NOT EXISTS (SELECT 1 FROM ${orders} o WHERE o.user_id = ${users.id} AND o.order_type IN ('purchase', 'renew') AND o.status = 'completed' AND o.payment_method != 'free')`;
+    }
+    if (audience === 'has_wallet_balance') {
+      return sql`${users.walletBalance} > 0`;
     }
     if (audience === 'expiring_soon_3d') {
       return sql`EXISTS (SELECT 1 FROM ${subscriptions} s WHERE s.user_id = ${users.id} AND s.superseded_by_subscription_id IS NULL AND s.cached_status = 'active' AND s.cached_expires_at IS NOT NULL AND s.cached_expires_at > ${now} AND s.cached_expires_at <= ${in3Days})`;

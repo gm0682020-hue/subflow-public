@@ -8,6 +8,23 @@ function formatGb(bytes: number): string {
   return (bytes / (1024 * 1024 * 1024)).toFixed(2).replace(/\.00$/, '');
 }
 
+function renderUsageBar(usedBytes: number, totalBytes: number): string {
+  if (totalBytes <= 0) return '';
+  const ratio = Math.min(1, Math.max(0, usedBytes / totalBytes));
+  const filled = Math.round(ratio * 10);
+  const pct = Math.round(ratio * 100);
+  return `\u200E[${'█'.repeat(filled)}${'░'.repeat(10 - filled)}] ${pct}%`;
+}
+
+function formatRemainingDuration(expiresAtMs: number): string {
+  const diff = expiresAtMs - Date.now();
+  if (diff <= 0) return 'منقضی شده';
+  const hours = Math.floor(diff / 3600_000);
+  if (hours < 24) return `${Math.max(1, hours)} ساعت مانده`;
+  const days = Math.ceil(diff / 86_400_000);
+  return `${days} روز مانده`;
+}
+
 function formatJalaliDate(ms: number): string {
   return new Intl.DateTimeFormat('fa-IR-u-ca-persian', {
     year: 'numeric',
@@ -144,13 +161,18 @@ export function registerSubscriptionsHandlers(bot: Bot, deps: AppServices): void
 
     const usedGb = formatGb(s.usedBytes);
     const totalGb = s.totalBytes > 0 ? `${formatGb(s.totalBytes)} گیگ` : 'نامحدود';
+    const remainingGb =
+      s.totalBytes > 0 ? `${formatGb(Math.max(0, s.totalBytes - s.usedBytes))} گیگ مانده` : null;
+    const bar = renderUsageBar(s.usedBytes, s.totalBytes);
     const expireStr = s.expiresAtMs ? formatJalaliDate(s.expiresAtMs) : 'بدون انقضا';
+    const remainingTime = s.expiresAtMs ? formatRemainingDuration(s.expiresAtMs) : null;
     const text = [
       `<b>${escapeHtml(s.label)}</b>`,
       `نام اشتراک: \u2066<code>${escapeHtml(s.upstreamId)}</code>\u2069`,
       `وضعیت: <b>${STATUS_MAP[s.status] ?? s.status}</b>`,
-      `مصرف: ${usedGb} از ${totalGb}`,
-      `انقضا: ${expireStr}`,
+      `مصرف: ${usedGb} از ${totalGb}${remainingGb ? ` (${remainingGb})` : ''}`,
+      ...(bar ? [`پیشرفت: <code>${bar}</code>`] : []),
+      `انقضا: ${expireStr}${remainingTime ? ` (${remainingTime})` : ''}`,
       `لینک اتصال:\n\u2066<code>${escapeHtml(s.subscriptionUrl)}</code>\u2069`,
     ].join('\n');
 
@@ -159,6 +181,9 @@ export function registerSubscriptionsHandlers(bot: Bot, deps: AppServices): void
     if (!s.isTrial) {
       addStyledInlineButton(kb, 'تمدید اشتراک', `renew:sub:${s.id}`, 'success');
     }
+    kb.row();
+    addStyledInlineButton(kb, '📖 راهنمای اتصال', 'guides:menu');
+    addStyledInlineButton(kb, '📱 دانلود برنامه', 'apps:menu');
     if (s.supportsResetLink) {
       kb.row();
       addStyledInlineButton(kb, '🔄 تغییر لینک اشتراک', `sub:reset_link:${s.id}:${cat}`, 'danger');

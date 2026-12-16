@@ -16,6 +16,11 @@ export async function showAppsOsPrompt(
 }
 
 export function registerAppsHandlers(bot: Bot, deps: AppServices): void {
+  bot.callbackQuery('apps:menu', async (ctx) => {
+    await ctx.answerCallbackQuery();
+    await showAppsOsPrompt((text, kb) => ctx.reply(text, { reply_markup: kb }));
+  });
+
   bot.callbackQuery('apps:back', async (ctx) => {
     await ctx.answerCallbackQuery();
     await safeEditMessageText(ctx, 'سیستم‌عامل خود را برای دریافت اپلیکیشن اتصال انتخاب کنید:', {

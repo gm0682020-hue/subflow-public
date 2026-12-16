@@ -356,6 +356,7 @@ export function registerBuyHandlers(bot: Bot, deps: AppServices): void {
       });
       const kb = new InlineKeyboard();
       addStyledInlineButton(kb, '⬅️ بازگشت', 'buy:back');
+      addStyledInlineButton(kb, '❌ لغو', 'nav:cancel');
       const stepHint = product.daysStep > 1 ? ` (ضریب ${product.daysStep})` : '';
       await safeEditMessageText(
         ctx,
@@ -403,6 +404,7 @@ export function registerBuyHandlers(bot: Bot, deps: AppServices): void {
     });
     const kb = new InlineKeyboard();
     addStyledInlineButton(kb, '⬅️ بازگشت', `buy:prod:${product.id}`);
+    addStyledInlineButton(kb, '❌ لغو', 'nav:cancel');
     const stepHint = product.daysStep > 1 ? ` (ضریب ${product.daysStep})` : '';
     await safeEditMessageText(
       ctx,

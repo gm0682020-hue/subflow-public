@@ -16,6 +16,7 @@ export type UserFilterType =
   | 'has_subs'
   | 'active_subs'
   | 'zero_orders'
+  | 'trial_no_purchase'
   | 'tg_admins'
   | 'bot_blocked'
   | 'has_pending_ticket';
@@ -266,6 +267,7 @@ export function UsersTab(props: {
               { key: 'has_subs', label: uiCopy.users.filterHasSubs },
               { key: 'active_subs', label: uiCopy.users.filterActiveSubs },
               { key: 'zero_orders', label: uiCopy.users.filterZeroOrders },
+              { key: 'trial_no_purchase', label: uiCopy.users.filterTrialNoPurchase },
               { key: 'banned', label: uiCopy.users.filterBanned },
               { key: 'tg_admins', label: uiCopy.users.filterTgAdmins },
               { key: 'bot_blocked', label: uiCopy.users.filterBotBlocked },

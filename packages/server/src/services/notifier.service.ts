@@ -177,12 +177,15 @@ export class NotifierService {
     }
   }
 
-  async sendSystemAlert(htmlText: string): Promise<void> {
+  async sendSystemAlert(htmlText: string, replyMarkup?: InlineKeyboard): Promise<void> {
     const safeHtml = scrubSecretString(htmlText);
     const targets = this.getAlertChatTargets();
     for (const chatId of targets) {
       try {
-        await this.bot.api.sendMessage(chatId, safeHtml, { parse_mode: 'HTML' });
+        await this.bot.api.sendMessage(chatId, safeHtml, {
+          parse_mode: 'HTML',
+          ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
+        });
       } catch {
         // Ignore single destination failure
       }
@@ -197,6 +200,7 @@ export class NotifierService {
       label: string;
       subscriptionUrl: string;
       providerKey?: string | null;
+      isTrial?: boolean | number;
     },
     prefixText?: string,
     deliveryOrderId?: number,
@@ -239,6 +243,18 @@ export class NotifierService {
       }
     };
 
+    const isTrialDelivery = Boolean(subscription.isTrial || prefixText?.includes('تست'));
+    const deliveryKb = new InlineKeyboard()
+      .text('📖 راهنمای اتصال', 'guides:menu')
+      .text('📱 دانلود برنامه', 'apps:menu')
+      .row()
+      .text('📋 اشتراک‌های من', 'subs:cats');
+    if (isTrialDelivery) {
+      deliveryKb.text('🛒 خرید اشتراک کامل', 'nav:buy');
+    } else if (this.settingsService.getAll().referral_enabled) {
+      deliveryKb.text('🎁 دعوت دوستان', 'nav:referral');
+    }
+
     try {
       const qrPng = await this.subscriptionService.generateQrPngBuffer(
         subscription.subscriptionUrl,
@@ -247,6 +263,7 @@ export class NotifierService {
         this.bot.api.sendPhoto(userId, new InputFile(qrPng, 'subscription-qr.png'), {
           caption: photoCaption,
           parse_mode: 'HTML',
+          reply_markup: deliveryKb,
         }),
       );
       await sendExtraMessages();
@@ -261,7 +278,10 @@ export class NotifierService {
       }
       try {
         await runWithMessageKind('delivery', () =>
-          this.bot.api.sendMessage(userId, baseCaption, { parse_mode: 'HTML' }),
+          this.bot.api.sendMessage(userId, baseCaption, {
+            parse_mode: 'HTML',
+            reply_markup: deliveryKb,
+          }),
         );
         if (noticeHtml) {
           await this.notifyUserText(userId, noticeHtml, undefined, 'config_notice');
@@ -370,15 +390,18 @@ export class NotifierService {
       .danger()
       .row()
       .text('📝 رد با دلیل', `rcpt:rejectmenu:${receipt.id}`)
-      .text('💰 اصلاح مبلغ', `rcpt:underpay:${receipt.id}`);
+      .text('💰 اصلاح مبلغ', `rcpt:underpay:${receipt.id}`)
+      .row()
+      .text('🔍 آمار کاربر', `rcpt:uinfo:${receipt.id}`);
 
     const imagePath = this.receiptService.getReceiptImagePath(receipt.id);
     const recorded: Array<{ chatId: number; messageId: number; hasPhoto: boolean }> = [];
 
     for (const chatId of channelIds) {
       const numericId = Number(chatId);
-      try {
-        if (receipt.telegramFileId) {
+      let delivered = false;
+      if (receipt.telegramFileId) {
+        try {
           const sent = await this.bot.api.sendPhoto(chatId, receipt.telegramFileId, {
             caption,
             parse_mode: 'HTML',
@@ -387,7 +410,13 @@ export class NotifierService {
           if (Number.isSafeInteger(numericId)) {
             recorded.push({ chatId: numericId, messageId: sent.message_id, hasPhoto: true });
           }
-        } else if (imagePath) {
+          delivered = true;
+        } catch {
+          // Fall through to local image path or document/message fallback
+        }
+      }
+      if (!delivered && imagePath) {
+        try {
           const sent = await this.bot.api.sendPhoto(chatId, new InputFile(imagePath), {
             caption,
             parse_mode: 'HTML',
@@ -396,7 +425,13 @@ export class NotifierService {
           if (Number.isSafeInteger(numericId)) {
             recorded.push({ chatId: numericId, messageId: sent.message_id, hasPhoto: true });
           }
-        } else {
+          delivered = true;
+        } catch {
+          // Fall through to text alert
+        }
+      }
+      if (!delivered) {
+        try {
           const sent = await this.bot.api.sendMessage(chatId, caption, {
             parse_mode: 'HTML',
             reply_markup: kb,
@@ -404,9 +439,9 @@ export class NotifierService {
           if (Number.isSafeInteger(numericId)) {
             recorded.push({ chatId: numericId, messageId: sent.message_id, hasPhoto: false });
           }
+        } catch {
+          // Continue delivering to remaining channel targets
         }
-      } catch {
-        // Continue delivering to remaining channel targets
       }
     }
 
@@ -576,7 +611,13 @@ export class NotifierService {
       'برای تلاش مجدد یا بازگشت وجه به پنل مدیریت یا /admin مراجعه کنید.',
     ].join('\n');
 
-    await this.sendSystemAlert(text);
+    const kb = new InlineKeyboard()
+      .text('🔁 تلاش مجدد', `tgadm:oretry:${orderId}`)
+      .text('🎲 ریترای تصادفی', `tgadm:ord_rand:${orderId}`)
+      .row()
+      .text('♻️ عودت وجه به کیف‌پول', `tgadm:orefund:${orderId}`);
+
+    await this.sendSystemAlert(text, kb);
   }
 
   private escapeHtml(str: string): string {

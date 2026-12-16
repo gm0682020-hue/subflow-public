@@ -370,7 +370,16 @@ export class UserService {
   searchUsersAdvanced(
     params: {
       q?: string;
-      filter?: 'all' | 'banned' | 'has_subs' | 'active_subs' | 'tg_admins' | 'bot_blocked' | 'has_pending_ticket' | 'zero_orders';
+      filter?:
+        | 'all'
+        | 'banned'
+        | 'has_subs'
+        | 'active_subs'
+        | 'tg_admins'
+        | 'bot_blocked'
+        | 'has_pending_ticket'
+        | 'zero_orders'
+        | 'trial_no_purchase';
       minBalance?: number;
       minSpent?: number;
       providerKey?: string;
@@ -409,6 +418,7 @@ export class UserService {
         userId: subscriptions.userId,
         providerKey: subscriptions.providerKey,
         cachedStatus: subscriptions.cachedStatus,
+        cachedExpiresAt: subscriptions.cachedExpiresAt,
         isTrial: subscriptions.isTrial,
         superseded: subscriptions.supersededBySubscriptionId,
       })
@@ -461,16 +471,27 @@ export class UserService {
       orderAgg.set(o.userId, cur);
     }
 
+    const now = Date.now();
     const subAgg = new Map<
       number,
-      { total: number; active: number; providers: Set<string> }
+      { total: number; active: number; hasTrialSub: boolean; providers: Set<string> }
     >();
     for (const s of subRows) {
       if (s.superseded !== null) continue;
-      const cur = subAgg.get(s.userId) ?? { total: 0, active: 0, providers: new Set<string>() };
+      const cur = subAgg.get(s.userId) ?? {
+        total: 0,
+        active: 0,
+        hasTrialSub: false,
+        providers: new Set<string>(),
+      };
       cur.total += 1;
+      if (s.isTrial === 1) cur.hasTrialSub = true;
       cur.providers.add(s.providerKey);
-      if (s.cachedStatus === 'active' || s.cachedStatus === 'on_hold' || !s.cachedStatus) {
+      const isLocallyExpired = s.cachedExpiresAt !== null && s.cachedExpiresAt <= now;
+      if (
+        (s.cachedStatus === 'active' || s.cachedStatus === 'on_hold' || !s.cachedStatus) &&
+        !isLocallyExpired
+      ) {
         cur.active += 1;
       }
       subAgg.set(s.userId, cur);
@@ -484,7 +505,9 @@ export class UserService {
     }
 
     const activeTrialSet = new Set<number>();
+    const claimedTrialSet = new Set<number>();
     for (const t of trialRows) {
+      claimedTrialSet.add(t.userId);
       if (t.resetAt === null) activeTrialSet.add(t.userId);
     }
 
@@ -493,6 +516,7 @@ export class UserService {
     let summaryBanned = 0;
     let summaryBlocked = 0;
     let totalWalletLiabilityToman = 0;
+    let adminWalletLiabilityToman = 0;
 
     const enriched = allUsers.map((u) => {
       const oa = orderAgg.get(u.id);
@@ -509,6 +533,12 @@ export class UserService {
       if (u.isBanned === 1) summaryBanned += 1;
       if (u.botBlockedAt !== null) summaryBlocked += 1;
       totalWalletLiabilityToman += u.walletBalance;
+      if (isTgAdmin) adminWalletLiabilityToman += u.walletBalance;
+
+      const hasTrialNoPurchase =
+        (claimedTrialSet.has(u.id) || Boolean(sa?.hasTrialSub)) &&
+        (oa?.completed ?? 0) === 0 &&
+        !isTgAdmin;
 
       return {
         ...u,
@@ -521,6 +551,7 @@ export class UserService {
         activeSubsCount: sa?.active ?? 0,
         invitedCount: invitedCounts.get(u.id) ?? 0,
         hasActiveTrial: activeTrialSet.has(u.id),
+        hasTrialNoPurchase,
         providersUsed,
       };
     });
@@ -543,6 +574,7 @@ export class UserService {
       if (params.filter === 'bot_blocked' && u.botBlockedAt === null) return false;
       if (params.filter === 'has_pending_ticket' && u.awaitingReceiptCount === 0) return false;
       if (params.filter === 'zero_orders' && u.completedOrdersCount > 0) return false;
+      if (params.filter === 'trial_no_purchase' && !u.hasTrialNoPurchase) return false;
       if (minBalance !== null && u.walletBalance < minBalance) return false;
       if (minSpent !== null && u.totalSpentToman < minSpent) return false;
       if (params.providerKey && !u.providersUsed.includes(params.providerKey)) return false;
@@ -581,6 +613,8 @@ export class UserService {
         bannedUsers: summaryBanned,
         botBlockedUsers: summaryBlocked,
         totalWalletLiabilityToman,
+        customerWalletLiabilityToman: Math.max(0, totalWalletLiabilityToman - adminWalletLiabilityToman),
+        adminWalletLiabilityToman,
       },
     };
   }
@@ -625,13 +659,27 @@ export class UserService {
 
   getBotState(userId: number): BotState {
     const row = this.db
-      .select({ botState: users.botState })
+      .select({ botState: users.botState, updatedAt: users.updatedAt })
       .from(users)
       .where(eq(users.id, userId))
       .get();
     if (!row?.botState) return null;
     try {
-      return JSON.parse(row.botState) as BotState;
+      const parsed = JSON.parse(row.botState) as (Exclude<BotState, null> & { _ts?: number }) | null;
+      if (!parsed || typeof parsed !== 'object' || typeof parsed.flow !== 'string') {
+        return null;
+      }
+      const lastTouch = typeof parsed._ts === 'number' ? parsed._ts : row.updatedAt;
+      const ttlMs =
+        parsed.flow === 'topup_receipt' || parsed.flow === 'order_receipt'
+          ? 6 * 3600_000
+          : 90 * 60_000;
+      if (Date.now() - lastTouch > ttlMs) {
+        this.setBotState(userId, null);
+        return null;
+      }
+      const { _ts: _ignored, ...cleanState } = parsed;
+      return cleanState as BotState;
     } catch {
       return null;
     }
@@ -639,7 +687,7 @@ export class UserService {
 
   setBotState(userId: number, state: BotState): void {
     const now = Date.now();
-    const stateJson = state ? JSON.stringify(state) : null;
+    const stateJson = state ? JSON.stringify({ ...state, _ts: now }) : null;
     if (stateJson !== null && Number.isInteger(userId) && userId > 0) {
       this.db
         .insert(users)

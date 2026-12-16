@@ -105,6 +105,24 @@ export interface MiniAppCopyBundle {
     trialQuotaRemaining: string;
     configNoticeTitle: string;
     prePurchaseNoticeTitle: string;
+    orderHistoryTitle: string;
+    historyEmpty: string;
+    usageRemainingLabel: string;
+    daysRemainingSuffix: string;
+    hoursRemainingSuffix: string;
+    unlimitedLabel: string;
+    orderTypePurchase: string;
+    orderTypeRenew: string;
+    orderTypeTrial: string;
+    orderTypeTopup: string;
+    statusCompleted: string;
+    statusPending: string;
+    statusProcessing: string;
+    statusFailed: string;
+    statusRefunded: string;
+    statusApproved: string;
+    statusRejected: string;
+    purchaseSuccessTitle: string;
   };
   texts: {
     welcome: string;
@@ -279,6 +297,24 @@ export class CopyService {
         trialQuotaRemaining: 'باقی‌مانده',
         configNoticeTitle: 'راهنمای کانفیگ‌ها و مصرف',
         prePurchaseNoticeTitle: 'نکات پیش از خرید این سرویس',
+        orderHistoryTitle: 'تاریخچه سفارش‌ها و رسیدها',
+        historyEmpty: 'هنوز سفارش یا رسیدی ثبت نشده است.',
+        usageRemainingLabel: 'باقی‌مانده',
+        daysRemainingSuffix: 'روز مانده',
+        hoursRemainingSuffix: 'ساعت مانده',
+        unlimitedLabel: 'نامحدود',
+        orderTypePurchase: 'خرید اشتراک',
+        orderTypeRenew: 'تمدید اشتراک',
+        orderTypeTrial: 'تست رایگان',
+        orderTypeTopup: 'شارژ کیف پول',
+        statusCompleted: 'تکمیل‌شده',
+        statusPending: 'در انتظار بررسی',
+        statusProcessing: 'در حال فعال‌سازی',
+        statusFailed: 'ناموفق',
+        statusRefunded: 'برگشت‌داده‌شده',
+        statusApproved: 'تاییدشده',
+        statusRejected: 'ردشده',
+        purchaseSuccessTitle: 'سفارش شما با موفقیت ثبت و فعال شد.',
       },
       texts: {
         welcome: bot_texts.welcome,
@@ -485,6 +521,9 @@ export class CopyService {
         repeatBuyers: 'خریداران تکرارشونده (۲+)',
         trialOnlyUsers: 'فقط تست رایگان',
         walletLiability: 'مجموع بدهی کیف پول کاربران',
+        adminWalletLiability: 'کیف پول ادمین‌ها',
+        zeroCostWarningTitle: 'هشدار قیمت خرید کاتالوگ',
+        zeroCostWarningBody: 'تعداد پلن‌های فعال با قیمت خرید ۰ (باعث می‌شود حاشیه سود ۱۰۰٪ نمایش داده شود):',
         botBlockedLabel: 'بلاک‌کرده‌ها',
         profitMarginPct: 'نرخ حاشیه سود',
         dbSizeLabel: 'حجم دیتابیس',
@@ -1004,6 +1043,7 @@ export class CopyService {
         saveCommissionBtn: 'ذخیره پورسانت',
         filterActiveSubs: 'اشتراک فعال دارند',
         filterZeroOrders: 'بدون خرید موفق',
+        filterTrialNoPurchase: 'فقط تست‌گرفته (بدون خرید)',
         minBalanceLabel: 'حداقل موجودی (تومان)',
         minSpentLabel: 'حداقل مجموع خرید (تومان)',
         sortByLabel: 'مرتب‌سازی',
@@ -1094,6 +1134,10 @@ export class CopyService {
         checklistGoBtn: 'رفتن به تنظیمات',
         checklistDoneBadge: 'آماده',
         checklistTodoBadge: 'نیازمند تکمیل',
+        checklistAdvisories: {
+          zero_cost_variants: 'پلن‌های فعال بدون قیمت خرید (هشدار دقت سود و زیان)',
+          default_brand_name: 'نام برند هنوز روی مقدار پیش‌فرض تنظیم شده است',
+        },
         noPanelsHint: 'هنوز هیچ پنل یا API ثبت نشده است. ابتدا در تب «۲. اتصال پنل‌ها و APIها» حداقل یک API اضافه کنید.',
         systemUpdateTitle: 'نسخه سیستم و به‌روزرسانی',
         systemUpdateDesc: 'نمایش نسخه جاری و بررسی خودکار آخرین انتشار رسمی از گیت‌هاب همراه با ارتقای امن و بکاپ خودکار دیتابیس.',
@@ -1459,6 +1503,10 @@ export class CopyService {
         audAll: 'همه کاربران',
         audActive: 'کاربران دارای اشتراک فعال',
         audNoOrders: 'کاربران بدون خرید',
+        audTrialNoPurchase: 'تست‌گرفته‌ها (بدون خرید)',
+        audHasWalletBalance: 'دارای موجودی کیف پول',
+        audExpiringSoon3d: 'در آستانه انقضا (کمتر از ۳ روز)',
+        audExpiredSubs: 'دارای اشتراک منقضی',
         ctaTypeLabel: 'دکمه زیر پیام',
         ctaTypeTip: 'می‌توانید دکمه Shop یا لینک دلخواه زیر پیام بگذارید',
         ctaNone: 'بدون دکمه',
@@ -1503,6 +1551,10 @@ export class CopyService {
           all: 'همه کاربران',
           active_subs: 'کاربران دارای اشتراک فعال',
           no_orders: 'کاربران بدون خرید',
+          trial_no_purchase: 'تست‌گرفته‌ها (بدون خرید)',
+          has_wallet_balance: 'دارای موجودی کیف پول',
+          expiring_soon_3d: 'در آستانه انقضا (کمتر از ۳ روز)',
+          expired_subs: 'دارای اشتراک منقضی',
         },
       },
       subscriptions: {

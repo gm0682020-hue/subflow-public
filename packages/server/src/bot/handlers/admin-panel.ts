@@ -781,6 +781,52 @@ export function registerAdminPanelHandlers(bot: Bot, deps: AppServices): void {
     }
   });
 
+  bot.callbackQuery(/^tgadm:ord_rand:(\d+)$/, async (ctx) => {
+    const admin = resolveTelegramAdminActor(ctx.from, deps);
+    if (!admin) {
+      await ctx.answerCallbackQuery({ text: 'دسترسی غیرمجاز', show_alert: true });
+      return;
+    }
+    const orderId = Number(ctx.match[1]);
+    const detail = deps.orderService.getAdminOrderDetail(orderId);
+    if (
+      !detail ||
+      (detail.order.status !== 'paid_provisioning_failed' &&
+        detail.order.status !== 'paid_provisioning')
+    ) {
+      await ctx.answerCallbackQuery({ text: 'این سفارش در وضعیت قابل تلاش مجدد نیست.', show_alert: true });
+      return;
+    }
+    await ctx.answerCallbackQuery('در حال تولید نام تصادفی و ساخت اشتراک...');
+    const generated = await deps.provisioningService.generateAvailableRandomUsername(
+      detail.order.providerKey,
+      detail.order.userId,
+    );
+    deps.orderService.updateDesiredUsername(orderId, generated, admin.adminUserId, {
+      userAgent: 'telegram',
+    });
+    const res = await deps.provisioningService.executeOrder(orderId);
+    if (res.outcome === 'completed') {
+      await deps.notifierService.deliverSubscriptionToUser(
+        res.order.userId,
+        res.subscription,
+        undefined,
+        res.order.id,
+      );
+      await ctx.reply(
+        `✅ سفارش #${orderId} با نام کاربری تصادفی <code>${escapeHtml(generated)}</code> فعال و برای کاربر ارسال شد.`,
+        { parse_mode: 'HTML' },
+      );
+    } else {
+      await ctx.reply(
+        `⚠️ تلاش مجدد سفارش #${orderId} با نام <code>${escapeHtml(generated)}</code> ناموفق بود:\n<code>${escapeHtml(
+          scrubSecretString(res.outcome === 'failed' ? res.error : 'Not claimable').slice(0, 220),
+        )}</code>`,
+        { parse_mode: 'HTML' },
+      );
+    }
+  });
+
   bot.callbackQuery(/^tgadm:ouser:(\d+)$/, async (ctx) => {
     const admin = resolveTelegramAdminActor(ctx.from, deps);
     if (!admin) {

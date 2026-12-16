@@ -165,6 +165,17 @@ export function bindBotHandlers(bot: Bot, deps: AppServices): void {
     try {
       await next();
     } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      if (/403|bot was blocked|user is deactivated|chat not found/i.test(errMsg)) {
+        if (typeof fromId === 'number') {
+          deps.userService.markBotBlocked(fromId);
+        }
+        logger.warn('bot.handler', 'Bot blocked by user while replying', { updateId, fromId });
+        return;
+      }
+      if (/message is not modified/i.test(errMsg)) {
+        return;
+      }
       if (typeof updateId === 'number') {
         try {
           deleteUpdateStmt.run(updateId);

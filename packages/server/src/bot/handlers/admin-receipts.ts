@@ -177,10 +177,44 @@ function buildDefaultReceiptKeyboard(receiptId: number): InlineKeyboard {
     .danger()
     .row()
     .text('📝 رد با دلیل', `rcpt:rejectmenu:${receiptId}`)
-    .text('💰 اصلاح مبلغ', `rcpt:underpay:${receiptId}`);
+    .text('💰 اصلاح مبلغ', `rcpt:underpay:${receiptId}`)
+    .row()
+    .text('🔍 آمار کاربر', `rcpt:uinfo:${receiptId}`);
 }
 
 export function registerAdminReceiptHandlers(bot: Bot, deps: AppServices): void {
+  bot.callbackQuery(/^rcpt:uinfo:(\d+)$/, async (ctx) => {
+    const receiptId = Number(ctx.match[1]);
+    const admin = verifyReceiptCallbackActor(ctx, deps, receiptId);
+    if (!admin) {
+      await ctx.answerCallbackQuery({ text: 'دسترسی غیرمجاز', show_alert: true });
+      return;
+    }
+    const rcpt = deps.receiptService.getById(receiptId);
+    if (!rcpt) {
+      await ctx.answerCallbackQuery({ text: 'رسید یافت نشد.', show_alert: true });
+      return;
+    }
+    const targetUser = deps.userService.getById(rcpt.userId);
+    const userOrders = deps.orderService.listByUser(rcpt.userId, 50);
+    const completedOrders = userOrders.filter((o) => o.status === 'completed' && o.orderType !== 'trial').length;
+    const totalSpent = userOrders
+      .filter((o) => o.status === 'completed' && o.paymentMethod !== 'free')
+      .reduce((acc, o) => acc + o.amountToman, 0);
+    const userReceipts = deps.receiptService.listByUser(rcpt.userId, 50);
+    const approvedReceipts = userReceipts.filter((r) => r.status === 'approved').length;
+    const subs = await deps.subscriptionService.listUserSubscriptions(rcpt.userId);
+    const activeSubs = subs.filter((s) => s.status === 'active' || s.status === 'on_hold').length;
+
+    const popup = [
+      `👤 کاربر: ${rcpt.userId}${targetUser?.username ? ` (@${targetUser.username})` : ''}`,
+      `سفارش موفق: ${completedOrders} (جمع ${totalSpent.toLocaleString('fa-IR')} ت)`,
+      `رسیدهای تاییدشده: ${approvedReceipts} از ${userReceipts.length}`,
+      `اشتراک فعال: ${activeSubs} از ${subs.length}`,
+      `کیف پول: ${(targetUser?.walletBalance ?? 0).toLocaleString('fa-IR')} ت`,
+    ].join('\n');
+    await ctx.answerCallbackQuery({ text: popup.slice(0, 198), show_alert: true });
+  });
   bot.callbackQuery(/^rcpt:(approve|reject):(\d+)$/, async (ctx) => {
     const receiptId = Number(ctx.match[2]);
     const admin = verifyReceiptCallbackActor(ctx, deps, receiptId);

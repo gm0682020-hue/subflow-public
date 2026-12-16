@@ -6,7 +6,7 @@ import {
   type CatalogProduct,
   type PricedSelection,
 } from '../api/client.js';
-import { Button, Card, formatFaNumber } from '../components/Primitives.js';
+import { Button, Card, NativeDialog, formatFaNumber, triggerHaptic } from '../components/Primitives.js';
 import type { OsKey, PendingSelection, SecondaryTab } from './SecondaryViews.js';
 
 type Tab = 'home' | 'buy' | SecondaryTab;
@@ -97,6 +97,12 @@ export function App(props: { initialData: BootstrapPayload }) {
   const [guidesData, setGuidesData] = useState<
     Awaited<ReturnType<typeof miniappApi.getGuides>>['guides'] | null
   >(null);
+  const [historyData, setHistoryData] = useState<
+    Awaited<ReturnType<typeof miniappApi.getHistory>> | null
+  >(null);
+  const [selectedSubId, setSelectedSubId] = useState<number | null>(null);
+  const quoteTimerRef = useRef<number | null>(null);
+  const backHandlerRef = useRef<() => void>(() => {});
 
   const { copy, user, catalog, config } = data;
   const loc = copy.locale;
@@ -259,16 +265,34 @@ export function App(props: { initialData: BootstrapPayload }) {
     }
   };
 
-  const navigate = async (nextTab: Tab, topupPrefill?: number) => {
-    setErrorMsg(null);
-    setStatusMsg(null);
+  const navigate = async (
+    nextTab: Tab,
+    opts?:
+      | number
+      | {
+          topupPrefill?: number;
+          preserveMessages?: boolean;
+          selectUpstreamId?: string;
+          selectSubId?: number | null;
+        },
+  ) => {
+    const resolved = typeof opts === 'number' ? { topupPrefill: opts } : (opts ?? {});
+    if (!resolved.preserveMessages) {
+      setErrorMsg(null);
+      setStatusMsg(null);
+    }
     resetCheckoutStates();
+    if (quoteTimerRef.current !== null) {
+      window.clearTimeout(quoteTimerRef.current);
+      quoteTimerRef.current = null;
+    }
     if (nextTab !== 'renew') {
       setRenewSubId(null);
       setRenewCompatibleProductIds(null);
       setRenewPreservesUrl(true);
     }
-    setShortfallTopup(nextTab === 'wallet' ? topupPrefill : undefined);
+    setSelectedSubId(resolved.selectSubId ?? null);
+    setShortfallTopup(nextTab === 'wallet' ? resolved.topupPrefill : undefined);
     setTab(nextTab);
 
     if (nextTab !== 'home' && nextTab !== 'buy') {
@@ -279,9 +303,18 @@ export function App(props: { initialData: BootstrapPayload }) {
       if (nextTab === 'subs' || nextTab === 'renew') {
         const [res] = await Promise.all([miniappApi.getSubscriptions(), ensureSecondary()]);
         setSubs(res.subscriptions);
+        if (nextTab === 'subs' && resolved.selectUpstreamId) {
+          const matched = res.subscriptions.find((s) => s.upstreamId === resolved.selectUpstreamId);
+          if (matched) setSelectedSubId(matched.id);
+        }
       } else if (nextTab === 'wallet') {
-        const [res] = await Promise.all([miniappApi.getWallet(), ensureSecondary()]);
+        const [res, histRes] = await Promise.all([
+          miniappApi.getWallet(),
+          miniappApi.getHistory().catch(() => null),
+          ensureSecondary(),
+        ]);
         setWalletTxs(res.transactions);
+        if (histRes) setHistoryData(histRes);
       } else if (nextTab === 'apps' && !appsData) {
         const [res] = await Promise.all([miniappApi.getApps(), ensureSecondary()]);
         setAppsData(res.apps);
@@ -295,6 +328,79 @@ export function App(props: { initialData: BootstrapPayload }) {
       setErrorMsg(err instanceof Error ? err.message : 'Error');
     }
   };
+
+  backHandlerRef.current = () => {
+    if (walletConfirmOpen) {
+      setWalletConfirmOpen(false);
+      return;
+    }
+    if (contactModal) {
+      setContactModal(null);
+      return;
+    }
+    if (payMode === 'card') {
+      setPayMode('choose');
+      return;
+    }
+    if (selectedPlan) {
+      setSelectedPlan(null);
+      return;
+    }
+    if (customProduct) {
+      setCustomProduct(null);
+      return;
+    }
+    if (tab === 'renew' && renewSubId !== null) {
+      setRenewSubId(null);
+      setRenewWarning(null);
+      return;
+    }
+    if (tab === 'subs' && selectedSubId !== null) {
+      setSelectedSubId(null);
+      return;
+    }
+    if (tab !== 'home') {
+      void navigate('home');
+    }
+  };
+
+  useEffect(() => {
+    const bb = (window as unknown as {
+      Telegram?: {
+        WebApp?: {
+          BackButton?: {
+            show?: () => void;
+            hide?: () => void;
+            onClick?: (cb: () => void) => void;
+            offClick?: (cb: () => void) => void;
+          };
+        };
+      };
+    }).Telegram?.WebApp?.BackButton;
+    const listener = () => backHandlerRef.current();
+    bb?.onClick?.(listener);
+    return () => {
+      bb?.offClick?.(listener);
+      bb?.hide?.();
+      if (quoteTimerRef.current !== null) {
+        window.clearTimeout(quoteTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const bb = (window as unknown as {
+      Telegram?: {
+        WebApp?: { BackButton?: { show?: () => void; hide?: () => void } };
+      };
+    }).Telegram?.WebApp?.BackButton;
+    if (!bb) return;
+    if (tab !== 'home' || walletConfirmOpen || Boolean(contactModal)) {
+      bb.show?.();
+    } else {
+      bb.hide?.();
+    }
+  }, [tab, walletConfirmOpen, contactModal]);
 
   const selectSubscriptionForRenew = async (subId: number) => {
     setBusy(true);
@@ -328,6 +434,17 @@ export function App(props: { initialData: BootstrapPayload }) {
     } finally {
       setQuoteBusy(false);
     }
+  };
+
+  const scheduleCustomQuote = (productId: number, days: number, gb: number) => {
+    if (quoteTimerRef.current !== null) {
+      window.clearTimeout(quoteTimerRef.current);
+    }
+    setQuoteBusy(true);
+    quoteTimerRef.current = window.setTimeout(() => {
+      quoteTimerRef.current = null;
+      void fetchCustomQuote(productId, days, gb);
+    }, 220);
   };
 
   const openCustomBuilder = async (prod: CatalogProduct) => {
@@ -437,11 +554,14 @@ export function App(props: { initialData: BootstrapPayload }) {
       const noticeParts = [payRes.configNotice, payRes.productDeliveryMessage].filter(
         (x): x is string => Boolean(x && x.trim()),
       );
-      if (noticeParts.length > 0) {
-        setStatusMsg(noticeParts.join('\n\n'));
-      }
+      setStatusMsg(noticeParts.length > 0 ? noticeParts.join('\n\n') : copy.labels.purchaseSuccessTitle);
+      triggerHaptic('success');
       await refreshBootstrap();
-      await navigate('subs');
+      await navigate('subs', {
+        preserveMessages: true,
+        selectUpstreamId: payRes.subscription?.upstreamId,
+        selectSubId: payRes.subscription?.id ?? null,
+      });
     } catch (err) {
       if (err instanceof MiniAppApiError && err.code === 'PRICE_CHANGED') {
         walletCheckoutKeyRef.current = null;
@@ -549,8 +669,13 @@ export function App(props: { initialData: BootstrapPayload }) {
         setStatusMsg(
           res.configNotice ? `${copy.labels.trialSuccess}\n\n${res.configNotice}` : copy.labels.trialSuccess,
         );
+        triggerHaptic('success');
         await refreshBootstrap();
-        await navigate('subs');
+        await navigate('subs', {
+          preserveMessages: true,
+          selectUpstreamId: res.subscription?.upstreamId,
+          selectSubId: res.subscription?.id ?? null,
+        });
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : copy.labels.trialAlreadyClaimed);
@@ -603,7 +728,7 @@ export function App(props: { initialData: BootstrapPayload }) {
       <header class="topbar">
         <h1 class="brand-title">{copy.brandTitle}</h1>
         {tab !== 'home' ? (
-          <Button small onClick={() => navigate('home')}>
+          <Button small onClick={() => backHandlerRef.current()}>
             {copy.actions.back}
           </Button>
         ) : (
@@ -720,9 +845,9 @@ export function App(props: { initialData: BootstrapPayload }) {
               <Button onClick={() => navigate('referral')}>{copy.actions.referral}</Button>
             )}
           </div>
-          {contactModal && (
-            <div class="modal-backdrop" onClick={() => setContactModal(null)}>
-              <div class="modal-box" onClick={(e) => e.stopPropagation()}>
+          <NativeDialog open={Boolean(contactModal)} onClose={() => setContactModal(null)}>
+            {contactModal && (
+              <>
                 <strong>{contactModal.title}</strong>
                 <p class="muted m0">{contactModal.message}</p>
                 {contactModal.url && (
@@ -731,9 +856,9 @@ export function App(props: { initialData: BootstrapPayload }) {
                   </a>
                 )}
                 <Button onClick={() => setContactModal(null)}>{copy.actions.back}</Button>
-              </div>
-            </div>
-          )}
+              </>
+            )}
+          </NativeDialog>
         </>
       )}
 
@@ -744,12 +869,16 @@ export function App(props: { initialData: BootstrapPayload }) {
           busy={busy}
           subs={subs}
           walletTxs={walletTxs}
+          historyData={historyData}
           appsData={appsData}
           guidesData={guidesData}
           renewSubId={renewSubId}
           renewWarning={renewWarning}
           renewAck={renewAck}
+          selectedSubId={selectedSubId}
           initialTopupAmount={shortfallTopup}
+          onSelectSubId={setSelectedSubId}
+          onNavigateTab={(t) => void navigate(t)}
           onResetSubscriptionLink={handleResetSubscriptionLink}
           setRenewAck={setRenewAck}
           onSelectSubscriptionForRenew={selectSubscriptionForRenew}
@@ -849,13 +978,13 @@ export function App(props: { initialData: BootstrapPayload }) {
               onChangeDays={(next) => {
                 setCustomDays(next);
                 if (Number.isInteger(next)) {
-                  void fetchCustomQuote(customProduct.id, next, customGb);
+                  scheduleCustomQuote(customProduct.id, next, customGb);
                 }
               }}
               onChangeGb={(next) => {
                 setCustomGb(next);
                 if (Number.isInteger(next)) {
-                  void fetchCustomQuote(customProduct.id, customDays, next);
+                  scheduleCustomQuote(customProduct.id, customDays, next);
                 }
               }}
               onConfirm={() => {
@@ -1079,33 +1208,31 @@ export function App(props: { initialData: BootstrapPayload }) {
                 : '—';
             const confirmMsg = formatWalletConfirmText(selectedPlan, payableAmount, unameDisplay);
             return (
-              <div class="modal-backdrop" onClick={() => setWalletConfirmOpen(false)}>
-                <div class="modal-box" onClick={(e) => e.stopPropagation()}>
-                  <p class="m0 pre-line">{confirmMsg}</p>
-                  {selectedPlan.prePurchaseNotice?.trim() &&
-                    !/\{notice\}/i.test(copy.texts.walletConfirmPrompt || '') && (
-                      <div class="badge badge-warn banner stack-xs">
-                        <strong>{copy.labels.prePurchaseNoticeTitle}</strong>
-                        <span>{selectedPlan.prePurchaseNotice}</span>
-                      </div>
-                    )}
-                  <div class="grid-2">
-                    <Button
-                      primary
-                      disabled={busy}
-                      onClick={() => {
-                        setWalletConfirmOpen(false);
-                        void handleWalletPay(true);
-                      }}
-                    >
-                      {copy.actions.walletConfirmBtn}
-                    </Button>
-                    <Button disabled={busy} onClick={() => setWalletConfirmOpen(false)}>
-                      {copy.actions.walletCancelBtn}
-                    </Button>
-                  </div>
+              <NativeDialog open onClose={() => setWalletConfirmOpen(false)}>
+                <p class="m0 pre-line">{confirmMsg}</p>
+                {selectedPlan.prePurchaseNotice?.trim() &&
+                  !/\{notice\}/i.test(copy.texts.walletConfirmPrompt || '') && (
+                    <div class="badge badge-warn banner stack-xs">
+                      <strong>{copy.labels.prePurchaseNoticeTitle}</strong>
+                      <span>{selectedPlan.prePurchaseNotice}</span>
+                    </div>
+                  )}
+                <div class="grid-2">
+                  <Button
+                    primary
+                    disabled={busy}
+                    onClick={() => {
+                      setWalletConfirmOpen(false);
+                      void handleWalletPay(true);
+                    }}
+                  >
+                    {copy.actions.walletConfirmBtn}
+                  </Button>
+                  <Button disabled={busy} onClick={() => setWalletConfirmOpen(false)}>
+                    {copy.actions.walletCancelBtn}
+                  </Button>
                 </div>
-              </div>
+              </NativeDialog>
             );
           })()}
 

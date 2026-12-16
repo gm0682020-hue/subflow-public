@@ -6,6 +6,7 @@ import {
   type AdminProduct,
   type AdminPromoCode,
   type AdminUiCopy,
+  type CampaignAudienceType,
 } from '../api/client.js';
 import { Field, fmtNum, fmtTime, normalizeDigitsInput } from '../components/Field.js';
 import { Modal } from '../components/Modal.js';
@@ -145,7 +146,15 @@ export function MarketingTab(props: {
   uiCopy: AdminUiCopy;
   promos: AdminPromoCode[];
   campaigns: AdminCampaign[];
-  targetCounts: { all: number; active_subs: number; no_orders: number };
+  targetCounts: {
+    all: number;
+    active_subs: number;
+    no_orders: number;
+    trial_no_purchase?: number;
+    has_wallet_balance?: number;
+    expiring_soon_3d?: number;
+    expired_subs?: number;
+  };
   products: AdminProduct[];
   busyKey: string | null;
   onRunAction: (key: string, fn: () => Promise<void>, successMsg?: string) => Promise<void>;
@@ -195,7 +204,7 @@ export function MarketingTab(props: {
   // Campaign HTML Editor state
   const [campTitle, setCampTitle] = useState('');
   const [campMsg, setCampMsg] = useState('');
-  const [campAudience, setCampAudience] = useState<'all' | 'active_subs' | 'no_orders'>('all');
+  const [campAudience, setCampAudience] = useState<CampaignAudienceType>('all');
   const [campCtaType, setCampCtaType] = useState<'none' | 'shop' | 'url'>('none');
   const [campCtaLabel, setCampCtaLabel] = useState(mk.ctaDefaultLabel);
   const [campCtaUrl, setCampCtaUrl] = useState('');
@@ -623,12 +632,16 @@ export function MarketingTab(props: {
                   class="select"
                   value={campAudience}
                   onChange={(e) =>
-                    setCampAudience((e.target as HTMLSelectElement).value as 'all' | 'active_subs' | 'no_orders')
+                    setCampAudience((e.target as HTMLSelectElement).value as CampaignAudienceType)
                   }
                 >
                   <option value="all">{`${mk.audAll} (${fmtNum(props.targetCounts.all, loc)})`}</option>
                   <option value="active_subs">{`${mk.audActive} (${fmtNum(props.targetCounts.active_subs, loc)})`}</option>
                   <option value="no_orders">{`${mk.audNoOrders} (${fmtNum(props.targetCounts.no_orders, loc)})`}</option>
+                  <option value="trial_no_purchase">{`${mk.audTrialNoPurchase} (${fmtNum(props.targetCounts.trial_no_purchase ?? 0, loc)})`}</option>
+                  <option value="has_wallet_balance">{`${mk.audHasWalletBalance} (${fmtNum(props.targetCounts.has_wallet_balance ?? 0, loc)})`}</option>
+                  <option value="expiring_soon_3d">{`${mk.audExpiringSoon3d} (${fmtNum(props.targetCounts.expiring_soon_3d ?? 0, loc)})`}</option>
+                  <option value="expired_subs">{`${mk.audExpiredSubs} (${fmtNum(props.targetCounts.expired_subs ?? 0, loc)})`}</option>
                 </select>
               </Field>
               <Field label={mk.ctaTypeLabel} tip={mk.ctaTypeTip}>

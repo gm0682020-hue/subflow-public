@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, count, desc, eq, gt, isNull } from 'drizzle-orm';
+import { and, count, desc, eq, gt, isNull, lt, lte, or } from 'drizzle-orm';
 import { z } from 'zod';
 import { AuthError } from '../core/domain/errors.js';
 import {
@@ -957,5 +957,14 @@ export class AuthService {
         createdAt: Date.now(),
       })
       .run();
+  }
+
+  purgeExpiredSessions(nowMs = Date.now()): number {
+    const revokedCutoff = nowMs - 86_400_000;
+    const res = this.db
+      .delete(adminSessions)
+      .where(or(lte(adminSessions.expiresAt, nowMs), lt(adminSessions.revokedAt, revokedCutoff)))
+      .run();
+    return res.changes;
   }
 }

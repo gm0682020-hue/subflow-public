@@ -11,6 +11,8 @@ import type {
 
 export class ProviderRegistry {
   private readonly providers = new Map<string, ResilientProviderProxy>();
+  private readonly lastHealthSnapshots = new Map<string, ProviderHealthResult & { checkedAt: number }>();
+  private activeHealthProbe: Promise<Record<string, RegistryHealthEntry>> | null = null;
 
   constructor(
     private readonly opts: {
@@ -83,32 +85,85 @@ export class ProviderRegistry {
     return this.providers.get(providerKey)?.isKillSwitched() ?? false;
   }
 
-  async healthCheckAll(): Promise<
-    Record<
-      string,
-      ProviderHealthResult & {
-        capabilities: ProviderCapabilities;
-        circuit: CircuitSnapshot;
-        killSwitch: boolean;
-        recentErrors: Array<{ ts: number; code: string; message: string }>;
-      }
-    >
-  > {
-    const entries = await Promise.all(
-      Array.from(this.providers.entries()).map(async ([key, proxy]) => {
-        const health = await proxy.healthCheck();
-        return [
-          key,
-          {
-            ...health,
-            capabilities: proxy.capabilities,
-            circuit: proxy.getCircuitSnapshot(),
-            killSwitch: proxy.isKillSwitched(),
-            recentErrors: proxy.getRecentErrors(),
-          },
-        ] as const;
-      }),
-    );
+  private formatHealthEntry(
+    proxy: ResilientProviderProxy,
+    health: ProviderHealthResult & { checkedAt?: number | null },
+  ): RegistryHealthEntry {
+    return {
+      ...health,
+      capabilities: proxy.capabilities,
+      circuit: proxy.getCircuitSnapshot(),
+      killSwitch: proxy.isKillSwitched(),
+      recentErrors: proxy.getRecentErrors(),
+    };
+  }
+
+  getCachedHealthReport(): Record<string, RegistryHealthEntry> {
+    const entries = Array.from(this.providers.entries()).map(([key, proxy]) => {
+      const snap = this.lastHealthSnapshots.get(key);
+      const circuit = proxy.getCircuitSnapshot();
+      const killSwitch = proxy.isKillSwitched();
+      const health: ProviderHealthResult & { checkedAt?: number | null } = snap
+        ? {
+            ...snap,
+            ok: snap.ok && !killSwitch && circuit.state !== 'open',
+          }
+        : {
+            ok: !killSwitch && circuit.state !== 'open',
+            latencyMs: 0,
+            detail: killSwitch
+              ? 'Kill switch active'
+              : circuit.state === 'open'
+                ? 'Circuit open'
+                : 'Cached (awaiting live probe)',
+            checkedAt: null,
+          };
+      return [key, this.formatHealthEntry(proxy, health)] as const;
+    });
     return Object.fromEntries(entries);
   }
+
+  refreshHealthCacheIfStale(maxAgeMs = 120_000): void {
+    const now = Date.now();
+    const isStale = Array.from(this.providers.keys()).some((key) => {
+      const snap = this.lastHealthSnapshots.get(key);
+      return !snap || now - snap.checkedAt >= maxAgeMs;
+    });
+    if (isStale) {
+      void this.healthCheckAll().catch(() => {});
+    }
+  }
+
+  async healthCheckAll(): Promise<Record<string, RegistryHealthEntry>> {
+    if (this.activeHealthProbe) {
+      return this.activeHealthProbe;
+    }
+    const probe = (async (): Promise<Record<string, RegistryHealthEntry>> => {
+      const entries = await Promise.all(
+        Array.from(this.providers.entries()).map(async ([key, proxy]) => {
+          const health = await proxy.healthCheck();
+          const checkedAt = Date.now();
+          this.lastHealthSnapshots.set(key, { ...health, checkedAt });
+          return [key, this.formatHealthEntry(proxy, { ...health, checkedAt })] as const;
+        }),
+      );
+      return Object.fromEntries(entries);
+    })();
+    this.activeHealthProbe = probe;
+    try {
+      return await probe;
+    } finally {
+      if (this.activeHealthProbe === probe) {
+        this.activeHealthProbe = null;
+      }
+    }
+  }
 }
+
+export type RegistryHealthEntry = ProviderHealthResult & {
+  capabilities: ProviderCapabilities;
+  circuit: CircuitSnapshot;
+  killSwitch: boolean;
+  recentErrors: Array<{ ts: number; code: string; message: string }>;
+  checkedAt?: number | null;
+};

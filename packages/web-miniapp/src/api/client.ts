@@ -113,7 +113,25 @@ export interface MiniAppCopy {
     | 'faqEmpty'
     | 'trialQuotaRemaining'
     | 'configNoticeTitle'
-    | 'prePurchaseNoticeTitle',
+    | 'prePurchaseNoticeTitle'
+    | 'orderHistoryTitle'
+    | 'historyEmpty'
+    | 'usageRemainingLabel'
+    | 'daysRemainingSuffix'
+    | 'hoursRemainingSuffix'
+    | 'unlimitedLabel'
+    | 'orderTypePurchase'
+    | 'orderTypeRenew'
+    | 'orderTypeTrial'
+    | 'orderTypeTopup'
+    | 'statusCompleted'
+    | 'statusPending'
+    | 'statusProcessing'
+    | 'statusFailed'
+    | 'statusRefunded'
+    | 'statusApproved'
+    | 'statusRejected'
+    | 'purchaseSuccessTitle',
     string
   >;
   texts: {
@@ -488,7 +506,7 @@ export const miniappApi = {
     return apiFetch<{
       outcome: string;
       orderId: number;
-      subscription?: { id: number; label: string; subscriptionUrl: string };
+      subscription?: { id?: number; upstreamId?: string; label: string; subscriptionUrl: string };
       configNotice?: string | null;
       productDeliveryMessage?: string | null;
       walletBalance?: number;
@@ -598,7 +616,7 @@ export const miniappApi = {
           : undefined;
     return apiFetch<{
       outcome: string;
-      subscription?: { label: string; subscriptionUrl: string };
+      subscription?: { id?: number; upstreamId?: string; label: string; subscriptionUrl: string };
       configNotice?: string | null;
       qrSvg?: string;
     }>('/trial', {
@@ -631,5 +649,33 @@ export const miniappApi = {
         { title: string; steps: string[] }
       >;
     }>('/guides');
+  },
+  getHistory() {
+    return apiFetch<{
+      orders: Array<{
+        id: number;
+        orderType: string;
+        status: string;
+        amountToman: number;
+        discountToman: number;
+        paymentMethod: string;
+        requestedGb: number | null;
+        requestedDays: number | null;
+        desiredUsername: string | null;
+        createdAt: number;
+        completedAt: number | null;
+      }>;
+      receipts: Array<{
+        id: number;
+        purpose: string;
+        status: string;
+        amountToman: number;
+        approvedAmountToman: number | null;
+        rejectionReason: string | null;
+        orderId: number | null;
+        createdAt: number;
+        reviewedAt: number | null;
+      }>;
+    }>('/history');
   },
 };

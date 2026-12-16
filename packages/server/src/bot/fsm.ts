@@ -581,7 +581,37 @@ export function registerConversationAndMenuRouter(bot: Bot, deps: AppServices): 
     if (admin && ctx.message.caption?.trim() === '/fileid') {
       const safeFileId = ctx.message.document.file_id.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
       await ctx.reply(`<code>${safeFileId}</code>`, { parse_mode: 'HTML' });
+      return;
     }
+
+    const user = deps.userService.upsertTelegramUser({
+      id: ctx.from.id,
+      username: ctx.from.username ?? null,
+      firstName: ctx.from.first_name ?? null,
+      lastName: ctx.from.last_name ?? null,
+    });
+    if (user.isBanned === 1) return;
+
+    const state = deps.userService.getBotState(user.id);
+    if (!state || (state.flow !== 'topup_receipt' && state.flow !== 'order_receipt')) {
+      return;
+    }
+
+    const doc = ctx.message.document;
+    const mime = (doc.mime_type ?? '').toLowerCase();
+    const fname = (doc.file_name ?? '').toLowerCase();
+    const allowedMime = mime === 'image/jpeg' || mime === 'image/png' || mime === 'image/webp';
+    const allowedExt = /\.(jpe?g|png|webp)$/i.test(fname);
+    if (!allowedMime && !allowedExt) {
+      await ctx.reply('❌ لطفاً رسید واریز را به صورت عکس یا فایل تصویر (JPG / PNG / WEBP) ارسال کنید.');
+      return;
+    }
+    if (typeof doc.file_size === 'number' && doc.file_size > 5 * 1024 * 1024) {
+      await ctx.reply('❌ حجم فایل تصویر بیشتر از ۵ مگابایت است. لطفاً نسخه فشرده‌تری ارسال کنید.');
+      return;
+    }
+
+    await processReceiptPhotoSubmission(ctx, deps, doc.file_id, ctx.message.caption);
   });
 
   bot.on('message:text', async (ctx) => {
@@ -623,6 +653,7 @@ export function registerConversationAndMenuRouter(bot: Bot, deps: AppServices): 
         if (!Number.isInteger(amount) || amount < minTopup || amount > 100_000_000) {
           const kb = new InlineKeyboard();
           addStyledInlineButton(kb, '⬅️ بازگشت', 'wallet:topup');
+          addStyledInlineButton(kb, '❌ لغو', 'nav:cancel');
           await ctx.reply(
             `لطفاً مبلغ معتبر بین ${minTopup.toLocaleString('fa-IR')} تا ۱۰۰٬۰۰۰٬۰۰۰ تومان وارد کنید:`,
             { reply_markup: kb },
@@ -655,6 +686,7 @@ export function registerConversationAndMenuRouter(bot: Bot, deps: AppServices): 
         ) {
           const kb = new InlineKeyboard();
           addStyledInlineButton(kb, '⬅️ بازگشت', `buy:prod:${product.id}`);
+          addStyledInlineButton(kb, '❌ لغو', 'nav:cancel');
           await ctx.reply(
             `تعداد روز نامعتبر است. عدد صحیح بین ${product.minDays} تا ${product.maxDays} وارد کنید:`,
             { reply_markup: kb },
@@ -671,6 +703,7 @@ export function registerConversationAndMenuRouter(bot: Bot, deps: AppServices): 
         });
         const kb = new InlineKeyboard();
         addStyledInlineButton(kb, '⬅️ بازگشت', `buy:custom:${product.id}`);
+        addStyledInlineButton(kb, '❌ لغو', 'nav:cancel');
         const gbStepHint = product.gbStep > 1 ? ` (ضریب ${product.gbStep})` : '';
         await ctx.reply(
           `حجم اشتراک را به <b>گیگابایت</b> وارد کنید (از ${product.minGb} تا ${product.maxGb}${gbStepHint}):`,

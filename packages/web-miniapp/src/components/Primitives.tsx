@@ -1,5 +1,25 @@
 import type { ComponentChildren } from 'preact';
-import { useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
+
+export function triggerHaptic(kind: 'light' | 'success' | 'warning' | 'error' = 'light'): void {
+  try {
+    const tg = (window as unknown as {
+      Telegram?: {
+        WebApp?: {
+          HapticFeedback?: {
+            impactOccurred?: (style: 'light' | 'medium' | 'heavy') => void;
+            notificationOccurred?: (type: 'error' | 'success' | 'warning') => void;
+          };
+        };
+      };
+    }).Telegram?.WebApp?.HapticFeedback;
+    if (!tg) return;
+    if (kind === 'light') tg.impactOccurred?.('light');
+    else tg.notificationOccurred?.(kind);
+  } catch {
+    // Ignore haptic unavailability on non-mobile clients
+  }
+}
 
 export function Button(props: {
   children: ComponentChildren;
@@ -42,6 +62,7 @@ export function CopyField(props: {
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(props.value);
+      triggerHaptic('light');
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
     } catch {
@@ -61,6 +82,55 @@ export function CopyField(props: {
   );
 }
 
+export function NativeDialog(props: {
+  open: boolean;
+  onClose: () => void;
+  center?: boolean;
+  children: ComponentChildren;
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+
+  useEffect(() => {
+    const el = dialogRef.current;
+    if (!el) return;
+    if (props.open && !el.open) {
+      el.showModal?.();
+    } else if (!props.open && el.open) {
+      el.close?.();
+    }
+  }, [props.open]);
+
+  if (!props.open) return null;
+
+  return (
+    <dialog
+      ref={dialogRef}
+      class="native-dialog"
+      onCancel={(e) => {
+        e.preventDefault();
+        props.onClose();
+      }}
+      onClick={(e) => {
+        const el = dialogRef.current;
+        if (!el || e.target !== el) return;
+        const rect = el.getBoundingClientRect();
+        const outside =
+          e.clientX < rect.left ||
+          e.clientX > rect.right ||
+          e.clientY < rect.top ||
+          e.clientY > rect.bottom;
+        if (outside) {
+          props.onClose();
+        }
+      }}
+    >
+      <div class={`dialog-inner${props.center ? ' dialog-inner-center' : ''}`}>
+        {props.children}
+      </div>
+    </dialog>
+  );
+}
+
 export function QrModal(props: {
   svg: string;
   url: string;
@@ -68,20 +138,15 @@ export function QrModal(props: {
   onClose: () => void;
 }) {
   return (
-    <div class="modal-backdrop" onClick={props.onClose}>
-      <div class="modal-box" onClick={(e) => e.stopPropagation()}>
-        <div
-          class="qr-frame"
-          dangerouslySetInnerHTML={{ __html: props.svg }}
-        />
-        <bdi dir="ltr" class="ltr-code qr-url">
-          {props.url}
-        </bdi>
-        <Button primary onClick={props.onClose}>
-          {props.closeLabel}
-        </Button>
-      </div>
-    </div>
+    <NativeDialog open center onClose={props.onClose}>
+      <div class="qr-frame" dangerouslySetInnerHTML={{ __html: props.svg }} />
+      <bdi dir="ltr" class="ltr-code qr-url">
+        {props.url}
+      </bdi>
+      <Button primary onClick={props.onClose}>
+        {props.closeLabel}
+      </Button>
+    </NativeDialog>
   );
 }
 

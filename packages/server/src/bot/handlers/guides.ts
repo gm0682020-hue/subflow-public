@@ -16,6 +16,11 @@ export async function showGuidesOsPrompt(
 }
 
 export function registerGuidesHandlers(bot: Bot, deps: AppServices): void {
+  bot.callbackQuery('guides:menu', async (ctx) => {
+    await ctx.answerCallbackQuery();
+    await showGuidesOsPrompt((text, kb) => ctx.reply(text, { reply_markup: kb }));
+  });
+
   bot.callbackQuery('guides:back', async (ctx) => {
     await ctx.answerCallbackQuery();
     await safeEditMessageText(ctx, 'سیستم‌عامل خود را برای مشاهده راهنمای اتصال انتخاب کنید:', {

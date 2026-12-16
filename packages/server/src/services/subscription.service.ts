@@ -1,9 +1,9 @@
-import { and, asc, count, desc, eq, isNull, like, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gte, inArray, isNotNull, isNull, like, lte, or, sql, type SQL } from 'drizzle-orm';
 import { InlineKeyboard, type Bot } from 'grammy';
 import QRCode from 'qrcode';
 import type { SubscriptionStatus } from '../core/domain/types.js';
 import type { AppDatabase } from '../db/index.js';
-import { auditLogs, products, subscriptions, users } from '../db/schema.js';
+import { auditLogs, orders, products, subscriptions, users } from '../db/schema.js';
 import type { ProviderRegistry } from '../providers/registry.js';
 import type { ProviderLiveStatus } from '../providers/types.js';
 import type { SettingsService } from './settings.service.js';
@@ -271,18 +271,75 @@ export class SubscriptionService {
     return saved ?? null;
   }
 
+  markLocallyExpiredSubscriptions(now = Date.now()): number {
+    const updated = this.db
+      .update(subscriptions)
+      .set({
+        cachedStatus: 'expired',
+        updatedAt: now,
+      })
+      .where(
+        and(
+          isNull(subscriptions.supersededBySubscriptionId),
+          inArray(subscriptions.cachedStatus, ['active', 'on_hold']),
+          isNotNull(subscriptions.cachedExpiresAt),
+          lte(subscriptions.cachedExpiresAt, now),
+        ),
+      )
+      .returning({ id: subscriptions.id })
+      .all();
+    return updated.length;
+  }
+
+  private async sendUserReminderSafely(
+    bot: Bot,
+    userId: number,
+    text: string,
+    replyMarkup: InlineKeyboard,
+  ): Promise<boolean> {
+    try {
+      await runWithMessageKind('reminder', () =>
+        bot.api.sendMessage(userId, text, {
+          parse_mode: 'HTML',
+          reply_markup: replyMarkup,
+        }),
+      );
+      return true;
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/403|blocked|deactivated|chat not found/i.test(msg)) {
+        this.db
+          .update(users)
+          .set({ botBlockedAt: Date.now(), updatedAt: Date.now() })
+          .where(eq(users.id, userId))
+          .run();
+      }
+      return false;
+    }
+  }
+
   async runExpiryAndTrafficReminders(bot: Bot): Promise<{
     checked: number;
     sentExpiry3d: number;
     sentExpiry24h: number;
     sentLowTraffic: number;
+    sentTrialExpired: number;
+    markedExpired: number;
   }> {
+    const now = Date.now();
+    const markedExpired = this.markLocallyExpiredSubscriptions(now);
     const cfg = this.settingsService?.getAll();
     if (cfg && cfg.reminders_enabled === false) {
-      return { checked: 0, sentExpiry3d: 0, sentExpiry24h: 0, sentLowTraffic: 0 };
+      return {
+        checked: 0,
+        sentExpiry3d: 0,
+        sentExpiry24h: 0,
+        sentLowTraffic: 0,
+        sentTrialExpired: 0,
+        markedExpired,
+      };
     }
 
-    const now = Date.now();
     const h24 = 24 * 3600_000;
     const h72 = 72 * 3600_000;
     const lowPct = cfg?.reminders_low_traffic_percent ?? 15;
@@ -310,36 +367,19 @@ export class SubscriptionService {
     let sentExpiry3d = 0;
     let sentExpiry24h = 0;
     let sentLowTraffic = 0;
+    let sentTrialExpired = 0;
 
     for (const { sub } of candidates) {
       const kb = new InlineKeyboard().text('🔄 تمدید سریع', `renew:sub:${sub.id}`);
-      const sendReminder = async (text: string): Promise<boolean> => {
-        try {
-          await runWithMessageKind('reminder', () =>
-            bot.api.sendMessage(sub.userId, text, {
-              parse_mode: 'HTML',
-              reply_markup: kb,
-            }),
-          );
-          return true;
-        } catch (err: unknown) {
-          const msg = err instanceof Error ? err.message : String(err);
-          if (/403|blocked|deactivated|chat not found/i.test(msg)) {
-            this.db
-              .update(users)
-              .set({ botBlockedAt: Date.now(), updatedAt: Date.now() })
-              .where(eq(users.id, sub.userId))
-              .run();
-          }
-          return false;
-        }
-      };
 
       if (sub.cachedExpiresAt && sub.cachedExpiresAt > now) {
         const remainingMs = sub.cachedExpiresAt - now;
         if (remainingMs <= h24 && !sub.expiry24hNotifiedAt) {
-          const ok = await sendReminder(
+          const ok = await this.sendUserReminderSafely(
+            bot,
+            sub.userId,
             `⏳ <b>یادآوری انقضای اشتراک</b>\n\nکمتر از <b>۲۴ ساعت</b> تا پایان اعتبار اشتراک <code>${sub.upstreamId}</code> باقی مانده است. برای جلوگیری از قطع اتصال، از دکمه زیر تمدید کنید.`,
+            kb,
           );
           if (ok) {
             sentExpiry24h++;
@@ -354,8 +394,11 @@ export class SubscriptionService {
               .run();
           }
         } else if (remainingMs > h24 && remainingMs <= h72 && !sub.expiry3dNotifiedAt) {
-          const ok = await sendReminder(
+          const ok = await this.sendUserReminderSafely(
+            bot,
+            sub.userId,
             `⏳ <b>یادآوری انقضای اشتراک</b>\n\nکمتر از <b>۳ روز</b> تا پایان اعتبار اشتراک <code>${sub.upstreamId}</code> باقی مانده است.`,
+            kb,
           );
           if (ok) {
             sentExpiry3d++;
@@ -378,8 +421,11 @@ export class SubscriptionService {
         const threshold = Math.max(lowGbBytes, Math.floor((sub.cachedTotalBytes * lowPct) / 100));
         if (remainingBytes <= threshold) {
           const remGb = Math.max(0, Math.round((remainingBytes / (1024 * 1024 * 1024)) * 100) / 100);
-          const ok = await sendReminder(
+          const ok = await this.sendUserReminderSafely(
+            bot,
+            sub.userId,
             `📉 <b>هشدار کاهش حجم</b>\n\nحجم باقی‌مانده اشتراک <code>${sub.upstreamId}</code> به <b>${remGb} گیگابایت</b> رسیده است. در صورت نیاز می‌توانید هم‌اکنون تمدید کنید.`,
+            kb,
           );
           if (ok) {
             sentLowTraffic++;
@@ -393,11 +439,71 @@ export class SubscriptionService {
       }
     }
 
+    const expiredTrialCandidates = this.db
+      .select({ sub: subscriptions })
+      .from(subscriptions)
+      .innerJoin(users, eq(subscriptions.userId, users.id))
+      .where(
+        and(
+          eq(subscriptions.isTrial, 1),
+          isNull(subscriptions.supersededBySubscriptionId),
+          isNotNull(subscriptions.cachedExpiresAt),
+          lte(subscriptions.cachedExpiresAt, now),
+          gte(subscriptions.cachedExpiresAt, now - 48 * 3600_000),
+          isNull(subscriptions.expiry24hNotifiedAt),
+          eq(users.isBanned, 0),
+          isNull(users.botBlockedAt),
+        ),
+      )
+      .all();
+
+    if (expiredTrialCandidates.length > 0) {
+      const paidUsers = new Set(
+        this.db
+          .select({ userId: orders.userId })
+          .from(orders)
+          .where(
+            and(
+              inArray(orders.orderType, ['purchase', 'renew']),
+              eq(orders.status, 'completed'),
+              sql`${orders.paymentMethod} != 'free'`,
+            ),
+          )
+          .all()
+          .map((r) => r.userId),
+      );
+      const nudgedUsers = new Set<number>();
+      for (const { sub } of expiredTrialCandidates) {
+        if (paidUsers.has(sub.userId) || nudgedUsers.has(sub.userId)) continue;
+        const trialKb = new InlineKeyboard()
+          .text('🛒 مشاهده تعرفه‌ها و خرید', 'nav:buy')
+          .row()
+          .text('💬 پشتیبانی', 'nav:support');
+        const ok = await this.sendUserReminderSafely(
+          bot,
+          sub.userId,
+          `✨ <b>اشتراک تست شما به پایان رسید</b>\n\nامیدواریم از کیفیت سرویس راضی بوده باشید. برای خرید اشتراک کامل با حجم و زمان دلخواه می‌توانید از دکمه زیر اقدام کنید یا با پشتیبانی در ارتباط باشید.`,
+          trialKb,
+        );
+        if (ok) {
+          sentTrialExpired++;
+          nudgedUsers.add(sub.userId);
+          this.db
+            .update(subscriptions)
+            .set({ expiry24hNotifiedAt: now, updatedAt: now })
+            .where(eq(subscriptions.id, sub.id))
+            .run();
+        }
+      }
+    }
+
     return {
       checked: candidates.length,
       sentExpiry3d,
       sentExpiry24h,
       sentLowTraffic,
+      sentTrialExpired,
+      markedExpired,
     };
   }
 
@@ -543,6 +649,7 @@ export class SubscriptionService {
 
   getAdminSummary() {
     const now = Date.now();
+    this.markLocallyExpiredSubscriptions(now);
     const in3d = now + 72 * 3600_000;
     const rows = this.db
       .select({

@@ -10,6 +10,16 @@ interface TgWebApp {
   ready?: () => void;
   expand?: () => void;
   onEvent?: (eventType: string, cb: () => void) => void;
+  BackButton?: {
+    show?: () => void;
+    hide?: () => void;
+    onClick?: (cb: () => void) => void;
+    offClick?: (cb: () => void) => void;
+  };
+  HapticFeedback?: {
+    impactOccurred?: (style: 'light' | 'medium' | 'heavy') => void;
+    notificationOccurred?: (type: 'error' | 'success' | 'warning') => void;
+  };
 }
 
 declare global {

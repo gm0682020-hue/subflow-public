@@ -156,7 +156,23 @@ export function AdminApp(props: {
   // Marketing state
   const [promosList, setPromosList] = useState<AdminPromoCode[]>([]);
   const [campaignsList, setCampaignsList] = useState<AdminCampaign[]>([]);
-  const [campaignTargets, setCampaignTargets] = useState({ all: 0, active_subs: 0, no_orders: 0 });
+  const [campaignTargets, setCampaignTargets] = useState<{
+    all: number;
+    active_subs: number;
+    no_orders: number;
+    trial_no_purchase?: number;
+    has_wallet_balance?: number;
+    expiring_soon_3d?: number;
+    expired_subs?: number;
+  }>({
+    all: 0,
+    active_subs: 0,
+    no_orders: 0,
+    trial_no_purchase: 0,
+    has_wallet_balance: 0,
+    expiring_soon_3d: 0,
+    expired_subs: 0,
+  });
 
   // Settings & Telegram Admins state
   const [settingsObj, setSettingsObj] = useState<Record<string, unknown> | null>(null);

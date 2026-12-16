@@ -267,6 +267,33 @@ export function SettingsTab(props: {
                     </div>
                   ))}
                 </div>
+                {Array.isArray(cl.advisories) && cl.advisories.some((a) => a.active) && (
+                  <div class="stack-xs item-divider">
+                    {cl.advisories
+                      .filter((a) => a.active)
+                      .map((adv) => (
+                        <div key={adv.key} class="badge badge-warn banner row-between">
+                          <span>
+                            {uiCopy.settings.checklistAdvisories[adv.key]}
+                            {typeof adv.count === 'number' ? ` (${fmtNum(adv.count, loc)})` : ''}
+                          </span>
+                          <button
+                            type="button"
+                            class="btn btn-sm"
+                            onClick={() => {
+                              if (adv.targetSubtab === 'catalog') {
+                                props.onNavigateTab?.('catalog');
+                              } else {
+                                setSubtab(adv.targetSubtab as SettingsSubtab);
+                              }
+                            }}
+                          >
+                            {uiCopy.settings.checklistGoBtn}
+                          </button>
+                        </div>
+                      ))}
+                  </div>
+                )}
               </div>
             );
           })()}

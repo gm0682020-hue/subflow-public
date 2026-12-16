@@ -30,7 +30,7 @@ export function OverviewTab(props: {
   onOpenUser: (userId: number) => void;
   onOpenOrder: (orderId: number) => void;
   onNavigateTab: (
-    tab: 'orders' | 'receipts' | 'panels' | 'audit' | 'settings',
+    tab: 'orders' | 'receipts' | 'panels' | 'catalog' | 'audit' | 'settings',
     subtab?: 'system' | 'audit' | 'database' | 'setup' | 'apis',
   ) => void;
   onReload: () => Promise<void>;
@@ -300,6 +300,21 @@ export function OverviewTab(props: {
               <strong>{`${fmtNum(fin.netProfitToman, loc)} ${uiCopy.toman}`}</strong>
             </div>
           </div>
+          {(fin.zeroCostVariantsCount ?? 0) > 0 && (
+            <div class="badge badge-warn banner row-between">
+              <span>
+                <strong>{uiCopy.metrics.zeroCostWarningTitle}:</strong>{' '}
+                {uiCopy.metrics.zeroCostWarningBody} {fmtNum(fin.zeroCostVariantsCount ?? 0, loc)}
+              </span>
+              <button
+                type="button"
+                class="btn btn-sm"
+                onClick={() => props.onNavigateTab('catalog')}
+              >
+                {uiCopy.tabs.catalog}
+              </button>
+            </div>
+          )}
 
           {rb && (
             <div class="stack-xs">
@@ -401,6 +416,11 @@ export function OverviewTab(props: {
             <div class="kpi">
               <span class="muted">{uiCopy.metrics.walletLiability}</span>
               <strong>{`${fmtNum(ua.totalWalletLiabilityToman, loc)} ${uiCopy.toman}`}</strong>
+              {(ua.adminWalletLiabilityToman ?? 0) > 0 && (
+                <span class="muted num">
+                  {`${uiCopy.metrics.adminWalletLiability}: ${fmtNum(ua.adminWalletLiabilityToman ?? 0, loc)} ${uiCopy.toman}`}
+                </span>
+              )}
             </div>
             <div class="kpi">
               <span class="muted">{uiCopy.metrics.botBlockedLabel}</span>

@@ -256,7 +256,20 @@ function buildRuntimeApp(
     logger.info('boot', 'Resumed interrupted campaigns', { count: resumedCampaigns });
   }
 
+  const runMaintenanceSweep = () => {
+    try {
+      subscriptionService.markLocallyExpiredSubscriptions();
+      authService.purgeExpiredSessions();
+      systemLogService.prune();
+      conn.sqlite.pragma('wal_checkpoint(PASSIVE)');
+    } catch (err) {
+      logger.warn('maintenance', 'Periodic maintenance sweep error', { err });
+    }
+  };
+  runMaintenanceSweep();
+
   const reminderTimer = setInterval(() => {
+    runMaintenanceSweep();
     void subscriptionService.runExpiryAndTrafficReminders(bot).catch((err) => {
       logger.error('reminders', 'Periodic expiry/traffic reminder error', { err });
     });

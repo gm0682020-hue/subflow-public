@@ -81,6 +81,7 @@ export function registerWalletHandlers(bot: Bot, deps: AppServices): void {
       deps.userService.setBotState(ctx.from.id, { flow: 'topup_amount' });
       const kb = new InlineKeyboard();
       addStyledInlineButton(kb, '⬅️ بازگشت', 'wallet:topup');
+      addStyledInlineButton(kb, '❌ لغو', 'nav:cancel');
       await safeEditMessageText(
         ctx,
         `مبلغ دلخواه را به <b>${escapeHtml(currencyLabel)}</b> وارد کنید (حداقل ${formatToman(minTopup)}):`,

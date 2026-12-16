@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type Database from 'better-sqlite3';
-import { and, count, eq, inArray, ne, notInArray, sql } from 'drizzle-orm';
+import { and, count, eq, inArray, isNull, ne, notInArray, sql } from 'drizzle-orm';
 import type { AppDatabase } from '../db/index.js';
 import {
   orders,
@@ -87,6 +87,7 @@ export class MetricsService {
   getOverviewMetrics(options: { excludeAdmins?: boolean } = {}): AdminMetrics {
     const excludeAdmins = options.excludeAdmins === true;
     const adminIds = this.getActiveAdminUserIds();
+    const now = Date.now();
 
     const userCountRow = this.db.select({ total: count() }).from(users).get();
     const activeSubsRow = this.db
@@ -95,7 +96,9 @@ export class MetricsService {
       .where(
         and(
           eq(subscriptions.isTrial, 0),
+          isNull(subscriptions.supersededBySubscriptionId),
           sql`(${subscriptions.cachedStatus} IS NULL OR ${subscriptions.cachedStatus} = 'active' OR ${subscriptions.cachedStatus} = 'on_hold')`,
+          sql`(${subscriptions.cachedExpiresAt} IS NULL OR ${subscriptions.cachedExpiresAt} > ${now})`,
         ),
       )
       .get();
@@ -160,7 +163,6 @@ export class MetricsService {
       .where(and(...filteredOrderConds, eq(orders.paymentMethod, 'card_to_card')))
       .get();
 
-    const now = Date.now();
     const dayAgo = now - 86_400_000;
     const monthAgo = now - 30 * 86_400_000;
 
@@ -213,7 +215,9 @@ export class MetricsService {
       .where(
         and(
           eq(subscriptions.isTrial, 0),
+          isNull(subscriptions.supersededBySubscriptionId),
           sql`(${subscriptions.cachedStatus} IS NULL OR ${subscriptions.cachedStatus} = 'active' OR ${subscriptions.cachedStatus} = 'on_hold')`,
+          sql`(${subscriptions.cachedExpiresAt} IS NULL OR ${subscriptions.cachedExpiresAt} > ${now})`,
         ),
       )
       .groupBy(subscriptions.providerKey)
@@ -367,7 +371,9 @@ export class MetricsService {
             ? now - 30 * 86_400_000
             : 0;
     const seriesDays = window === 'today' ? 1 : window === '7d' ? 7 : window === '30d' ? 30 : 30;
-    const adminIdSet = new Set(excludeAdmins ? this.getActiveAdminUserIds() : []);
+    const activeAdminIds = this.getActiveAdminUserIds();
+    const adminIdSet = new Set(excludeAdmins ? activeAdminIds : []);
+    const allAdminIdSet = new Set(activeAdminIds);
 
     const toTehranDay = (ms: number) => new Date(ms + 210 * 60_000).toISOString().slice(0, 10);
 
@@ -394,6 +400,17 @@ export class MetricsService {
     const allReceipts = this.db.select().from(receipts).all();
     const allWalletTx = this.db.select().from(walletTransactions).all();
     const allProducts = this.db.select({ id: products.id, name: products.name }).from(products).all();
+    const allVariantCosts = this.db
+      .select({
+        id: productVariants.id,
+        isActive: productVariants.isActive,
+        costPriceToman: productVariants.costPriceToman,
+      })
+      .from(productVariants)
+      .all();
+    const zeroCostVariantsCount = allVariantCosts.filter(
+      (v) => v.isActive === 1 && Number(v.costPriceToman) <= 0,
+    ).length;
     const productNameMap = new Map(allProducts.map((p) => [p.id, p.name]));
 
     // Daily buckets
@@ -433,6 +450,8 @@ export class MetricsService {
     let bannedUsers = 0;
     let botBlockedUsers = 0;
     let totalWalletLiabilityToman = 0;
+    let adminWalletLiabilityToman = 0;
+    let allUsersWalletLiabilityToman = 0;
     const invitedByMap = new Map<number, number>();
     const userMap = new Map(allUsers.map((u) => [u.id, u]));
 
@@ -441,7 +460,12 @@ export class MetricsService {
       if (u.createdAt >= d30) newUsers30d += 1;
       if (u.isBanned === 1) bannedUsers += 1;
       if (u.botBlockedAt !== null) botBlockedUsers += 1;
-      totalWalletLiabilityToman += u.walletBalance;
+      allUsersWalletLiabilityToman += u.walletBalance;
+      const isTgAdmin = allAdminIdSet.has(u.id);
+      if (isTgAdmin) adminWalletLiabilityToman += u.walletBalance;
+      if (!(excludeAdmins && isTgAdmin)) {
+        totalWalletLiabilityToman += u.walletBalance;
+      }
       if (u.referredByUserId) {
         invitedByMap.set(u.referredByUserId, (invitedByMap.get(u.referredByUserId) ?? 0) + 1);
       }
@@ -576,14 +600,19 @@ export class MetricsService {
       if (s.isTrial === 1) {
         ps.trialSubs += 1;
       } else {
-        if (s.cachedStatus === 'active' || !s.cachedStatus) {
+        const isLocallyExpired = s.cachedExpiresAt !== null && s.cachedExpiresAt <= now;
+        if (
+          s.cachedStatus === 'expired' ||
+          (isLocallyExpired &&
+            (s.cachedStatus === 'active' || s.cachedStatus === 'on_hold' || !s.cachedStatus))
+        ) {
+          ps.expiredSubs += 1;
+        } else if (s.cachedStatus === 'active' || !s.cachedStatus) {
           ps.activeSubs += 1;
           activeSubUsersSet.add(s.userId);
         } else if (s.cachedStatus === 'on_hold') {
           ps.onHoldSubs += 1;
           activeSubUsersSet.add(s.userId);
-        } else if (s.cachedStatus === 'expired') {
-          ps.expiredSubs += 1;
         } else if (s.cachedStatus === 'limited') {
           ps.limitedSubs += 1;
         } else if (s.cachedStatus === 'disabled') {
@@ -654,6 +683,8 @@ export class MetricsService {
         botBlockedUsers,
         conversionRatePct: allUsers.length > 0 ? Math.round((payingUsersCount * 1000) / allUsers.length) / 10 : 0,
         totalWalletLiabilityToman,
+        adminWalletLiabilityToman,
+        allUsersWalletLiabilityToman,
         topSpenders,
         topReferrers,
       },
@@ -661,6 +692,7 @@ export class MetricsService {
         ordersCount: windowOrders,
         grossRevenueToman: windowRevenue,
         estimatedCostToman: windowCost,
+        zeroCostVariantsCount,
         promoDiscountsToman: windowDiscounts,
         referralCommissionsToman: windowCommissions,
         netProfitToman: windowRevenue - windowCost - windowCommissions,

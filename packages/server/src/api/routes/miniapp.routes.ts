@@ -981,5 +981,34 @@ export function createMiniAppRoutes(
     return c.json({ guides: deps.guideService.listAll() });
   });
 
+  router.get('/history', (c) => {
+    const userId = c.get('userId');
+    const orders = deps.orderService.listByUser(userId, 15).map((o) => ({
+      id: o.id,
+      orderType: o.orderType,
+      status: o.status,
+      amountToman: o.amountToman,
+      discountToman: o.discountToman,
+      paymentMethod: o.paymentMethod,
+      requestedGb: o.requestedGb,
+      requestedDays: o.requestedDays,
+      desiredUsername: o.desiredUsername,
+      createdAt: o.createdAt,
+      completedAt: o.completedAt,
+    }));
+    const receipts = deps.receiptService.listByUser(userId, 15).map((r) => ({
+      id: r.id,
+      purpose: r.purpose,
+      status: r.status,
+      amountToman: r.amountToman,
+      approvedAmountToman: r.approvedAmountToman,
+      rejectionReason: r.rejectionReason,
+      orderId: r.orderId,
+      createdAt: r.createdAt,
+      reviewedAt: r.reviewedAt,
+    }));
+    return c.json({ orders, receipts });
+  });
+
   return router;
 }
