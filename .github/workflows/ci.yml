@@ -26,10 +26,14 @@ jobs:
         run: npm ci
 
       - name: Typecheck all workspaces
-        run: npm run typecheck
+        run: |
+          npm run typecheck
+          npm run typecheck --workspace=@subflow/cf-worker
 
       - name: Build all workspaces
-        run: npm run build
+        run: |
+          npm run build
+          npm run cf:build
 
       - name: Run unit & security tests
         run: npm test

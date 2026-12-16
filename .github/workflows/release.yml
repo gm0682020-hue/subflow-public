@@ -35,7 +35,9 @@ jobs:
       - name: Typecheck & build all workspaces
         run: |
           npm run typecheck
+          npm run typecheck --workspace=@subflow/cf-worker
           npm run build
+          npm run cf:build
           npm test
 
       - name: Validate scripts, CSP hashes & bundle hygiene

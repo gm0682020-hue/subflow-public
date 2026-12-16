@@ -52,6 +52,8 @@ if [ "${BRANCH}" = "HEAD" ] || [ -z "${BRANCH}" ]; then
   BRANCH="main"
 fi
 
+git checkout -- package-lock.json 2>/dev/null || true
+
 if [ -n "$(git status --porcelain --untracked-files=no 2>/dev/null || true)" ]; then
   write_status "failed" "فایل‌های سورس روی سرور تغییر دستی دارند؛ ابتدا وضعیت git را بررسی کنید."
   exit 1

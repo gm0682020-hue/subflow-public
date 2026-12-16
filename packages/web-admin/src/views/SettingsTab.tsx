@@ -114,6 +114,15 @@ export function SettingsTab(props: {
       void adminApi.getTelegramStatus().then(setTgStatus).catch(() => {});
     }
   }, [subtab]);
+
+  useEffect(() => {
+    const st = props.updateStatus?.updateState;
+    if (st !== 'queued' && st !== 'running') return;
+    const timer = window.setInterval(() => {
+      void props.onRefreshUpdates?.(false).catch(() => {});
+    }, 4000);
+    return () => window.clearInterval(timer);
+  }, [props.updateStatus?.updateState]);
   const [cardForm, setCardForm] = useState({
     editId: 0,
     label: '',
@@ -678,7 +687,15 @@ export function SettingsTab(props: {
                 </div>
               </div>
               {props.updateStatus.updateMessage && (
-                <div class={`badge ${props.updateStatus.updateState === 'failed' ? 'badge-err' : 'badge-warn'}`}>
+                <div
+                  class={`badge ${
+                    props.updateStatus.updateState === 'failed'
+                      ? 'badge-err'
+                      : props.updateStatus.updateState === 'completed'
+                        ? 'badge-ok'
+                        : 'badge-warn'
+                  }`}
+                >
                   {props.updateStatus.updateMessage}
                 </div>
               )}
@@ -710,7 +727,11 @@ export function SettingsTab(props: {
                   <button
                     type="button"
                     class="btn btn-primary"
-                    disabled={props.busyKey !== null || props.updateStatus.updateState === 'running'}
+                    disabled={
+                      props.busyKey !== null ||
+                      props.updateStatus.updateState === 'running' ||
+                      props.updateStatus.updateState === 'queued'
+                    }
                     onClick={() =>
                       void props.onRunAction('apply-update', async () => {
                         return props.onTriggerUpdate ? await props.onTriggerUpdate() : undefined;
