@@ -45,7 +45,11 @@
     "scan": "bash infra/scripts/scan-secrets-and-bundles.sh",
     "db:generate": "npm run db:generate --workspace=@subflow/server",
     "db:migrate": "npm run db:migrate --workspace=@subflow/server",
-    "db:seed": "npm run db:seed --workspace=@subflow/server"
+    "db:seed": "npm run db:seed --workspace=@subflow/server",
+    "cf:build": "npm run build --workspace=@subflow/web-miniapp && npm run build --workspace=@subflow/web-admin && npm run build --workspace=@subflow/cf-worker",
+    "cf:deploy": "node infra/cloudflare/scripts/deploy-cloudflare.mjs",
+    "cf:db:to-d1": "node infra/cloudflare/scripts/sqlite-to-d1.mjs",
+    "cf:db:from-d1": "node infra/cloudflare/scripts/d1-to-sqlite.mjs"
   },
   "engines": {
     "node": ">=22.0.0"

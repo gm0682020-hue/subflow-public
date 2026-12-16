@@ -2,7 +2,7 @@ import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import type { AppDatabase } from '../db/index.js';
 import { auditLogs, settings } from '../db/schema.js';
-import { DEFAULT_SETTINGS } from '../db/seed.js';
+import { DEFAULT_SETTINGS } from '../db/default-settings.js';
 import { solidlayerPlanParamsSchema } from '../providers/solidlayer/schemas.js';
 import { pasargadProviderConfigSchema } from '../providers/pasargad/schemas.js';
 

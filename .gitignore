@@ -74,6 +74,7 @@ target/
 
 # Build Outputs
 dist/
+dist-assets/
 build/
 out/
 .next/

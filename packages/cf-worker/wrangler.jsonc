@@ -1,0 +1,39 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "subflow-panel",
+  "main": "dist/worker.js",
+  "compatibility_date": "2026-12-16",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1,
+      "invocation_logs": true
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 1
+    }
+  },
+  "assets": {
+    "directory": "./dist-assets",
+    "binding": "ASSETS",
+    "run_worker_first": ["/*", "!/assets/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "subflow-db",
+      "database_id": "7c93fece-782d-4095-9a87-57d0dcc5f001"
+    }
+  ],
+  "vars": {
+    "APP_NAME": "SubFlow",
+    "APP_TITLE": "پنل مدیریت SubFlow",
+    "DEFAULT_LOCALE": "fa-IR",
+    "NODE_ENV": "production",
+    "MINIAPP_CSP_STYLE_HASH": "'sha256-xy6+D8q7uZc/d00IXc8EiFXh2VYQvTtOXb+cCgCRQL0='"
+  }
+}
