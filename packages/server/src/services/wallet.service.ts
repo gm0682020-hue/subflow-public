@@ -9,7 +9,7 @@ import { runImmediateTx } from '../db/tx.js';
 export type WalletTxCategory = 'all' | 'deposits' | 'in_app';
 
 const DEPOSIT_TX_TYPES: WalletTxType[] = ['receipt_topup', 'admin_credit', 'referral_commission'];
-const IN_APP_TX_TYPES: WalletTxType[] = ['order_debit', 'order_refund', 'admin_debit'];
+const IN_APP_TX_TYPES: WalletTxType[] = ['order_debit', 'order_refund', 'admin_debit', 'fraud_clawback'];
 
 export type { WalletTxType };
 
@@ -150,6 +150,7 @@ export class WalletService {
         totalTopupsToman: sql<number>`COALESCE(SUM(CASE WHEN ${walletTransactions.type} = 'receipt_topup' THEN ${walletTransactions.amountToman} ELSE 0 END), 0)`,
         totalCommissionsToman: sql<number>`COALESCE(SUM(CASE WHEN ${walletTransactions.type} = 'referral_commission' THEN ${walletTransactions.amountToman} ELSE 0 END), 0)`,
         totalRefundsToman: sql<number>`COALESCE(SUM(CASE WHEN ${walletTransactions.type} = 'order_refund' THEN ${walletTransactions.amountToman} ELSE 0 END), 0)`,
+        totalClawbacksToman: sql<number>`COALESCE(SUM(CASE WHEN ${walletTransactions.type} = 'fraud_clawback' THEN ABS(${walletTransactions.amountToman}) ELSE 0 END), 0)`,
       })
       .from(walletTransactions)
       .leftJoin(users, eq(walletTransactions.userId, users.id))
@@ -169,6 +170,7 @@ export class WalletService {
         totalTopupsToman: Number(agg?.totalTopupsToman ?? 0),
         totalCommissionsToman: Number(agg?.totalCommissionsToman ?? 0),
         totalRefundsToman: Number(agg?.totalRefundsToman ?? 0),
+        totalClawbacksToman: Number(agg?.totalClawbacksToman ?? 0),
         netFlowToman: Number(agg?.totalCreditsToman ?? 0) - Number(agg?.totalDebitsToman ?? 0),
         byType: byTypeRows.map((b) => ({
           type: b.type,

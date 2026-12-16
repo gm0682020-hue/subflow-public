@@ -15,6 +15,7 @@ interface ProductFormState {
   description: string;
   prePurchaseMessageFa: string;
   deliveryMessageFa: string;
+  allowInstantDelivery: boolean;
   providerKey: string;
   pricingMode: 'fixed_variants' | 'custom_builder' | 'both';
   minDays: string;
@@ -48,6 +49,7 @@ function emptyProductForm(defaultProviderKey: string): ProductFormState {
     description: '',
     prePurchaseMessageFa: '',
     deliveryMessageFa: '',
+    allowInstantDelivery: true,
     providerKey: defaultProviderKey,
     pricingMode: 'both',
     minDays: '1',
@@ -194,6 +196,7 @@ export function CatalogTab(props: {
       description: p.description,
       prePurchaseMessageFa: p.prePurchaseMessageFa ?? '',
       deliveryMessageFa: p.deliveryMessageFa ?? '',
+      allowInstantDelivery: p.allowInstantDelivery !== false,
       providerKey: p.providerKey,
       pricingMode: p.pricingMode,
       minDays: String(p.minDays),
@@ -415,6 +418,9 @@ export function CatalogTab(props: {
                 <span class={`badge ${p.isActive ? 'badge-ok' : 'badge-warn'}`}>
                   {p.isActive ? uiCopy.common.active : uiCopy.common.inactive}
                 </span>
+                {p.allowInstantDelivery !== false && (
+                  <span class="badge badge-info">{uiCopy.receipts.instantBadge}</span>
+                )}
                 <span class="badge">
                   {p.pricingMode === 'fixed_variants'
                     ? uiCopy.catalog.pricingFixed
@@ -539,7 +545,14 @@ export function CatalogTab(props: {
                         <td class="num">{`${fmtNum(v.trafficGb, loc)} ${uiCopy.catalog.gbUnit}`}</td>
                         <td class="num">{`${fmtNum(v.durationDays, loc)} ${uiCopy.catalog.dayUnit}`}</td>
                         <td class="num">{`${fmtNum(v.priceToman, loc)} ${uiCopy.toman}`}</td>
-                        <td class="num">{`${fmtNum(v.costPriceToman ?? 0, loc)} ${uiCopy.toman}`}</td>
+                        <td class="num">
+                          <div class="row-wrap">
+                            <span>{`${fmtNum(v.costPriceToman ?? 0, loc)} ${uiCopy.toman}`}</span>
+                            {(v.costPriceToman ?? 0) <= 0 && (
+                              <span class="badge badge-warn">{uiCopy.catalog.zeroCostWarningBadge}</span>
+                            )}
+                          </div>
+                        </td>
                         <td>
                           <span class={`badge ${v.isActive ? 'badge-ok' : 'badge-warn'}`}>
                             {v.isActive ? uiCopy.common.active : uiCopy.common.inactive}
@@ -553,6 +566,34 @@ export function CatalogTab(props: {
                               onClick={() => openEditVariant(p, v)}
                             >
                               {uiCopy.catalog.edit}
+                            </button>
+                            <button
+                              type="button"
+                              class="btn btn-sm"
+                              onClick={() => {
+                                const up = v.upstreamParams ?? {};
+                                const ids = Array.isArray(up.services)
+                                  ? up.services
+                                  : Array.isArray(up.group_ids)
+                                    ? up.group_ids
+                                    : Array.isArray(up.inbound_ids)
+                                      ? up.inbound_ids
+                                      : [];
+                                setVarForm({
+                                  editId: 0,
+                                  productId: p.id,
+                                  name: `${v.name} (2)`,
+                                  trafficGb: String(v.trafficGb),
+                                  durationDays: String(v.durationDays),
+                                  priceToman: String(v.priceToman),
+                                  costPriceToman: String(v.costPriceToman ?? 0),
+                                  isActive: true,
+                                  idsRaw: ids.map(String).join(','),
+                                });
+                                setVarModalOpen(true);
+                              }}
+                            >
+                              {uiCopy.catalog.duplicateVariantBtn}
                             </button>
                             <button
                               type="button"
@@ -1014,6 +1055,16 @@ export function CatalogTab(props: {
               <span>{uiCopy.catalog.allowCustomUsername}</span>
               <HelpTip text={uiCopy.tooltips.allowCustomUsername} />
             </label>
+            <label class="checkbox-row">
+              <input
+                type="checkbox"
+                checked={prodForm.allowInstantDelivery}
+                onChange={(e) =>
+                  setProdForm({ ...prodForm, allowInstantDelivery: (e.target as HTMLInputElement).checked })
+                }
+              />
+              <span>{uiCopy.catalog.allowInstantDeliveryLabel}</span>
+            </label>
           </div>
 
           <div class="stack-xs">
@@ -1173,6 +1224,7 @@ export function CatalogTab(props: {
                       description: prodForm.description.trim(),
                       prePurchaseMessageFa: prodForm.prePurchaseMessageFa.trim() || null,
                       deliveryMessageFa: prodForm.deliveryMessageFa.trim() || null,
+                      allowInstantDelivery: prodForm.allowInstantDelivery,
                       providerKey: activeProviderKey,
                       pricingMode: prodForm.pricingMode,
                       minDays: Number(normalizeDigitsInput(prodForm.minDays)) || 1,

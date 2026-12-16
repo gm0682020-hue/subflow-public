@@ -4,7 +4,7 @@ import { count } from 'drizzle-orm';
 import { hashPassword } from '../core/security/crypto.js';
 import { loadDotEnvIfPresent } from '../config/env.js';
 import { openDatabase, type AppDatabase } from './index.js';
-import { adminUsers, settings } from './schema.js';
+import { bankCards, adminUsers, settings } from './schema.js';
 
 export function scrubEnvKeysIfWritable(envFilePath: string | undefined, keys: string[]): void {
   if (!envFilePath || keys.length === 0 || !fs.existsSync(envFilePath)) return;
@@ -46,6 +46,16 @@ export interface SeedOptions {
   appTitle?: string;
   usernamePrefix?: string;
   defaultLocale?: string;
+  initialCard?: {
+    number?: string;
+    holder?: string;
+    label?: string;
+  };
+}
+
+export function hasAnyAdminUser(db: AppDatabase): boolean {
+  const row = db.select({ total: count() }).from(adminUsers).get();
+  return (row?.total ?? 0) > 0;
 }
 
 export { hashPassword };
@@ -57,6 +67,18 @@ export const DEFAULT_SETTINGS: Record<string, unknown> = {
   faq_items: [],
   referral_enabled: true,
   referral_commission_percent: 20,
+  referral_show_pending_notice: true,
+  payment_card_to_card_enabled: true,
+  payment_wallet_enabled: true,
+  instant_delivery_enabled: true,
+  instant_delivery_renew_enabled: true,
+  instant_delivery_wallet_topup_enabled: false,
+  instant_delivery_max_pending_per_user: 2,
+  instant_delivery_max_amount_toman: 0,
+  instant_delivery_block_duplicates: true,
+  instant_delivery_auto_restrict_on_reject: true,
+  forced_join_enabled: false,
+  reminders_low_hours: 24,
   brand_name: 'SubFlow',
   brand_title: 'پنل مدیریت SubFlow',
   miniapp_hero_subtitle: '',
@@ -115,6 +137,10 @@ export const DEFAULT_SETTINGS: Record<string, unknown> = {
     order_processing_message: '⏳ سفارش #{orderId} ثبت شد. در حال ساخت و تحویل اشتراک...',
     delivery_multiplier_note:
       '⚠️ توجه: در صورت وجود سرورهای دارای علامت ضریب (مثل x{multiplier}) در لیست، مصرف آن سرورها حدود {percent}٪ بیشتر و بقیه سرورها با نرخ عادی (x1) محاسبه می‌شود؛ نام و لیست سرورها ممکن است توسط پنل به‌روزرسانی شوند.',
+    instant_delivery_notice:
+      '⚡ سرویس شما برای جلوگیری از معطلی به‌صورت موقت فعال و تحویل شد. رسید شما در صف بررسی ادمین است و در صورت عدم تطابق، سرویس غیرفعال خواهد شد.',
+    receipt_soft_rejected_notice:
+      '⚠️ رسید #{receiptId} در بررسی ادمین تایید نشد و برای پیگیری دستی ثبت شد. لطفاً در صورت نیاز با پشتیبانی تماس بگیرید.',
   },
   bot_button_emoji_ids: {},
   happ_apps: {
@@ -227,6 +253,45 @@ export function seedDatabase(db: AppDatabase, opts: SeedOptions = {}): void {
         createdAt: now,
       })
       .run();
+  }
+
+  const cardNum = opts.initialCard?.number?.replace(/\s+/g, '').trim() ?? '';
+  const cardHolder = opts.initialCard?.holder?.trim() ?? '';
+  if (cardNum && cardHolder) {
+    const cardsCountRow = db.select({ total: count() }).from(bankCards).get();
+    if ((cardsCountRow?.total ?? 0) === 0) {
+      const inserted = db
+        .insert(bankCards)
+        .values({
+          label: opts.initialCard?.label?.trim() || 'کارت اصلی',
+          cardNumber: cardNum,
+          cardHolder,
+          dailyCapToman: 0,
+          isActive: 1,
+          sortOrder: 0,
+          lastAssignedAt: 0,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .returning()
+        .get();
+      if (inserted) {
+        const cardSettings: Record<string, unknown> = {
+          payment_card_number: cardNum,
+          payment_card_holder: cardHolder,
+          active_card_id: inserted.id,
+        };
+        for (const [k, v] of Object.entries(cardSettings)) {
+          db.insert(settings)
+            .values({ key: k, valueJson: JSON.stringify(v), updatedAt: now, updatedBy: null })
+            .onConflictDoUpdate({
+              target: settings.key,
+              set: { valueJson: JSON.stringify(v), updatedAt: now, updatedBy: null },
+            })
+            .run();
+        }
+      }
+    }
   }
 }
 

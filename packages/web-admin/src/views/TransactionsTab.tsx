@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { adminApi, type AdminTransactionRow, type AdminUiCopy } from '../api/client.js';
 import { SvgProgressBar } from '../components/Charts.js';
-import { Field, fmtNum, fmtTime, normalizeDigitsInput } from '../components/Field.js';
+import { Field, fmtNum, fmtTime, normalizeDigitsInput, UserLink } from '../components/Field.js';
 import { Modal } from '../components/Modal.js';
 
 function dateInputToTehranMs(dateStr: string, endOfDay: boolean): number | undefined {
@@ -41,6 +41,7 @@ export function TransactionsTab(props: {
     totalTopupsToman: number;
     totalCommissionsToman: number;
     totalRefundsToman: number;
+    totalClawbacksToman?: number;
     netFlowToman: number;
     byType?: Array<{
       type: string;
@@ -55,11 +56,15 @@ export function TransactionsTab(props: {
     totalTopupsToman: 0,
     totalCommissionsToman: 0,
     totalRefundsToman: 0,
+    totalClawbacksToman: 0,
     netFlowToman: 0,
     byType: [],
   });
   const [loading, setLoading] = useState(false);
   const [selectedTx, setSelectedTx] = useState<AdminTransactionRow | null>(null);
+  const [quickUid, setQuickUid] = useState('');
+  const [quickDelta, setQuickDelta] = useState('');
+  const [quickReason, setQuickReason] = useState('');
 
   const load = async (append = false) => {
     setLoading(true);
@@ -99,7 +104,7 @@ export function TransactionsTab(props: {
       return k === 'receipt_topup' || k === 'admin_credit' || k === 'referral_commission';
     }
     if (category === 'in_app') {
-      return k === 'order_debit' || k === 'order_refund' || k === 'admin_debit';
+      return k === 'order_debit' || k === 'order_refund' || k === 'admin_debit' || k === 'fraud_clawback';
     }
     return true;
   });
@@ -196,8 +201,66 @@ export function TransactionsTab(props: {
           <strong>{`${fmtNum(summary.totalRefundsToman, loc)} ${uiCopy.toman}`}</strong>
         </div>
         <div class="kpi">
+          <span class="muted">{uiCopy.transactions.totalClawbacks}</span>
+          <strong class="num">{`${fmtNum(summary.totalClawbacksToman ?? 0, loc)} ${uiCopy.toman}`}</strong>
+        </div>
+        <div class="kpi">
           <span class="muted">{uiCopy.transactions.netFlow}</span>
           <strong>{`${fmtNum(summary.netFlowToman, loc)} ${uiCopy.toman}`}</strong>
+        </div>
+      </div>
+
+      <div class="card stack-sm">
+        <strong>{uiCopy.transactions.quickAdjustTitle}</strong>
+        <div class="row-inline">
+          <input
+            type="text"
+            class="input max-w-240 num"
+            dir="ltr"
+            placeholder={uiCopy.transactions.userIdLabel}
+            value={quickUid}
+            onInput={(e) => setQuickUid(normalizeDigitsInput((e.target as HTMLInputElement).value))}
+          />
+          <input
+            type="text"
+            class="input max-w-240 num"
+            dir="ltr"
+            placeholder="+100000 / -50000"
+            value={quickDelta}
+            onInput={(e) => setQuickDelta(normalizeDigitsInput((e.target as HTMLInputElement).value))}
+          />
+          <input
+            type="text"
+            class="input"
+            placeholder={uiCopy.users.reason}
+            value={quickReason}
+            onInput={(e) => setQuickReason((e.target as HTMLInputElement).value)}
+          />
+          <button
+            type="button"
+            class="btn btn-primary"
+            disabled={loading}
+            onClick={async () => {
+              const uid = Number(quickUid.trim());
+              const delta = Number(quickDelta.trim());
+              if (!Number.isInteger(uid) || uid <= 0 || !Number.isInteger(delta) || delta === 0) return;
+              setLoading(true);
+              try {
+                await adminApi.adjustWallet(uid, delta, quickReason.trim() || undefined);
+                setQuickUid('');
+                setQuickDelta('');
+                setQuickReason('');
+                props.setFeedback(uiCopy.statusFeedback.savedOk);
+                await load(false);
+              } catch (err) {
+                props.setFeedback(err instanceof Error ? err.message : 'Error', true);
+              } finally {
+                setLoading(false);
+              }
+            }}
+          >
+            {uiCopy.users.apply}
+          </button>
         </div>
       </div>
 
@@ -351,13 +414,12 @@ export function TransactionsTab(props: {
                     </button>
                   </td>
                   <td>
-                    <button
-                      type="button"
-                      class="btn btn-sm"
-                      onClick={() => props.onOpenUser(tx.userId)}
-                    >
-                      <bdi dir="ltr">{tx.username ? `@${tx.username}` : String(tx.userId)}</bdi>
-                    </button>
+                    <UserLink
+                      userId={tx.userId}
+                      username={tx.username}
+                      firstName={tx.firstName}
+                      onOpen={props.onOpenUser}
+                    />
                   </td>
                   <td>{uiCopy.transactions.types[tx.type] ?? tx.type}</td>
                   <td>

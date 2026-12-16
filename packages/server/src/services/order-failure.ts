@@ -9,6 +9,7 @@ export type OrderFailureSource =
   | 'miniapp_wallet'
   | 'telegram_receipt'
   | 'web_receipt'
+  | 'instant_delivery'
   | 'assurance'
   | 'admin_retry';
 

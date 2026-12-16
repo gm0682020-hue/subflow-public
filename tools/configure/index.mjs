@@ -281,7 +281,6 @@ async function main() {
       merged.set('PORT', TARGET_PORT);
     }
     merged.delete('BOT_NAME');
-    merged.delete('MCP_SERVERS_JSON');
   };
 
   if (NON_INTERACTIVE || DEFER_WEB) {

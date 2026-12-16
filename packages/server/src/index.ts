@@ -18,7 +18,7 @@ import { logger, setSystemLogSink } from './core/logging/logger.js';
 import { randomHexToken } from './core/security/crypto.js';
 import { openDatabase } from './db/index.js';
 import { runMigrations } from './db/migrate.js';
-import { scrubEnvKeysIfWritable, seedDatabase } from './db/seed.js';
+import { hasAnyAdminUser, scrubEnvKeysIfWritable, seedDatabase } from './db/seed.js';
 import { ProviderRegistry } from './providers/registry.js';
 import { AppDeliveryService } from './services/app-delivery.service.js';
 import { AssuranceService } from './services/assurance.service.js';
@@ -34,6 +34,7 @@ import { CatalogService } from './services/catalog.service.js';
 import { ChannelService } from './services/channel.service.js';
 import { CopyService } from './services/copy.service.js';
 import { GuideService } from './services/guide.service.js';
+import { InstantDeliveryService } from './services/instant-delivery.service.js';
 import { MetricsService } from './services/metrics.service.js';
 import { MonitoringService } from './services/monitoring.service.js';
 import { NotifierService } from './services/notifier.service.js';
@@ -246,6 +247,18 @@ function buildRuntimeApp(
     receiptService,
     notifierService,
   );
+  const instantDeliveryService = new InstantDeliveryService(
+    conn.sqlite,
+    conn.db,
+    registry,
+    settingsService,
+    receiptService,
+    walletService,
+    orderService,
+    provisioningService,
+    subscriptionService,
+    notifierService,
+  );
 
   const recoveredCount = orderService.recoverStuckOrders(60_000);
   if (recoveredCount > 0) {
@@ -307,6 +320,7 @@ function buildRuntimeApp(
     walletService,
     receiptService,
     receiptArchiveService,
+    instantDeliveryService,
     orderService,
     provisioningService,
     assuranceService,
@@ -397,6 +411,26 @@ function main(): void {
 
   const unlockSetup = process.argv.includes('--unlock-setup');
   const configured = isAppConfigured(process.env);
+  let missingAdminInExistingDb = false;
+  if (configured && !unlockSetup) {
+    const candidateEnv = loadEnv(process.env);
+    if (
+      candidateEnv.DATABASE_PATH !== ':memory:' &&
+      fs.existsSync(candidateEnv.DATABASE_PATH) &&
+      !candidateEnv.BOOTSTRAP_ADMIN_PASSWORD
+    ) {
+      try {
+        const probeConn = openDatabase(candidateEnv.DATABASE_PATH);
+        try {
+          missingAdminInExistingDb = !hasAnyAdminUser(probeConn.db);
+        } finally {
+          probeConn.close();
+        }
+      } catch {
+        // Ignore if database has not been migrated yet
+      }
+    }
+  }
 
   let activeFetch: (req: Request) => Response | Promise<Response>;
   let closeRuntime: (() => void) | null = null;
@@ -439,7 +473,7 @@ function main(): void {
     return scheduleDatabaseSwap;
   };
 
-  if (configured && !unlockSetup) {
+  if (configured && !unlockSetup && !missingAdminInExistingDb) {
     const env = loadEnv(process.env);
     const runtime = buildRuntimeApp(env, envFilePath, {
       scheduleDatabaseSwap: makeDatabaseSwapScheduler(env),
@@ -481,7 +515,7 @@ function main(): void {
       envFilePath,
       lockFilePath,
       tokenFilePath,
-      tokenTtlMs: 15 * 60_000,
+      tokenTtlMs: 60 * 60_000,
       initialLocked: false,
       panelDomain: setupEnv.PANEL_DOMAIN,
       publicUrl: setupEnv.PUBLIC_URL,
@@ -511,11 +545,11 @@ function main(): void {
     const setupUrl = setupEnv.PANEL_DOMAIN ? `https://${setupEnv.PANEL_DOMAIN}/setup` : `${displayBase}/setup`;
     if (setupEnv.NODE_ENV === 'production') {
       process.stdout.write(
-        `\n[Setup Mode] Initial configuration required.\n  Open: ${setupUrl}\n  One-time token (15m TTL) stored in: ${tokenFilePath}\n\n`,
+        `\n[Setup Mode] Initial configuration required.\n  Open: ${setupUrl}\n  One-time token (60m TTL) stored in: ${tokenFilePath}\n\n`,
       );
     } else {
       process.stdout.write(
-        `\n[Setup Mode] Initial configuration required.\n  Open: ${setupUrl}\n  Bootstrap Token (15m TTL): ${bootstrapToken}\n\n`,
+        `\n[Setup Mode] Initial configuration required.\n  Open: ${setupUrl}\n  Bootstrap Token (60m TTL): ${bootstrapToken}\n\n`,
       );
     }
     logger.info('boot', 'Server started in Setup Mode (/setup active, awaiting POST bootstrap token)', {

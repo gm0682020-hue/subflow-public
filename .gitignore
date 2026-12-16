@@ -32,9 +32,14 @@ uploads/
 *.sqlite*
 receipts/
 
-# Local sensitive notes (never commit)
+# Local sensitive notes & tool state (never commit)
 *vps*.md
 *credentials*.md
+*.local.md
+.gemini/
+.claude/
+.cursor/
+.agent*/
 
 # Cloudflare / Wrangler local state
 .wrangler/

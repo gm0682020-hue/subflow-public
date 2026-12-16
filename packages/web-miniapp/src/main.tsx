@@ -1,4 +1,8 @@
 import { render } from 'preact';
+import '@fontsource/vazirmatn/400.css';
+import '@fontsource/vazirmatn/500.css';
+import '@fontsource/vazirmatn/600.css';
+import '@fontsource/vazirmatn/700.css';
 import './styles/tokens.css';
 import './styles/base.css';
 import { miniappApi, setMemoryToken } from './api/client.js';

@@ -16,6 +16,7 @@ export type OrderStatus =
 
 export type ReceiptPurpose = 'wallet_topup' | 'order_payment';
 export type ReceiptStatus = 'pending' | 'approved' | 'rejected';
+export type ReceiptEnforcementStatus = 'none' | 'auto_revoked' | 'manual_pending' | 'manual_resolved';
 
 export type WalletTxType =
   | 'receipt_topup'
@@ -23,6 +24,7 @@ export type WalletTxType =
   | 'order_refund'
   | 'admin_credit'
   | 'admin_debit'
-  | 'referral_commission';
+  | 'referral_commission'
+  | 'fraud_clawback';
 
 export type SubscriptionStatus = 'active' | 'expired' | 'limited' | 'disabled' | 'on_hold';

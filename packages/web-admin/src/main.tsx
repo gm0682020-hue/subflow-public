@@ -1,5 +1,9 @@
 import { render } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
+import '@fontsource/vazirmatn/400.css';
+import '@fontsource/vazirmatn/500.css';
+import '@fontsource/vazirmatn/600.css';
+import '@fontsource/vazirmatn/700.css';
 import './styles/tokens.css';
 import './styles/base.css';
 import { adminApi, applyDocumentLocale, setMemoryCsrfToken, type AdminUiCopy } from './api/client.js';

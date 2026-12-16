@@ -192,7 +192,10 @@ export async function processReceiptPhotoSubmission(
         cardHolderSnapshot: state.cardHolderSnapshot ?? null,
       });
       deps.userService.setBotState(ctx.from.id, null);
-      const summary = `✅ رسید شارژ کیف پول به مبلغ ${formatToman(state.amountToman)} تومان ثبت شد (شماره رسید: #${receipt.id}).\nپس از بررسی ادمین به موجودی شما اضافه می‌شود.`;
+      const instantTopup = deps.instantDeliveryService?.tryProvisionTopupImmediately(receipt.id);
+      const summary = instantTopup?.credited
+        ? `⚡ رسید شارژ کیف پول به مبلغ ${formatToman(state.amountToman)} تومان ثبت و اعتبار موقت در کیف پول شما اعمال شد (شماره رسید: #${receipt.id}).\nرسید شما در صف بررسی نهایی ادمین است.`
+        : `✅ رسید شارژ کیف پول به مبلغ ${formatToman(state.amountToman)} تومان ثبت شد (شماره رسید: #${receipt.id}).\nپس از بررسی ادمین به موجودی شما اضافه می‌شود.`;
       try {
         await ctx.replyWithPhoto(fileId, { caption: summary });
       } catch {
@@ -223,7 +226,14 @@ export async function processReceiptPhotoSubmission(
       idempotencyKey: `bot-rcpt:${ctx.from.id}:${crypto.randomUUID()}`,
     });
     deps.userService.setBotState(ctx.from.id, null);
-    const summary = `✅ رسید سفارش #${order.id} ثبت شد (شماره رسید: #${receipt.id}).\nپس از تایید ادمین، اشتراک به صورت خودکار فعال و ارسال می‌شود.`;
+    const instantRes = await deps.instantDeliveryService?.tryProvisionOrderImmediately({
+      orderId: order.id,
+      receiptId: receipt.id,
+      notifyUser: true,
+    });
+    const summary = instantRes?.provisioned
+      ? `⚡ رسید سفارش #${order.id} ثبت شد (شماره رسید: #${receipt.id}) و تحویل آنی موقت انجام شد.\nرسید در صف بررسی ادمین قرار گرفت.`
+      : `✅ رسید سفارش #${order.id} ثبت شد (شماره رسید: #${receipt.id}).\nپس از تایید ادمین، اشتراک به صورت خودکار فعال و ارسال می‌شود.`;
     try {
       await ctx.replyWithPhoto(fileId, { caption: summary });
     } catch {

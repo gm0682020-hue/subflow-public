@@ -37,6 +37,7 @@ Options:
   --setup-web               Defer initial setup to the secure /setup Web UI
   --non-interactive         Accept safe defaults without prompting (enables /setup if unconfigured)
   --upgrade                 Pull latest changes, take SQLite backup, rebuild, migrate, and restart
+  --sync-domains            Regenerate Nginx vhosts/TLS & Telegram webhook from .env (fast)
   --uninstall               Disable systemd units & timers cleanly (preserves DB and .env)
   --doctor                  Run comprehensive diagnostics
   --unlock-setup            Temporarily re-open the /setup UI on the configured instance
@@ -83,6 +84,9 @@ while [ "$#" -gt 0 ]; do
       ;;
     --upgrade)
       ACTION="upgrade"
+      ;;
+    --sync-domains)
+      ACTION="sync-domains"
       ;;
     --uninstall)
       ACTION="uninstall"
@@ -790,6 +794,45 @@ configure_nginx_vhosts() {
 
   if [ "${has_external_default_server}" -eq 0 ]; then
     render_nginx_file "infra/nginx/99-subflow-catchall.conf" "/etc/nginx/conf.d/99-subflow-catchall.conf"
+    if [ "${panel_dom}" = "panel.example.com" ]; then
+      cat >"/etc/nginx/conf.d/99-subflow-catchall.conf" <<EOF
+# Temporary setup bootstrap listener (replaced with 444 catch-all once real domains are synced)
+server {
+    listen 80 default_server;
+    listen [::]:80 default_server;
+    listen ${https_port} ssl http2 default_server;
+    listen [::]:${https_port} ssl http2 default_server;
+    server_name _;
+
+    ssl_certificate ${TLS_CERT};
+    ssl_certificate_key ${TLS_KEY};
+
+    location ^~ /setup {
+        proxy_pass http://subflow_backend;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+
+    location ^~ /api/setup {
+        proxy_pass http://subflow_backend;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+
+    location / {
+        return 444;
+    }
+}
+EOF
+    fi
     if [ -L /etc/nginx/sites-enabled/default ] || [ -f /etc/nginx/sites-enabled/default ]; then
       if grep -qiE 'Welcome to nginx|/var/www/html' /etc/nginx/sites-enabled/default 2>/dev/null \
         && ! grep -qiE 'pasargad|marzban|x-ui|3x-ui|proxy_pass' /etc/nginx/sites-enabled/default 2>/dev/null; then
@@ -808,6 +851,32 @@ configure_nginx_vhosts() {
     log "WARN: nginx -t reported an issue. Check /etc/nginx/conf.d/ and TLS paths."
   fi
 }
+
+# Fast domain/Nginx/webhook synchronization mode
+if [ "${ACTION}" = "sync-domains" ]; then
+  [ -d "${APP_DIR}" ] && cd "${APP_DIR}"
+  if [ "${MODE}" != "vps" ] || [ "$(id -u)" -ne 0 ]; then
+    echo "Run --sync-domains as root/sudo on VPS." >&2
+    exit 1
+  fi
+  if [ ! -f "${ENV_FILE}" ]; then
+    echo "Missing ${ENV_FILE}" >&2
+    exit 1
+  fi
+  CONF_ROOT_DOMAIN="$(read_env_key ROOT_DOMAIN example.com)"
+  CONF_MINI_DOMAIN="$(read_env_key MINIAPP_DOMAIN "app.${CONF_ROOT_DOMAIN}")"
+  CONF_PANEL_DOMAIN="$(read_env_key PANEL_DOMAIN "panel.${CONF_ROOT_DOMAIN}")"
+  CONF_PORT="$(read_env_key PORT 3000)"
+  CONF_BOT_TOKEN="$(read_env_key TELEGRAM_BOT_TOKEN "")"
+  configure_nginx_vhosts "${CONF_ROOT_DOMAIN}" "${CONF_MINI_DOMAIN}" "${CONF_PANEL_DOMAIN}" "${CONF_PORT}"
+  ENV_FILE="${ENV_FILE}" bash infra/scripts/sync-cloudflare-ips.sh >/dev/null 2>&1 || true
+  if [ -n "${CONF_BOT_TOKEN}" ] && [[ "${CONF_BOT_TOKEN}" != PENDING_* ]] && [ "${CONF_MINI_DOMAIN}" != "app.example.com" ]; then
+    ENV_FILE="${ENV_FILE}" bash infra/scripts/register-webhook.sh || true
+  fi
+  systemctl restart subflow.service >/dev/null 2>&1 || true
+  log "Domain Nginx config and webhook synced for ${CONF_MINI_DOMAIN} & ${CONF_PANEL_DOMAIN}."
+  exit 0
+fi
 
 # Fresh install / upgrade flow
 log "[1/8] Checking Linux OS prerequisites & APT packages..."
@@ -853,7 +922,10 @@ if [ "${ACTION}" = "install" ]; then
     fi
   fi
 
-  if [ "${NON_INTERACTIVE}" -eq 1 ] || [ "${ONBOARD_MODE}" = "web" ]; then
+  if [ "${NON_INTERACTIVE}" -eq 1 ] || [ "${ONBOARD_MODE}" = "web" ] || { [ ! -t 0 ] && [ ! -r /dev/tty ]; }; then
+    if [ ! -t 0 ] && [ ! -r /dev/tty ] && [ "${ONBOARD_MODE}" != "web" ] && [ "${NON_INTERACTIVE}" -eq 0 ]; then
+      log "No interactive TTY detected; switching automatically to secure Web /setup onboarding."
+    fi
     if [ "${DRY_RUN}" -eq 1 ]; then
       echo "[dry-run] node tools/configure/index.mjs -- --non-interactive --defer-web --mode ${MODE} --port ${FREE_BACKEND_PORT} --target-env ${ENV_FILE}"
     elif [ ! -f "${ENV_FILE}" ]; then
@@ -862,10 +934,8 @@ if [ "${ACTION}" = "install" ]; then
   else
     if [ "${DRY_RUN}" -eq 1 ]; then
       echo "[dry-run] node tools/configure/index.mjs -- --mode ${MODE} --port ${FREE_BACKEND_PORT} --target-env ${ENV_FILE}"
-    elif [ -r /dev/tty ]; then
-      node tools/configure/index.mjs -- --mode "${MODE}" --port "${FREE_BACKEND_PORT}" --target-env "${ENV_FILE}" </dev/tty
     else
-      node tools/configure/index.mjs -- --mode "${MODE}" --port "${FREE_BACKEND_PORT}" --target-env "${ENV_FILE}"
+      node tools/configure/index.mjs -- --mode "${MODE}" --port "${FREE_BACKEND_PORT}" --target-env "${ENV_FILE}" </dev/tty
     fi
   fi
 
@@ -963,7 +1033,7 @@ else
   fi
   if [ "${MODE}" = "vps" ] && [ "$(id -u)" -eq 0 ]; then
     chown -R subflow:subflow "${DB_DIR}"
-    if [ -f "${ENV_FILE}" ] && grep -qE '^TELEGRAM_BOT_TOKEN=.+' "${ENV_FILE}" && ! grep -qE '^TELEGRAM_BOT_TOKEN=.*PENDING_' "${ENV_FILE}"; then
+    if [ -f "${ENV_FILE}" ] && [ -f "${DB_DIR}/.setup-locked" ] && grep -qE '^TELEGRAM_BOT_TOKEN=.+' "${ENV_FILE}" && ! grep -qE '^TELEGRAM_BOT_TOKEN=.*PENDING_' "${ENV_FILE}"; then
       ENV_DIR="$(dirname "${ENV_FILE}")"
       chown root:subflow "${ENV_DIR}" "${ENV_FILE}" 2>/dev/null || true
       chmod 750 "${ENV_DIR}"
@@ -1069,10 +1139,11 @@ echo "=================================================================="
 if [ "${MODE}" = "vps" ]; then
   echo "  • Admin Dashboard : https://${CONF_PANEL_DOMAIN}"
   echo "  • Telegram MiniApp: https://${CONF_MINI_DOMAIN}"
-  if [ -n "${SETUP_HINT:-}" ]; then
+  if [ -n "${SETUP_HINT:-}" ] || [ -f "${DB_DIR:-/var/lib/subflow}/.setup-token" ]; then
     echo "  • Browser Setup   : Finish setup securely via Web UI:"
-    echo "    ${SETUP_HINT}"
-    echo "    (Or SSH tunnel: ssh -L ${CONF_PORT}:127.0.0.1:${CONF_PORT} root@<VPS_IP>)"
+    [ -n "${SETUP_HINT:-}" ] && echo "    ${SETUP_HINT}"
+    echo "    Read bootstrap token: sudo cat ${DB_DIR:-/var/lib/subflow}/.setup-token"
+    echo "    (If domain is not yet synced: ssh -L ${CONF_PORT}:127.0.0.1:${CONF_PORT} root@<VPS_IP> then open http://127.0.0.1:${CONF_PORT}/setup)"
   else
     echo "  • Admin Username  : ${CONF_ADMIN_USER}"
   fi

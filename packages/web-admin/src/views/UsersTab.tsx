@@ -7,7 +7,7 @@ import {
   type ProviderCapabilityItem,
   type TelegramAdminEntry,
 } from '../api/client.js';
-import { Field, fmtNum, fmtTime, normalizeDigitsInput } from '../components/Field.js';
+import { Field, fmtNum, fmtTime, normalizeDigitsInput, UserLink } from '../components/Field.js';
 import { Modal } from '../components/Modal.js';
 
 export type UserFilterType =
@@ -19,7 +19,9 @@ export type UserFilterType =
   | 'trial_no_purchase'
   | 'tg_admins'
   | 'bot_blocked'
-  | 'has_pending_ticket';
+  | 'has_pending_ticket'
+  | 'instant_blocked'
+  | 'has_rejected_receipt';
 
 export interface AdminUserDetailPayload {
   user: {
@@ -272,6 +274,8 @@ export function UsersTab(props: {
               { key: 'tg_admins', label: uiCopy.users.filterTgAdmins },
               { key: 'bot_blocked', label: uiCopy.users.filterBotBlocked },
               { key: 'has_pending_ticket', label: uiCopy.users.filterPendingTicket },
+              { key: 'instant_blocked', label: uiCopy.users.filterInstantBlocked },
+              { key: 'has_rejected_receipt', label: uiCopy.users.filterHasRejectedReceipt },
             ] as const
           ).map((f) => (
             <button
@@ -438,6 +442,7 @@ export function UsersTab(props: {
                 <th>{uiCopy.users.colWallet}</th>
                 <th>{uiCopy.users.colOrdersSpent}</th>
                 <th>{uiCopy.users.colSubsTrial}</th>
+                <th>{uiCopy.users.colTrust}</th>
                 <th>{uiCopy.users.colStatus}</th>
                 <th>{uiCopy.subscriptions.colActions}</th>
               </tr>
@@ -453,10 +458,12 @@ export function UsersTab(props: {
                     />
                   </td>
                   <td>
-                    <div class="stack-xs">
-                      <bdi dir="ltr" class="ltr-code">{u.username ? `@${u.username}` : u.firstName || '—'}</bdi>
-                      <bdi dir="ltr" class="muted mono">{u.id}</bdi>
-                    </div>
+                    <UserLink
+                      userId={u.id}
+                      username={u.username}
+                      firstName={u.firstName}
+                      onOpen={(uid) => void props.onSelectUser(uid)}
+                    />
                   </td>
                   <td class="num">{`${fmtNum(u.walletBalance, loc)} ${uiCopy.toman}`}</td>
                   <td class="num">
@@ -472,6 +479,20 @@ export function UsersTab(props: {
                       {u.hasActiveTrial !== undefined && (
                         <span class={`badge ${u.hasActiveTrial ? 'badge-warn' : ''}`}>
                           {u.hasActiveTrial ? uiCopy.users.trialUsed : uiCopy.users.trialAvailable}
+                        </span>
+                      )}
+                    </div>
+                  </td>
+                  <td>
+                    <div class="row-wrap">
+                      {u.instantDeliveryBlocked ? (
+                        <span class="badge badge-err">{uiCopy.users.instantBlockedBadge}</span>
+                      ) : (
+                        <span class="badge badge-ok">{uiCopy.users.instantAllowedBadge}</span>
+                      )}
+                      {(u.rejectedReceiptsCount ?? 0) > 0 && (
+                        <span class="badge badge-warn num">
+                          {fmtNum(u.rejectedReceiptsCount ?? 0, loc)} {uiCopy.receipts.rejected}
                         </span>
                       )}
                     </div>
@@ -506,7 +527,7 @@ export function UsersTab(props: {
               ))}
               {props.usersList.length === 0 && (
                 <tr>
-                  <td colSpan={7}>
+                  <td colSpan={8}>
                     <div class="empty-box">{uiCopy.users.emptyList}</div>
                   </td>
                 </tr>

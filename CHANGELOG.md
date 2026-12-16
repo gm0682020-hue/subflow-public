@@ -5,6 +5,16 @@
 All notable changes to SubFlow are documented in this file.
 This project follows [Semantic Versioning](https://semver.org/).
 
+## [1.2.0] - 2026-12-16
+
+### Added
+- **Default Instant Delivery & Non-Negative Fraud Clawback (`0014`):** Enabled immediate service activation upon payment receipt upload across both new purchases and renewals (`instant_delivery_enabled`, `instant_delivery_renew_enabled`), saving pre-renewal state (`orders.renewalCheckpointJson`) for accurate rollback. Rejected receipts support both **Auto-Revoke** (disables provisioned service / reverts renewal + reclaims only up to `min(walletBalance, provisionalCredit)` via `fraud_clawback`, never leaving negative balances, escalating ambiguous multi-order cases to `manual_pending`) and **Soft Reject** (`manual_only`), while deferring referral commissions until final receipt approval and blocking duplicate image SHA-256 / reference replays.
+- **360-Degree User Command Drawer & Batch Receipt Review:** Added global clickable username badges across Receipts, Orders, Subscriptions, Transactions, Users, Overview, and Financial Reports plus `Ctrl+K` quick finder (`UserCommandDrawer`) for inline receipt approval/enforcement, live subscription toggle/reset/resend/renewal-rollback, wallet adjustments, gift provisioning, and direct DMs.
+- **Redesigned Web Admin, Clean Charts & Offline Vazirmatn Font:** Bundled full-weight offline Vazirmatn (`400–700`, `tabular-nums`) across Web Admin and Mini App, isolated RTL/LTR chart axes (`direction: ltr` + compact `K`/`M` ticks + hover readouts), reorganized navigation into 6 groups with a dedicated Financial Reports view, and streamlined Settings with sticky unsaved-change bar (`Ctrl+S`), Payment/Instant policies, `least_daily_volume` card rotation, Forced Join channel check, Telegram webhook registration, and Admin Login Attempts log.
+
+### Fixed
+- **Initial Setup & Public GitHub Auto-Updater Hygiene:** Hardened `scripts/install.sh` (`curl | bash` headless TTY fallback -> `--defer-web`, `--sync-domains`, temporary catch-all `/setup` Nginx proxy), upgraded `/setup` bilingual UI to require admin credentials cleanly on fresh DBs and auto-register Telegram webhook + menu button, detected upstream updates on both GitHub releases and `main` branch commits (`SystemUpdateService`), and removed residual local/AI metadata from setup/docs.
+
 ## [1.1.1] - 2026-12-06
 
 ### Added

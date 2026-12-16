@@ -340,8 +340,9 @@ export class SubscriptionService {
       };
     }
 
-    const h24 = 24 * 3600_000;
-    const h72 = 72 * 3600_000;
+    const lowHours = cfg?.reminders_low_hours ?? 24;
+    const h24 = lowHours * 3600_000;
+    const h72 = Math.max(h24 + 3600_000, 72 * 3600_000);
     const lowPct = cfg?.reminders_low_traffic_percent ?? 15;
     const lowGbBytes = (cfg?.reminders_low_traffic_gb ?? 1) * 1024 * 1024 * 1024;
 
@@ -378,7 +379,7 @@ export class SubscriptionService {
           const ok = await this.sendUserReminderSafely(
             bot,
             sub.userId,
-            `⏳ <b>یادآوری انقضای اشتراک</b>\n\nکمتر از <b>۲۴ ساعت</b> تا پایان اعتبار اشتراک <code>${sub.upstreamId}</code> باقی مانده است. برای جلوگیری از قطع اتصال، از دکمه زیر تمدید کنید.`,
+            `⏳ <b>یادآوری انقضای اشتراک</b>\n\nکمتر از <b>${lowHours.toLocaleString('fa-IR')} ساعت</b> تا پایان اعتبار اشتراک <code>${sub.upstreamId}</code> باقی مانده است. برای جلوگیری از قطع اتصال، از دکمه زیر تمدید کنید.`,
             kb,
           );
           if (ok) {

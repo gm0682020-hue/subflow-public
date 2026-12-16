@@ -1,567 +1,363 @@
-import { useMemo, useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import {
   adminApi,
   type AdminMetricsState,
+  type AdminReceiptRow,
   type AdminUiCopy,
   type ComprehensiveAnalytics,
-  type ProviderCapabilityItem,
   type SetupChecklistPayload,
 } from '../api/client.js';
-import { BarSeriesChart, LineAreaChart, SvgProgressBar } from '../components/Charts.js';
-import { fmtNum } from '../components/Field.js';
-import { HelpTip } from '../components/HelpTip.js';
+import { BarSeriesChart, LineAreaChart } from '../components/Charts.js';
+import { fmtNum, fmtPercent, fmtTime, UserLink } from '../components/Field.js';
 
 export function OverviewTab(props: {
   uiCopy: AdminUiCopy;
-  metrics: AdminMetricsState | null;
-  analytics: ComprehensiveAnalytics | null;
-  setupChecklist: SetupChecklistPayload | null;
-  providers: ProviderCapabilityItem[];
-  health: Record<string, { ok: boolean; latencyMs: number; detail?: string }>;
-  failedOrders: Array<{
-    order: { id: number; userId: number; orderType: string; amountToman: number; lastError: string | null };
-    username: string | null;
-  }>;
-  failedArchiveCount: number;
-  excludeAdmins: boolean;
-  pnlWindow: 'today' | '7d' | '30d' | 'all';
-  onToggleExcludeAdmins: (next: boolean) => void;
-  onChangeWindow: (win: 'today' | '7d' | '30d' | 'all') => void;
-  onOpenUser: (userId: number) => void;
-  onOpenOrder: (orderId: number) => void;
-  onNavigateTab: (
-    tab: 'orders' | 'receipts' | 'panels' | 'catalog' | 'audit' | 'settings',
-    subtab?: 'system' | 'audit' | 'database' | 'setup' | 'apis',
-  ) => void;
-  onReload: () => Promise<void>;
-  setFeedback: (msg: string, isErr?: boolean) => void;
+  onStatus: (msg: string, isError?: boolean) => void;
+  onNavigate?: (tab: string) => void;
+  onOpenUserDrawer?: (userId: number) => void;
 }) {
-  const { uiCopy } = props;
-  const loc = uiCopy.locale;
-  const [busyAction, setBusyAction] = useState(false);
+  const [metrics, setMetrics] = useState<AdminMetricsState | null>(null);
+  const [analytics, setAnalytics] = useState<ComprehensiveAnalytics | null>(null);
+  const [checklist, setChecklist] = useState<SetupChecklistPayload | null>(null);
+  const [pendingReceipts, setPendingReceipts] = useState<AdminReceiptRow[]>([]);
+  const [failedOrders, setFailedOrders] = useState<
+    Array<{ order: { id: number; userId: number; orderType: string; amountToman: number; lastError: string | null }; username: string | null }>
+  >([]);
+  const [failedArchiveCount, setFailedArchiveCount] = useState(0);
+  const [providerHealth, setProviderHealth] = useState<Record<string, { ok: boolean; latencyMs: number }>>({});
+  const [excludeAdmins, setExcludeAdmins] = useState(false);
+  const [windowKey, setWindowKey] = useState<'today' | '7d' | '30d'>('30d');
 
-  const revenueChartPoints = useMemo(
-    () =>
-      (props.analytics?.dailySeries ?? []).map((d) => ({
-        label: d.dayKey,
-        primary: d.revenueToman,
-        secondary: d.profitToman,
-      })),
-    [props.analytics?.dailySeries],
-  );
+  const locale = props.uiCopy.locale;
+  const mCopy = props.uiCopy.metrics;
 
-  const usersOrdersPoints = useMemo(
-    () =>
-      (props.analytics?.dailySeries ?? []).map((d) => ({
-        label: d.dayKey,
-        primary: d.ordersCount,
-        secondary: d.newUsersCount,
-      })),
-    [props.analytics?.dailySeries],
-  );
-
-  const handleRunAssurance = async () => {
-    setBusyAction(true);
+  const load = async (ex = excludeAdmins, win = windowKey) => {
     try {
-      const res = await adminApi.runOrderAssurance();
-      const rep = res.report;
-      props.setFeedback(
-        `${uiCopy.statusFeedback.actionOk} (${rep.recovered}/${rep.retried} - ${rep.delivered})`,
-      );
-      await props.onReload();
+      const [mRes, aRes, pRes, rRes, cRes] = await Promise.all([
+        adminApi.getMetrics(ex),
+        adminApi.getComprehensiveAnalytics(win, ex),
+        adminApi.getProviders().catch(() => null),
+        adminApi.getReceipts('pending').catch(() => ({ receipts: [] })),
+        adminApi.getSetupChecklist().catch(() => null),
+      ]);
+      setMetrics(mRes.metrics);
+      setFailedOrders(mRes.failedOrders ?? []);
+      setFailedArchiveCount(mRes.failedArchiveCount ?? 0);
+      setAnalytics(aRes.analytics);
+      if (pRes) {
+        const nextHealth: Record<string, { ok: boolean; latencyMs: number }> = {};
+        for (const [k, v] of Object.entries(pRes.health)) {
+          nextHealth[k] = { ok: v.ok, latencyMs: v.latencyMs };
+        }
+        setProviderHealth(nextHealth);
+      }
+      setPendingReceipts((rRes.receipts ?? []).slice(0, 6));
+      if (cRes) setChecklist(cRes.checklist);
     } catch (err) {
-      props.setFeedback(err instanceof Error ? err.message : 'Error', true);
-    } finally {
-      setBusyAction(false);
+      props.onStatus(err instanceof Error ? err.message : 'Failed to load dashboard', true);
     }
   };
 
-  const handleRetryArchives = async () => {
-    setBusyAction(true);
-    try {
-      const res = await adminApi.retryFailedArchives();
-      props.setFeedback(`${uiCopy.statusFeedback.actionOk} (${res.archived}/${res.attempted})`);
-      await props.onReload();
-    } catch (err) {
-      props.setFeedback(err instanceof Error ? err.message : 'Error', true);
-    } finally {
-      setBusyAction(false);
-    }
-  };
+  useEffect(() => {
+    void load(excludeAdmins, windowKey);
+  }, [excludeAdmins, windowKey]);
 
-  const fin = props.analytics?.financialAnalytics;
-  const ua = props.analytics?.userAnalytics;
-  const rb = props.metrics?.revenueBreakdown;
+  const dailyRevPoints = (analytics?.dailySeries ?? []).map((d) => ({
+    label: d.dayKey,
+    primary: d.revenueToman,
+    secondary: d.profitToman,
+  }));
+
+  const dailyOrderPoints = (analytics?.dailySeries ?? []).map((d) => ({
+    label: d.dayKey,
+    primary: d.ordersCount,
+    secondary: d.newUsersCount,
+  }));
+
+  const zeroCostCount = analytics?.financialAnalytics?.zeroCostVariantsCount ?? 0;
 
   return (
     <div class="stack-md">
-      <div class="page-intro">
-        <div class="stack-xs">
-          <strong>{uiCopy.metrics.overviewIntroTitle}</strong>
-          <p class="muted">{uiCopy.metrics.overviewIntroText}</p>
+      {checklist && !checklist.isReady && (
+        <div class="alert-banner row-between">
+          <div class="stack-xs">
+            <strong>{mCopy.setupBannerTitle}</strong>
+            <span>{mCopy.setupBannerSubtitle}</span>
+          </div>
+          <button
+            type="button"
+            class="btn btn-primary btn-sm"
+            onClick={() => props.onNavigate?.('settings:setup')}
+          >
+            {mCopy.setupBannerBtn} ({fmtNum(checklist.completedCount, locale)}/{fmtNum(checklist.totalCount, locale)})
+          </button>
         </div>
-        <div class="row-wrap">
-          {(['today', '7d', '30d', 'all'] as const).map((win) => (
+      )}
+
+      {zeroCostCount > 0 && (
+        <div class="alert-banner row-between">
+          <div>
+            <strong>{mCopy.zeroCostWarningTitle}: </strong>
+            <span>{mCopy.zeroCostWarningBody} </span>
+            <strong class="num">{fmtNum(zeroCostCount, locale)}</strong>
+          </div>
+          <button type="button" class="btn btn-sm" onClick={() => props.onNavigate?.('catalog')}>
+            {props.uiCopy.tabs.catalog}
+          </button>
+        </div>
+      )}
+
+      {failedArchiveCount > 0 && (
+        <div class="alert-banner row-between">
+          <div>
+            <span>{mCopy.failedArchivesBanner} </span>
+            <strong class="num">{fmtNum(failedArchiveCount, locale)}</strong>
+          </div>
+          <button
+            type="button"
+            class="btn btn-sm"
+            onClick={async () => {
+              try {
+                await adminApi.retryFailedArchives();
+                props.onStatus(props.uiCopy.statusFeedback.actionOk);
+                await load();
+              } catch (err) {
+                props.onStatus(err instanceof Error ? err.message : 'Failed', true);
+              }
+            }}
+          >
+            {mCopy.retryFailedArchives}
+          </button>
+        </div>
+      )}
+
+      <div class="card row-between">
+        <div class="tabs">
+          {(['today', '7d', '30d'] as const).map((w) => (
             <button
-              key={win}
+              key={w}
               type="button"
-              class={`btn btn-sm ${props.pnlWindow === win ? 'btn-primary' : ''}`}
-              onClick={() => props.onChangeWindow(win)}
+              class={`btn btn-sm ${windowKey === w ? 'btn-primary' : ''}`}
+              onClick={() => setWindowKey(w)}
             >
-              {win === 'today'
-                ? uiCopy.metrics.pnlWindowToday
-                : win === '7d'
-                  ? uiCopy.metrics.pnlWindow7d
-                  : win === '30d'
-                    ? uiCopy.metrics.pnlWindow30d
-                    : uiCopy.metrics.pnlWindowAll}
+              {w === 'today' ? mCopy.pnlWindowToday : w === '7d' ? mCopy.pnlWindow7d : mCopy.pnlWindow30d}
             </button>
           ))}
         </div>
-      </div>
 
-      <div class="card row-between">
-        <label class="checkbox-row">
-          <input
-            type="checkbox"
-            checked={props.excludeAdmins}
-            onChange={(e) => props.onToggleExcludeAdmins((e.target as HTMLInputElement).checked)}
-          />
-          <span>{uiCopy.metrics.excludeAdminsLabel}</span>
-        </label>
         <div class="row-wrap">
+          <label class="check-inline">
+            <input
+              type="checkbox"
+              checked={excludeAdmins}
+              onChange={(e) => setExcludeAdmins((e.target as HTMLInputElement).checked)}
+            />
+            <span>{mCopy.excludeAdminsLabel}</span>
+          </label>
           <button
             type="button"
             class="btn btn-sm"
-            disabled={busyAction}
-            onClick={() => void handleRunAssurance()}
+            onClick={async () => {
+              try {
+                await adminApi.runOrderAssurance();
+                props.onStatus(props.uiCopy.statusFeedback.actionOk);
+                await load();
+              } catch (err) {
+                props.onStatus(err instanceof Error ? err.message : 'Failed', true);
+              }
+            }}
           >
-            {uiCopy.metrics.assuranceRunBtn}
-          </button>
-          <button
-            type="button"
-            class="btn btn-sm"
-            onClick={() => props.onNavigateTab('audit', 'database')}
-          >
-            {uiCopy.metrics.goToDbBackupsBtn}
+            {mCopy.assuranceRunBtn}
           </button>
         </div>
       </div>
 
-      {props.setupChecklist && !props.setupChecklist.isReady && (
-        <div class="alert-banner row-between">
-          <div class="stack-xs">
-            <strong>
-              {`${uiCopy.metrics.setupBannerTitle} (${fmtNum(props.setupChecklist.completedCount, loc)} / ${fmtNum(props.setupChecklist.totalCount, loc)})`}
-            </strong>
-            <span class="muted">{uiCopy.metrics.setupBannerSubtitle}</span>
-          </div>
-          <button
-            type="button"
-            class="btn btn-sm btn-primary"
-            onClick={() => props.onNavigateTab('settings', 'setup')}
-          >
-            {uiCopy.metrics.setupBannerBtn}
-          </button>
-        </div>
-      )}
-
-      {props.failedArchiveCount > 0 && (
-        <div class="alert-banner row-between">
-          <span>{`${uiCopy.metrics.failedArchivesBanner} ${fmtNum(props.failedArchiveCount, loc)}`}</span>
-          <button
-            type="button"
-            class="btn btn-sm"
-            disabled={busyAction}
-            onClick={() => void handleRetryArchives()}
-          >
-            {uiCopy.metrics.retryFailedArchives}
-          </button>
-        </div>
-      )}
-
-      {props.failedOrders.length > 0 && (
-        <div class="alert-banner row-between">
-          <div class="stack-xs">
-            <strong>{`${uiCopy.metrics.failedOrders}: ${fmtNum(props.failedOrders.length, loc)}`}</strong>
-            <div class="row-wrap">
-              {props.failedOrders.slice(0, 4).map((row) => (
-                <button
-                  key={row.order.id}
-                  type="button"
-                  class="btn btn-sm"
-                  onClick={() => props.onOpenOrder(row.order.id)}
-                >
-                  <bdi dir="ltr">{`#${row.order.id}`}</bdi>
-                  <span>{row.username ? `@${row.username}` : String(row.order.userId)}</span>
-                </button>
-              ))}
+      {metrics && (
+        <div class="metrics-grid">
+          <div class="kpi card-accent-top">
+            <span class="kpi-label">{mCopy.activeSubscriptions}</span>
+            <strong class="num">{fmtNum(metrics.activeSubscriptions, locale)}</strong>
+            <div class="row-wrap muted num">
+              <span class="badge badge-warn">
+                {mCopy.expiringSoon24h}: {fmtNum(metrics.expiringSoon24hCount ?? 0, locale)}
+              </span>
+              <span class="badge">
+                {mCopy.highUsage85}: {fmtNum(metrics.highUsage85Count ?? 0, locale)}
+              </span>
             </div>
           </div>
-          <button
-            type="button"
-            class="btn btn-sm btn-primary"
-            onClick={() => props.onNavigateTab('orders')}
-          >
-            {uiCopy.metrics.viewFailedOrdersBtn}
-          </button>
-        </div>
-      )}
 
-      {props.metrics && (
-        <div class="kpi-strip">
-          <div class="kpi">
-            <span class="muted">{uiCopy.metrics.totalUsers}</span>
-            <strong>{fmtNum(props.metrics.totalUsers, loc)}</strong>
+          <div class="kpi card-success-top">
+            <span class="kpi-label">{mCopy.totalRevenue}</span>
+            <strong class="num">{fmtNum(metrics.totalRevenueToman, locale)} {props.uiCopy.toman}</strong>
+            <span class="kpi-sub num">
+              {mCopy.last24hRevenue}: {fmtNum(metrics.revenueBreakdown?.todayRevenueToman ?? 0, locale)} {props.uiCopy.toman}
+            </span>
           </div>
-          <div class="kpi">
-            <span class="muted">{uiCopy.metrics.activeSubscriptions}</span>
-            <strong>{fmtNum(props.metrics.activeSubscriptions, loc)}</strong>
-          </div>
-          <div class="kpi">
-            <span class="muted">{uiCopy.metrics.totalRevenue}</span>
-            <strong>{`${fmtNum(props.metrics.totalRevenueToman, loc)} ${uiCopy.toman}`}</strong>
-          </div>
-          <div class="kpi">
-            <span class="muted">{uiCopy.metrics.pendingReceipts}</span>
-            <div class="row-between">
-              <strong>{fmtNum(props.metrics.pendingReceipts, loc)}</strong>
-              <button
-                type="button"
-                class="btn btn-sm"
-                onClick={() => props.onNavigateTab('receipts')}
-              >
-                {uiCopy.common.details}
-              </button>
+
+          <div class={`kpi ${(metrics.provisionalPendingCount ?? 0) > 0 ? 'card-warn-top' : ''}`}>
+            <span class="kpi-label">{mCopy.pendingReceipts}</span>
+            <strong class="num">{fmtNum(metrics.pendingReceipts, locale)}</strong>
+            <div class="row-wrap num">
+              {(metrics.provisionalPendingCount ?? 0) > 0 && (
+                <span class="badge badge-warn">
+                  {mCopy.provisionalPending}: {fmtNum(metrics.provisionalPendingCount ?? 0, locale)} ({fmtNum(metrics.provisionalPendingToman ?? 0, locale)})
+                </span>
+              )}
+              {(metrics.manualPendingCount ?? 0) > 0 && (
+                <span class="badge badge-err">
+                  {mCopy.manualPendingAlerts}: {fmtNum(metrics.manualPendingCount ?? 0, locale)}
+                </span>
+              )}
             </div>
           </div>
+
           <div class="kpi">
-            <span class="muted">{uiCopy.metrics.payingUsers}</span>
-            <strong>{fmtNum(props.metrics.payingUsersCount, loc)}</strong>
-          </div>
-          <div class="kpi">
-            <span class="muted">{uiCopy.metrics.avgPurchase}</span>
-            <strong>{`${fmtNum(props.metrics.averagePurchasePerPayingUserToman, loc)} ${uiCopy.toman}`}</strong>
+            <span class="kpi-label">{mCopy.totalUsers}</span>
+            <strong class="num">{fmtNum(metrics.totalUsers, locale)}</strong>
+            <span class="kpi-sub num">
+              {mCopy.payingUsers}: {fmtNum(metrics.payingUsersCount, locale)} ({fmtPercent(metrics.totalUsers > 0 ? (metrics.payingUsersCount / metrics.totalUsers) * 100 : 0, locale, 1)})
+            </span>
           </div>
         </div>
       )}
 
       <div class="grid grid-2">
-        <div class="card stack-sm">
-          <strong>{uiCopy.metrics.chartsRevenueTitle}</strong>
-          <LineAreaChart
-            points={revenueChartPoints}
-            primaryLabel={uiCopy.metrics.pnlGross}
-            secondaryLabel={uiCopy.metrics.pnlNetMargin}
-            locale={loc}
-            emptyLabel={uiCopy.common.noData}
-          />
-        </div>
-        <div class="card stack-sm">
-          <strong>{uiCopy.metrics.chartsUsersTitle}</strong>
-          <BarSeriesChart
-            points={usersOrdersPoints}
-            primaryLabel={uiCopy.users.ordersLabel}
-            secondaryLabel={uiCopy.metrics.newUsers7d}
-            locale={loc}
-            emptyLabel={uiCopy.common.noData}
-          />
-        </div>
+        <LineAreaChart
+          title={mCopy.chartsRevenueTitle}
+          points={dailyRevPoints}
+          primaryLabel={mCopy.pnlGross}
+          secondaryLabel={mCopy.pnlNetMargin}
+          locale={locale}
+          emptyText={props.uiCopy.common.noChartData}
+          compactUnits={{ k: props.uiCopy.common.compactThousand, m: props.uiCopy.common.compactMillion }}
+        />
+        <BarSeriesChart
+          title={mCopy.chartsUsersTitle}
+          points={dailyOrderPoints}
+          primaryLabel={props.uiCopy.tabs.orders}
+          secondaryLabel={mCopy.newUsers30d}
+          locale={locale}
+          emptyText={props.uiCopy.common.noChartData}
+          compactUnits={{ k: props.uiCopy.common.compactThousand, m: props.uiCopy.common.compactMillion }}
+        />
       </div>
 
-      {fin && (
+      <div class="grid grid-2">
         <div class="card stack-sm">
           <div class="row-between">
-            <span class="row-inline">
-              <strong>{uiCopy.metrics.pnlTitle}</strong>
-              <HelpTip text={uiCopy.tooltips.pnlHelp} />
-            </span>
-            <span class="badge">{`${uiCopy.metrics.profitMarginPct}: ${fin.marginPercent.toFixed(1)}%`}</span>
-          </div>
-          <div class="kpi-strip">
-            <div class="kpi">
-              <span class="muted">{uiCopy.metrics.pnlGross}</span>
-              <strong>{`${fmtNum(fin.grossRevenueToman, loc)} ${uiCopy.toman}`}</strong>
-            </div>
-            <div class="kpi">
-              <span class="muted">{uiCopy.metrics.pnlCost}</span>
-              <strong>{`${fmtNum(fin.estimatedCostToman, loc)} ${uiCopy.toman}`}</strong>
-            </div>
-            <div class="kpi">
-              <span class="muted">{uiCopy.metrics.pnlDiscounts}</span>
-              <strong>{`${fmtNum(fin.promoDiscountsToman, loc)} ${uiCopy.toman}`}</strong>
-            </div>
-            <div class="kpi">
-              <span class="muted">{uiCopy.metrics.pnlCommissions}</span>
-              <strong>{`${fmtNum(fin.referralCommissionsToman, loc)} ${uiCopy.toman}`}</strong>
-            </div>
-            <div class="kpi">
-              <span class="muted">{uiCopy.metrics.pnlNetMargin}</span>
-              <strong>{`${fmtNum(fin.netProfitToman, loc)} ${uiCopy.toman}`}</strong>
-            </div>
-          </div>
-          {(fin.zeroCostVariantsCount ?? 0) > 0 && (
-            <div class="badge badge-warn banner row-between">
-              <span>
-                <strong>{uiCopy.metrics.zeroCostWarningTitle}:</strong>{' '}
-                {uiCopy.metrics.zeroCostWarningBody} {fmtNum(fin.zeroCostVariantsCount ?? 0, loc)}
-              </span>
-              <button
-                type="button"
-                class="btn btn-sm"
-                onClick={() => props.onNavigateTab('catalog')}
-              >
-                {uiCopy.tabs.catalog}
-              </button>
-            </div>
-          )}
-
-          {rb && (
-            <div class="stack-xs">
-              <strong>{uiCopy.metrics.revenueBreakdownTitle}</strong>
-              <div class="grid grid-4">
-                <div class="kpi">
-                  <span class="muted">{uiCopy.metrics.customerRevenue}</span>
-                  <strong>{`${fmtNum(rb.customerRevenueToman, loc)} ${uiCopy.toman}`}</strong>
-                </div>
-                <div class="kpi">
-                  <span class="muted">{uiCopy.metrics.adminRevenue}</span>
-                  <strong>{`${fmtNum(rb.adminRevenueToman, loc)} ${uiCopy.toman}`}</strong>
-                </div>
-                <div class="kpi">
-                  <span class="muted">{uiCopy.metrics.walletOrdersRevenue}</span>
-                  <strong>{`${fmtNum(rb.walletOrderRevenueToman, loc)} ${uiCopy.toman}`}</strong>
-                </div>
-                <div class="kpi">
-                  <span class="muted">{uiCopy.metrics.directReceiptsRevenue}</span>
-                  <strong>{`${fmtNum(rb.directReceiptRevenueToman, loc)} ${uiCopy.toman}`}</strong>
-                </div>
-                <div class="kpi">
-                  <span class="muted">{uiCopy.metrics.walletTopupsApproved}</span>
-                  <strong>{`${fmtNum(rb.walletTopupApprovedToman, loc)} ${uiCopy.toman}`}</strong>
-                </div>
-                <div class="kpi">
-                  <span class="muted">{uiCopy.metrics.last24hRevenue}</span>
-                  <strong>{`${fmtNum(rb.todayRevenueToman, loc)} ${uiCopy.toman}`}</strong>
-                </div>
-                <div class="kpi">
-                  <span class="muted">{uiCopy.metrics.last30dRevenue}</span>
-                  <strong>{`${fmtNum(rb.monthRevenueToman, loc)} ${uiCopy.toman}`}</strong>
-                </div>
-                <div class="kpi">
-                  <span class="muted">{uiCopy.metrics.excludedAdminsCount}</span>
-                  <strong>{fmtNum(rb.adminUsersCount, loc)}</strong>
-                </div>
-              </div>
-            </div>
-          )}
-
-          <div class="stack-xs">
-            <strong>{uiCopy.metrics.topProductsTitle}</strong>
-            {fin.topProducts.length > 0 ? (
-              <div class="table-scroll">
-                <table class="table">
-                  <thead>
-                    <tr>
-                      <th>{uiCopy.catalog.name}</th>
-                      <th>{uiCopy.users.ordersLabel}</th>
-                      <th>{uiCopy.metrics.totalRevenue}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {fin.topProducts.map((tp) => (
-                      <tr key={tp.productId}>
-                        <td>{tp.name}</td>
-                        <td class="num">{fmtNum(tp.ordersCount, loc)}</td>
-                        <td class="num">{`${fmtNum(tp.revenueToman, loc)} ${uiCopy.toman}`}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : (
-              <div class="empty-box">{uiCopy.common.noData}</div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {ua && (
-        <div class="card stack-sm">
-          <div class="row-between">
-            <strong>{uiCopy.metrics.userAnalyticsTitle}</strong>
-            <span class="muted">{uiCopy.metrics.analyticsRangeNote}</span>
-          </div>
-          <div class="kpi-strip">
-            <div class="kpi">
-              <span class="muted">{uiCopy.metrics.newUsers7d}</span>
-              <strong>{fmtNum(ua.newUsers7d, loc)}</strong>
-            </div>
-            <div class="kpi">
-              <span class="muted">{uiCopy.metrics.newUsers30d}</span>
-              <strong>{fmtNum(ua.newUsers30d, loc)}</strong>
-            </div>
-            <div class="kpi">
-              <span class="muted">{uiCopy.metrics.conversionRate}</span>
-              <strong>{`${ua.conversionRatePct.toFixed(1)}%`}</strong>
-            </div>
-            <div class="kpi">
-              <span class="muted">{uiCopy.metrics.repeatBuyers}</span>
-              <strong>{fmtNum(ua.repeatBuyersCount, loc)}</strong>
-            </div>
-            <div class="kpi">
-              <span class="muted">{uiCopy.metrics.trialOnlyUsers}</span>
-              <strong>{fmtNum(ua.trialOnlyUsersCount, loc)}</strong>
-            </div>
-            <div class="kpi">
-              <span class="muted">{uiCopy.metrics.walletLiability}</span>
-              <strong>{`${fmtNum(ua.totalWalletLiabilityToman, loc)} ${uiCopy.toman}`}</strong>
-              {(ua.adminWalletLiabilityToman ?? 0) > 0 && (
-                <span class="muted num">
-                  {`${uiCopy.metrics.adminWalletLiability}: ${fmtNum(ua.adminWalletLiabilityToman ?? 0, loc)} ${uiCopy.toman}`}
-                </span>
-              )}
-            </div>
-            <div class="kpi">
-              <span class="muted">{uiCopy.metrics.botBlockedLabel}</span>
-              <strong>{fmtNum(ua.botBlockedUsers, loc)}</strong>
-            </div>
-          </div>
-
-          <div class="grid grid-2">
-            <div class="stack-xs">
-              <strong>{uiCopy.metrics.topSpendersTitle}</strong>
-              {ua.topSpenders.length > 0 ? (
-                <div class="table-scroll">
-                  <table class="table">
-                    <thead>
-                      <tr>
-                        <th>{uiCopy.orders.colUser}</th>
-                        <th>{uiCopy.users.ordersLabel}</th>
-                        <th>{uiCopy.metrics.totalRevenue}</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {ua.topSpenders.slice(0, 6).map((s) => (
-                        <tr key={s.userId}>
-                          <td>
-                            <button
-                              type="button"
-                              class="btn btn-sm"
-                              onClick={() => props.onOpenUser(s.userId)}
-                            >
-                              <bdi dir="ltr">{s.username ? `@${s.username}` : `#${s.userId}`}</bdi>
-                            </button>
-                          </td>
-                          <td class="num">{fmtNum(s.ordersCount, loc)}</td>
-                          <td class="num">{`${fmtNum(s.spentToman, loc)} ${uiCopy.toman}`}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              ) : (
-                <div class="empty-box">{uiCopy.common.noData}</div>
-              )}
-            </div>
-
-            <div class="stack-xs">
-              <strong>{uiCopy.metrics.topReferrersTitle}</strong>
-              {ua.topReferrers.length > 0 ? (
-                <div class="table-scroll">
-                  <table class="table">
-                    <thead>
-                      <tr>
-                        <th>{uiCopy.orders.colUser}</th>
-                        <th>{uiCopy.users.invitedCountLabel}</th>
-                        <th>{uiCopy.transactions.totalCommissions}</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {ua.topReferrers.slice(0, 6).map((r) => (
-                        <tr key={r.userId}>
-                          <td>
-                            <button
-                              type="button"
-                              class="btn btn-sm"
-                              onClick={() => props.onOpenUser(r.userId)}
-                            >
-                              <bdi dir="ltr">{r.username ? `@${r.username}` : `#${r.userId}`}</bdi>
-                            </button>
-                          </td>
-                          <td class="num">{fmtNum(r.invitedCount, loc)}</td>
-                          <td class="num">{`${fmtNum(r.commissionToman, loc)} ${uiCopy.toman}`}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              ) : (
-                <div class="empty-box">{uiCopy.metrics.emptyReferrers}</div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {props.analytics && props.analytics.panelAnalytics.length > 0 && (
-        <div class="card stack-sm">
-          <div class="row-between">
-            <strong>{uiCopy.metrics.panelAnalyticsTitle}</strong>
-            <button type="button" class="btn btn-sm" onClick={() => props.onNavigateTab('panels')}>
-              {uiCopy.tabs.panels}
+            <strong>{mCopy.actionQueueTitle}</strong>
+            <button type="button" class="btn btn-sm" onClick={() => props.onNavigate?.('receipts')}>
+              {mCopy.viewAllBtn}
             </button>
           </div>
-          <div class="table-scroll">
-            <table class="table">
-              <thead>
-                <tr>
-                  <th>{uiCopy.catalog.provider}</th>
-                  <th>{uiCopy.users.ordersLabel}</th>
-                  <th>{uiCopy.panels.successRateLabel}</th>
-                  <th>{uiCopy.metrics.totalRevenue}</th>
-                  <th>{uiCopy.metrics.pnlNetMargin}</th>
-                  <th>{uiCopy.metrics.activeSubscriptions}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {props.analytics.panelAnalytics.map((pa) => {
-                  const healthEntry = props.health[pa.providerKey];
-                  const label =
-                    props.providers.find((p) => p.providerKey === pa.providerKey)?.displayName ??
-                    pa.providerKey;
-                  return (
-                    <tr key={pa.providerKey}>
-                      <td>
-                        <div class="row-wrap">
-                          <strong>{label}</strong>
-                          {healthEntry && (
-                            <span class={`badge ${healthEntry.ok ? 'badge-ok' : 'badge-err'}`}>
-                              {healthEntry.ok ? uiCopy.metrics.healthy : uiCopy.metrics.unhealthy}
-                            </span>
-                          )}
-                        </div>
-                      </td>
-                      <td class="num">{`${fmtNum(pa.completedOrders, loc)} / ${fmtNum(pa.totalOrders, loc)}`}</td>
-                      <td>
-                        <div class="stack-xs">
-                          <span class="num">{`${pa.successRatePct.toFixed(1)}%`}</span>
-                          <SvgProgressBar percent={pa.successRatePct} />
-                        </div>
-                      </td>
-                      <td class="num">{`${fmtNum(pa.revenueToman, loc)} ${uiCopy.toman}`}</td>
-                      <td class="num">{`${fmtNum(pa.profitToman, loc)} ${uiCopy.toman}`}</td>
-                      <td class="num">
-                        {`${fmtNum(pa.activeSubs, loc)} / +${fmtNum(pa.onHoldSubs, loc)}`}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+          {pendingReceipts.length === 0 ? (
+            <div class="empty-box">{mCopy.actionQueueEmpty}</div>
+          ) : (
+            pendingReceipts.map((row) => (
+              <div key={row.receipt.id} class="queue-row">
+                <div class="row-wrap">
+                  <strong class="num">#{row.receipt.id}</strong>
+                  <UserLink
+                    userId={row.receipt.userId}
+                    username={row.username}
+                    firstName={row.firstName}
+                    onOpen={props.onOpenUserDrawer}
+                  />
+                  {row.receipt.instantProvisioned === 1 && (
+                    <span class="badge badge-info">{props.uiCopy.receipts.instantBadge}</span>
+                  )}
+                  {row.duplicates?.hasDuplicate && (
+                    <span class="badge badge-err">{props.uiCopy.receipts.duplicateWarning}</span>
+                  )}
+                </div>
+                <div class="row-wrap num">
+                  <strong>{fmtNum(row.receipt.amountToman, locale)} {props.uiCopy.toman}</strong>
+                  <span class="muted">{fmtTime(row.receipt.createdAt, locale)}</span>
+                </div>
+              </div>
+            ))
+          )}
         </div>
-      )}
+
+        <div class="card stack-sm">
+          <div class="row-between">
+            <strong>{mCopy.upstreamHealth}</strong>
+            <button type="button" class="btn btn-sm" onClick={() => props.onNavigate?.('panels')}>
+              {props.uiCopy.tabs.panels}
+            </button>
+          </div>
+          <div class="row-wrap">
+            {Object.entries(providerHealth).length === 0 ? (
+              <span class="muted">{props.uiCopy.common.noData}</span>
+            ) : (
+              Object.entries(providerHealth).map(([k, h]) => (
+                <div key={k} class="queue-row">
+                  <span class="mono">{k}</span>
+                  <span class={`badge ${h.ok ? 'badge-ok' : 'badge-err'}`}>
+                    {h.ok ? mCopy.healthy : mCopy.unhealthy} ({fmtNum(h.latencyMs, locale)} ms)
+                  </span>
+                </div>
+              ))
+            )}
+          </div>
+
+          {failedOrders.length > 0 && (
+            <div class="stack-xs">
+              <div class="row-between">
+                <strong>{mCopy.failedOrders}</strong>
+                <button type="button" class="btn btn-sm" onClick={() => props.onNavigate?.('orders')}>
+                  {mCopy.viewFailedOrdersBtn}
+                </button>
+              </div>
+              {failedOrders.slice(0, 4).map((fo) => (
+                <div key={fo.order.id} class="queue-row">
+                  <div class="row-wrap">
+                    <strong class="num">#{fo.order.id}</strong>
+                    <UserLink
+                      userId={fo.order.userId}
+                      username={fo.username}
+                      onOpen={props.onOpenUserDrawer}
+                    />
+                  </div>
+                  <div class="row-wrap">
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-primary"
+                      onClick={async () => {
+                        try {
+                          await adminApi.retryOrder(fo.order.id);
+                          props.onStatus(props.uiCopy.statusFeedback.actionOk);
+                          await load();
+                        } catch (err) {
+                          props.onStatus(err instanceof Error ? err.message : 'Failed', true);
+                        }
+                      }}
+                    >
+                      {mCopy.retry}
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-danger"
+                      onClick={async () => {
+                        try {
+                          await adminApi.refundOrder(fo.order.id);
+                          props.onStatus(props.uiCopy.statusFeedback.actionOk);
+                          await load();
+                        } catch (err) {
+                          props.onStatus(err instanceof Error ? err.message : 'Failed', true);
+                        }
+                      }}
+                    >
+                      {mCopy.refund}
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
     </div>
   );
 }

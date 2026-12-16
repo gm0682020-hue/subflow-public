@@ -187,7 +187,11 @@ export class ChannelService {
       }
 
       const roleTitle =
-        opts.kind === 'archive' ? 'کانال بایگانی رسیدها' : 'کانال هشدارها و گزارش‌های مدیریت';
+        opts.kind === 'archive'
+          ? 'کانال بایگانی رسیدها'
+          : opts.kind === 'forced_join'
+            ? 'کانال عضویت اجباری'
+            : 'کانال هشدارها و گزارش‌های مدیریت';
       await this.bot.api.sendMessage(
         cleanId,
         [

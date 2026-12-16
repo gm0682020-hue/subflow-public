@@ -254,7 +254,8 @@ export function createMiniAppRoutes(
       };
     }
 
-    const cardlessMode = !deps.cardPoolService?.peekDefaultCard();
+    const cardlessMode =
+      !settings.payment_card_to_card_enabled || !deps.cardPoolService?.peekDefaultCard();
 
     return {
       copy: deps.copyService.getMiniAppCopy(),
@@ -265,6 +266,10 @@ export function createMiniAppRoutes(
       catalog: sanitizeCatalogForUser(settings),
       config: {
         cardlessMode,
+        paymentCardToCardEnabled: settings.payment_card_to_card_enabled,
+        paymentWalletEnabled: settings.payment_wallet_enabled,
+        instantDeliveryEnabled: settings.instant_delivery_enabled,
+        instantDeliveryRenewEnabled: settings.instant_delivery_renew_enabled,
         walletConfirmMode: settings.wallet_confirm_mode,
         supportTelegram: settings.support_telegram,
         faqItems: settings.faq_items,
@@ -486,6 +491,9 @@ export function createMiniAppRoutes(
     if (cfg.maintenance_mode_enabled) {
       return c.json({ error: { code: 'MAINTENANCE_MODE', message: cfg.maintenance_message_fa } }, 503);
     }
+    if (!cfg.payment_wallet_enabled) {
+      return c.json({ error: { code: 'PAYMENT_DISABLED', message: 'پرداخت با کیف پول موقتاً غیرفعال است.' } }, 403);
+    }
     const userId = c.get('userId');
     const body = await c.req.json().catch(() => null);
     const parsed = walletOrderBodySchema.safeParse(body);
@@ -628,6 +636,9 @@ export function createMiniAppRoutes(
     if (cfg.maintenance_mode_enabled) {
       return c.json({ error: { code: 'MAINTENANCE_MODE', message: cfg.maintenance_message_fa } }, 503);
     }
+    if (!cfg.payment_card_to_card_enabled) {
+      return c.json({ error: { code: 'PAYMENT_DISABLED', message: 'ثبت رسید کارت‌به‌کارت موقتاً غیرفعال است.' } }, 403);
+    }
     const userId = c.get('userId');
     const formData = await c.req.formData().catch(() => null);
     if (!formData) {
@@ -671,14 +682,17 @@ export function createMiniAppRoutes(
           cardNumberSnapshot: fallbackCard?.cardNumber ?? null,
           cardHolderSnapshot: fallbackCard?.cardHolder ?? null,
         });
+        const instantTopup = deps.instantDeliveryService?.tryProvisionTopupImmediately(receipt.id);
         await deps.notifierService.dispatchReceiptToAdmins(receipt.id);
         return c.json(
           {
+            instantProvisioned: Boolean(instantTopup?.credited),
             receipt: {
               id: receipt.id,
               purpose: receipt.purpose,
               amountToman: receipt.amountToman,
               status: receipt.status,
+              instantProvisioned: Boolean(instantTopup?.credited),
               createdAt: receipt.createdAt,
             },
           },
@@ -752,17 +766,31 @@ export function createMiniAppRoutes(
           cardNumberSnapshot: fallbackCard?.cardNumber ?? null,
           cardHolderSnapshot: fallbackCard?.cardHolder ?? null,
         });
+        const instantRes = await deps.instantDeliveryService?.tryProvisionOrderImmediately({
+          orderId: order.id,
+          receiptId: receipt.id,
+          notifyUser: true,
+        });
         await deps.notifierService.dispatchReceiptToAdmins(receipt.id);
         return c.json(
           {
+            instantProvisioned: Boolean(instantRes?.provisioned),
+            subscription: instantRes?.subscription
+              ? {
+                  id: instantRes.subscription.id,
+                  label: instantRes.subscription.label,
+                  subscriptionUrl: instantRes.subscription.subscriptionUrl,
+                }
+              : null,
             order: {
               id: order.id,
               orderType: order.orderType,
-              status: order.status,
+              status: instantRes?.provisioned && instantRes.subscription ? 'completed' : order.status,
               amountToman: order.amountToman,
               requestedDays: order.requestedDays,
               requestedGb: order.requestedGb,
               desiredUsername: order.desiredUsername,
+              isProvisional: Boolean(instantRes?.provisioned),
               createdAt: order.createdAt,
             },
             receipt: {
@@ -770,6 +798,7 @@ export function createMiniAppRoutes(
               purpose: receipt.purpose,
               amountToman: receipt.amountToman,
               status: receipt.status,
+              instantProvisioned: Boolean(instantRes?.provisioned),
               createdAt: receipt.createdAt,
             },
           },

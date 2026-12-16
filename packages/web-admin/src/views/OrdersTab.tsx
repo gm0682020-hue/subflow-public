@@ -6,7 +6,7 @@ import {
   type AdminUiCopy,
   type ProviderCapabilityItem,
 } from '../api/client.js';
-import { Field, fmtNum, fmtTime } from '../components/Field.js';
+import { Field, fmtNum, fmtTime, UserLink } from '../components/Field.js';
 import { HelpTip } from '../components/HelpTip.js';
 import { Modal } from '../components/Modal.js';
 
@@ -274,13 +274,12 @@ export function OrdersTab(props: {
                     <bdi dir="ltr" class="mono">{`#${row.order.id}`}</bdi>
                   </td>
                   <td>
-                    <button
-                      type="button"
-                      class="btn btn-sm"
-                      onClick={() => props.onOpenUser(row.order.userId)}
-                    >
-                      <bdi dir="ltr">{row.username ? `@${row.username}` : String(row.order.userId)}</bdi>
-                    </button>
+                    <UserLink
+                      userId={row.order.userId}
+                      username={row.username}
+                      firstName={row.firstName}
+                      onOpen={props.onOpenUser}
+                    />
                   </td>
                   <td>
                     <div class="stack-xs">

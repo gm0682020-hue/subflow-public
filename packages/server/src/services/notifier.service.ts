@@ -204,8 +204,9 @@ export class NotifierService {
     },
     prefixText?: string,
     deliveryOrderId?: number,
+    bypassDeliveryLock = false,
   ): Promise<boolean> {
-    const effectiveOrderId = deliveryOrderId ?? subscription.orderId ?? null;
+    const effectiveOrderId = bypassDeliveryLock ? null : (deliveryOrderId ?? subscription.orderId ?? null);
     if (!this.claimDeliveryLock(effectiveOrderId)) {
       return false;
     }
@@ -367,8 +368,20 @@ export class NotifierService {
       }
     }
 
+    const dupInfo = this.receiptService.findDuplicateIndicators(receipt);
+    const deliveryBadge =
+      receipt.instantProvisioned === 1
+        ? '⚡ تحویل آنی شده (فعال موقت · در انتظار تایید)'
+        : '⏳ در انتظار بررسی و تایید پیش از تحویل';
+
     const caption = [
       `🧾 <b>رسید جدید #${receipt.id}</b>`,
+      `<b>وضعیت تحویل:</b> ${deliveryBadge}`,
+      ...(dupInfo.hasDuplicate
+        ? [
+            `🚨 <b>هشدار تکرار:</b> تصویر یا کد پیگیری با رسید قبلی (#${[...dupInfo.duplicateImageReceiptIds, ...dupInfo.duplicateRefReceiptIds].slice(0, 3).join(', #')}) مطابقت دارد!`,
+          ]
+        : []),
       `<b>نوع:</b> ${purposeLabel}`,
       `<b>کاربر:</b> ${userDisplay}`,
       `<b>موجودی کیف پول:</b> ${formatToman(user?.walletBalance ?? 0)} تومان`,

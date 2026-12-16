@@ -38,6 +38,14 @@ export interface AdminMetrics {
   activeSubscriptions: number;
   totalRevenueToman: number;
   pendingReceipts: number;
+  provisionalPendingCount: number;
+  provisionalPendingToman: number;
+  manualPendingCount: number;
+  rejectedReceipts7d: number;
+  totalReviewedReceipts7d: number;
+  expiringSoon24hCount: number;
+  highUsage85Count: number;
+  totalWalletLiabilityToman: number;
   payingUsersCount: number;
   averagePurchasePerPayingUserToman: number;
   excludedAdminPurchases: boolean;
@@ -107,6 +115,65 @@ export class MetricsService {
       .select({ total: count() })
       .from(receipts)
       .where(eq(receipts.status, 'pending'))
+      .get();
+
+    const provisionalPendingAgg = this.db
+      .select({
+        cnt: count(),
+        sumToman: sql<number>`COALESCE(SUM(${receipts.amountToman}), 0)`,
+      })
+      .from(receipts)
+      .where(and(eq(receipts.status, 'pending'), eq(receipts.instantProvisioned, 1)))
+      .get();
+
+    const manualPendingRow = this.db
+      .select({ total: count() })
+      .from(receipts)
+      .where(eq(receipts.enforcementStatus, 'manual_pending'))
+      .get();
+
+    const d7 = now - 7 * 86_400_000;
+    const reviewed7dAgg = this.db
+      .select({
+        rejectedCnt: sql<number>`COALESCE(SUM(CASE WHEN ${receipts.status} = 'rejected' THEN 1 ELSE 0 END), 0)`,
+        totalCnt: count(),
+      })
+      .from(receipts)
+      .where(and(inArray(receipts.status, ['approved', 'rejected']), sql`${receipts.reviewedAt} >= ${d7}`))
+      .get();
+
+    const h24Later = now + 24 * 3600_000;
+    const riskSubsRows = this.db
+      .select({
+        cachedUsedBytes: subscriptions.cachedUsedBytes,
+        cachedTotalBytes: subscriptions.cachedTotalBytes,
+        cachedExpiresAt: subscriptions.cachedExpiresAt,
+      })
+      .from(subscriptions)
+      .where(
+        and(
+          eq(subscriptions.isTrial, 0),
+          isNull(subscriptions.supersededBySubscriptionId),
+          sql`(${subscriptions.cachedStatus} IS NULL OR ${subscriptions.cachedStatus} = 'active' OR ${subscriptions.cachedStatus} = 'on_hold')`,
+        ),
+      )
+      .all();
+    let expiringSoon24hCount = 0;
+    let highUsage85Count = 0;
+    for (const s of riskSubsRows) {
+      if (s.cachedExpiresAt && s.cachedExpiresAt > now && s.cachedExpiresAt <= h24Later) {
+        expiringSoon24hCount += 1;
+      }
+      if (s.cachedTotalBytes && s.cachedTotalBytes > 0 && s.cachedUsedBytes !== null) {
+        if (s.cachedUsedBytes / s.cachedTotalBytes >= 0.85) {
+          highUsage85Count += 1;
+        }
+      }
+    }
+
+    const totalWalletRow = this.db
+      .select({ total: sql<number>`COALESCE(SUM(${users.walletBalance}), 0)` })
+      .from(users)
       .get();
 
     const baseOrderConds = [
@@ -250,6 +317,14 @@ export class MetricsService {
       activeSubscriptions: activeSubsRow?.total ?? 0,
       totalRevenueToman: revenue,
       pendingReceipts: pendingReceiptsRow?.total ?? 0,
+      provisionalPendingCount: Number(provisionalPendingAgg?.cnt ?? 0),
+      provisionalPendingToman: Number(provisionalPendingAgg?.sumToman ?? 0),
+      manualPendingCount: Number(manualPendingRow?.total ?? 0),
+      rejectedReceipts7d: Number(reviewed7dAgg?.rejectedCnt ?? 0),
+      totalReviewedReceipts7d: Number(reviewed7dAgg?.totalCnt ?? 0),
+      expiringSoon24hCount,
+      highUsage85Count,
+      totalWalletLiabilityToman: Number(totalWalletRow?.total ?? 0),
       payingUsersCount: payingUsers,
       averagePurchasePerPayingUserToman: avgPurchase,
       excludedAdminPurchases: excludeAdmins,
@@ -426,6 +501,8 @@ export class MetricsService {
         ordersCount: number;
         newUsersCount: number;
         topupsToman: number;
+        approvedReceiptsCount: number;
+        rejectedReceiptsCount: number;
       }
     >();
     for (let i = seriesDays - 1; i >= 0; i--) {
@@ -440,6 +517,8 @@ export class MetricsService {
         ordersCount: 0,
         newUsersCount: 0,
         topupsToman: 0,
+        approvedReceiptsCount: 0,
+        rejectedReceiptsCount: 0,
       });
     }
 
@@ -621,18 +700,39 @@ export class MetricsService {
       }
     }
 
+    let rejectedReceiptsCount = 0;
+    let rejectedReceiptsToman = 0;
+    let provisionalPendingCount = 0;
+    let provisionalPendingToman = 0;
     for (const r of allReceipts) {
       if (excludeAdmins && adminIdSet.has(r.userId)) continue;
-      if (r.status === 'approved' && r.purpose === 'wallet_topup') {
-        const amt = r.approvedAmountToman ?? r.amountToman;
-        const b = buckets.get(toTehranDay(r.reviewedAt ?? r.createdAt));
-        if (b) b.topupsToman += amt;
+      if (r.status === 'pending' && r.instantProvisioned === 1) {
+        provisionalPendingCount += 1;
+        provisionalPendingToman += r.amountToman;
+      }
+      const inRcptWin = startMs === 0 || (r.reviewedAt ?? r.createdAt) >= startMs;
+      const b = buckets.get(toTehranDay(r.reviewedAt ?? r.createdAt));
+      if (r.status === 'approved') {
+        if (b) b.approvedReceiptsCount += 1;
+        if (r.purpose === 'wallet_topup' && b) {
+          b.topupsToman += r.approvedAmountToman ?? r.amountToman;
+        }
+      } else if (r.status === 'rejected') {
+        if (b) b.rejectedReceiptsCount += 1;
+        if (inRcptWin) {
+          rejectedReceiptsCount += 1;
+          rejectedReceiptsToman += r.amountToman;
+        }
       }
     }
 
     let windowCommissions = 0;
+    let fraudClawbackToman = 0;
     const commEarnedByUser = new Map<number, number>();
     for (const tx of allWalletTx) {
+      if (tx.type === 'fraud_clawback' && (startMs === 0 || tx.createdAt >= startMs)) {
+        fraudClawbackToman += Math.abs(tx.amountToman);
+      }
       if (tx.type !== 'referral_commission') continue;
       commEarnedByUser.set(tx.userId, (commEarnedByUser.get(tx.userId) ?? 0) + tx.amountToman);
       if (startMs === 0 || tx.createdAt >= startMs) {
@@ -700,6 +800,11 @@ export class MetricsService {
           windowRevenue > 0
             ? Math.round(((windowRevenue - windowCost - windowCommissions) * 1000) / windowRevenue) / 10
             : 0,
+        provisionalPendingCount,
+        provisionalPendingToman,
+        rejectedReceiptsCount,
+        rejectedReceiptsToman,
+        fraudClawbackToman,
         byPaymentMethod,
         byOrderType,
         topProducts: Array.from(topProductsMap.values()).sort((a, b) => b.revenueToman - a.revenueToman).slice(0, 10),

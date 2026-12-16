@@ -544,6 +544,10 @@ export class ProvisioningService {
       preExpiresAtMs?: number | null;
       preTotalBytes?: number;
       preUsedBytes?: number;
+      preStatus?: string | null;
+      targetSubId?: number;
+      addedGb?: number;
+      addedDays?: number;
       orderRef?: string;
       applied?: boolean;
       appliedAt?: number;
@@ -626,6 +630,13 @@ export class ProvisioningService {
       const doneCheckpoint: RenewalCheckpoint = {
         applied: true,
         appliedAt,
+        preExpiresAtMs: checkpoint.preExpiresAtMs,
+        preTotalBytes: checkpoint.preTotalBytes,
+        preUsedBytes: checkpoint.preUsedBytes,
+        preStatus: checkpoint.preStatus ?? existingSub.cachedStatus,
+        targetSubId: checkpoint.targetSubId ?? existingSub.id,
+        addedGb: spec.trafficGb,
+        addedDays: spec.durationDays,
         replacedSubscriptionUrl: false,
         upstream,
       };
@@ -655,6 +666,10 @@ export class ProvisioningService {
         preExpiresAtMs: preStatus?.expiresAtMs ?? existingSub.cachedExpiresAt ?? null,
         preTotalBytes: preStatus?.totalBytes ?? existingSub.cachedTotalBytes ?? undefined,
         preUsedBytes: preStatus?.usedBytes ?? existingSub.cachedUsedBytes ?? undefined,
+        preStatus: preStatus?.status ?? existingSub.cachedStatus ?? null,
+        targetSubId: existingSub.id,
+        addedGb: spec.trafficGb,
+        addedDays: spec.durationDays,
         orderRef,
       };
       runImmediateTx(this.sqlite, this.db, (txDb) => {
@@ -708,6 +723,13 @@ export class ProvisioningService {
       const doneCheckpoint: RenewalCheckpoint = {
         applied: true,
         appliedAt,
+        preExpiresAtMs: startCheckpoint.preExpiresAtMs,
+        preTotalBytes: startCheckpoint.preTotalBytes,
+        preUsedBytes: startCheckpoint.preUsedBytes,
+        preStatus: startCheckpoint.preStatus,
+        targetSubId: existingSub.id,
+        addedGb: spec.trafficGb,
+        addedDays: spec.durationDays,
         replacedSubscriptionUrl,
         upstream,
       };

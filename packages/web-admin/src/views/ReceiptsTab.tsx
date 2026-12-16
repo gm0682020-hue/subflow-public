@@ -1,343 +1,545 @@
-import { useState } from 'preact/hooks';
-import { adminApi, type AdminReceiptRow, type AdminUiCopy } from '../api/client.js';
-import { Field, fmtNum, fmtTime, normalizeDigitsInput } from '../components/Field.js';
+import { useEffect, useState } from 'preact/hooks';
+import {
+  adminApi,
+  type AdminReceiptRow,
+  type AdminUiCopy,
+  type ReceiptImpactSummary,
+} from '../api/client.js';
+import { Field, fmtNum, fmtTime, normalizeDigitsInput, UserLink } from '../components/Field.js';
+import { HelpTip } from '../components/HelpTip.js';
 import { Modal } from '../components/Modal.js';
 
-type ZoomLevel = 100 | 150 | 200 | 250;
-type RotDeg = 0 | 90 | 180 | 270;
-
-const ZOOM_STEPS: readonly ZoomLevel[] = [100, 150, 200, 250];
-const ROT_STEPS: readonly RotDeg[] = [0, 90, 180, 270];
+export type ReceiptFilterValue =
+  | 'pending'
+  | 'instant_pending'
+  | 'manual_pending'
+  | 'approved'
+  | 'rejected'
+  | 'all';
 
 export function ReceiptsTab(props: {
   uiCopy: AdminUiCopy;
-  receiptFilter: string;
+  receiptFilter: ReceiptFilterValue;
   receiptSearch: string;
-  receiptCounts: { pending: number; approved: number; rejected: number; all: number };
+  receiptCounts: {
+    pending: number;
+    approved: number;
+    rejected: number;
+    instantPending?: number;
+    manualPending?: number;
+    all: number;
+  };
   receipts: AdminReceiptRow[];
   busyKey: string | null;
-  onChangeFilter: (next: string) => void;
+  onChangeFilter: (next: ReceiptFilterValue) => void;
   onChangeSearch: (next: string) => void;
-  onRunSearch: () => Promise<void>;
-  onOpenUser: (userId: number) => Promise<void>;
+  onRunSearch: () => void;
+  onOpenUser: (userId: number) => void;
   onRunAction: (key: string, fn: () => Promise<string | void>, okText?: string) => Promise<void>;
   onReload: () => Promise<void>;
 }) {
   const { uiCopy } = props;
   const loc = uiCopy.locale;
+  const rCopy = uiCopy.receipts;
+
   const [rejectReasons, setRejectReasons] = useState<Record<number, string>>({});
   const [approvedAmounts, setApprovedAmounts] = useState<Record<number, string>>({});
-  const [viewTransforms, setViewTransforms] = useState<Record<number, { zoom: ZoomLevel; rot: RotDeg }>>({});
+  const [restrictUsers, setRestrictUsers] = useState<Record<number, boolean>>({});
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const [impacts, setImpacts] = useState<Record<number, ReceiptImpactSummary>>({});
+  const [lightboxImgUrl, setLightboxImgUrl] = useState<string | null>(null);
+  const [zoom, setZoom] = useState<100 | 150 | 200 | 250>(100);
+  const [rotation, setRotation] = useState<0 | 90 | 180 | 270>(0);
 
-  const [zoomImgSrc, setZoomImgSrc] = useState<string | null>(null);
-  const [zoomTitle, setZoomTitle] = useState<string>('');
-  const [modalZoom, setModalZoom] = useState<ZoomLevel>(100);
-  const [modalRot, setModalRot] = useState<RotDeg>(0);
+  useEffect(() => {
+    setSelectedIds((prev) => prev.filter((id) => props.receipts.some((r) => r.receipt.id === id)));
+  }, [props.receipts]);
 
-  const statuses = ['pending', 'approved', 'rejected', 'all'] as const;
-
-  const getTransform = (id: number) => viewTransforms[id] ?? { zoom: 100 as ZoomLevel, rot: 0 as RotDeg };
-
-  const stepZoom = (id: number, dir: 1 | -1) => {
-    const cur = getTransform(id);
-    const idx = ZOOM_STEPS.indexOf(cur.zoom);
-    const nextIdx = Math.max(0, Math.min(ZOOM_STEPS.length - 1, idx + dir));
-    setViewTransforms((prev) => ({ ...prev, [id]: { ...cur, zoom: ZOOM_STEPS[nextIdx]! } }));
+  const loadImpact = async (receiptId: number) => {
+    try {
+      const res = await adminApi.getReceiptImpact(receiptId);
+      setImpacts((prev) => ({ ...prev, [receiptId]: res.impact }));
+    } catch {
+      // Ignore impact fetch error
+    }
   };
 
-  const rotateCard = (id: number) => {
-    const cur = getTransform(id);
-    const next = ROT_STEPS[(ROT_STEPS.indexOf(cur.rot) + 1) % ROT_STEPS.length]!;
-    setViewTransforms((prev) => ({ ...prev, [id]: { ...cur, rot: next } }));
+  const pendingVisibleIds = props.receipts
+    .filter((r) => r.receipt.status === 'pending')
+    .map((r) => r.receipt.id);
+
+  const toggleSelect = (id: number) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
 
-  const resetCard = (id: number) => {
-    setViewTransforms((prev) => ({ ...prev, [id]: { zoom: 100, rot: 0 } }));
-  };
+  const allPendingSelected =
+    pendingVisibleIds.length > 0 && pendingVisibleIds.every((id) => selectedIds.includes(id));
 
-  const openLightbox = (src: string, title: string, init: { zoom: ZoomLevel; rot: RotDeg }) => {
-    setZoomImgSrc(src);
-    setZoomTitle(title);
-    setModalZoom(init.zoom);
-    setModalRot(init.rot);
+  const tabs: Array<{ key: ReceiptFilterValue; label: string; count?: number; warn?: boolean }> = [
+    { key: 'pending', label: rCopy.pending, count: props.receiptCounts.pending },
+    {
+      key: 'instant_pending',
+      label: rCopy.filterInstantPending,
+      count: props.receiptCounts.instantPending ?? 0,
+      warn: (props.receiptCounts.instantPending ?? 0) > 0,
+    },
+    {
+      key: 'manual_pending',
+      label: rCopy.filterManualPending,
+      count: props.receiptCounts.manualPending ?? 0,
+      warn: (props.receiptCounts.manualPending ?? 0) > 0,
+    },
+    { key: 'approved', label: rCopy.approved, count: props.receiptCounts.approved },
+    { key: 'rejected', label: rCopy.rejected, count: props.receiptCounts.rejected },
+    { key: 'all', label: rCopy.all, count: props.receiptCounts.all },
+  ];
+
+  const exportCsv = () => {
+    const header = ['id', 'userId', 'username', 'purpose', 'amountToman', 'status', 'instantProvisioned', 'enforcementStatus', 'createdAt'];
+    const lines = [header.join(',')];
+    for (const row of props.receipts) {
+      const r = row.receipt;
+      lines.push(
+        [
+          r.id,
+          r.userId,
+          JSON.stringify(row.username ?? ''),
+          r.purpose,
+          r.amountToman,
+          r.status,
+          r.instantProvisioned ?? 0,
+          r.enforcementStatus ?? 'none',
+          new Date(r.createdAt).toISOString(),
+        ].join(','),
+      );
+    }
+    const blob = new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `receipts-${props.receiptFilter}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   return (
     <div class="stack-md">
       <div class="page-intro">
-        <div>
-          <h2>{uiCopy.receipts.introTitle}</h2>
-          <p>{uiCopy.receipts.introText}</p>
+        <div class="row-between">
+          <div>
+            <h2>{rCopy.introTitle}</h2>
+            <p>{rCopy.introText}</p>
+          </div>
+          <button type="button" class="btn btn-sm" onClick={exportCsv}>
+            {uiCopy.common.exportCsv}
+          </button>
         </div>
       </div>
 
-      <section class="card stack-md">
+      <div class="card stack-sm">
+        <div class="tabs">
+          {tabs.map((t) => (
+            <button
+              key={t.key}
+              type="button"
+              class={`btn btn-sm ${props.receiptFilter === t.key ? 'btn-primary' : ''}`}
+              onClick={() => props.onChangeFilter(t.key)}
+            >
+              <span>{t.label}</span>
+              {typeof t.count === 'number' && (
+                <span class={`badge num ${t.warn ? 'badge-err' : ''}`}>{fmtNum(t.count, loc)}</span>
+              )}
+            </button>
+          ))}
+        </div>
+
         <div class="row-between">
-          <div class="tabs">
-            {statuses.map((st) => (
-              <button
-                key={st}
-                type="button"
-                class={`btn ${props.receiptFilter === st ? 'btn-primary' : ''}`}
-                disabled={props.busyKey !== null}
-                onClick={() => props.onChangeFilter(st)}
-              >
-                {uiCopy.receipts[st]}{' '}
-                <span class="num">({fmtNum(props.receiptCounts[st] ?? 0, loc)})</span>
-              </button>
-            ))}
-          </div>
           <div class="row-inline">
-            <Field label={uiCopy.receipts.searchPlaceholder} tip={uiCopy.tooltips.receiptSearch}>
+            <Field label={uiCopy.common.search} tip={uiCopy.tooltips.receiptSearch}>
               <input
                 class="input search-input"
-                placeholder={uiCopy.receipts.searchPlaceholder}
+                placeholder={rCopy.searchPlaceholder}
                 value={props.receiptSearch}
                 onInput={(e) => props.onChangeSearch((e.target as HTMLInputElement).value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') void props.onRunSearch();
+                  if (e.key === 'Enter') props.onRunSearch();
                 }}
               />
             </Field>
+            <button type="button" class="btn" onClick={props.onRunSearch}>
+              {uiCopy.common.search}
+            </button>
+          </div>
+
+          {pendingVisibleIds.length > 0 && (
+            <label class="check-inline">
+              <input
+                type="checkbox"
+                checked={allPendingSelected}
+                onChange={() => {
+                  if (allPendingSelected) {
+                    setSelectedIds((prev) => prev.filter((id) => !pendingVisibleIds.includes(id)));
+                  } else {
+                    setSelectedIds((prev) => Array.from(new Set([...prev, ...pendingVisibleIds])));
+                  }
+                }}
+              />
+              <span>{uiCopy.common.selectAll}</span>
+            </label>
+          )}
+        </div>
+      </div>
+
+      {selectedIds.length > 0 && (
+        <div class="bulk-bar">
+          <strong class="num">
+            {fmtNum(selectedIds.length, loc)} {uiCopy.common.selectedCount}
+          </strong>
+          <div class="row-wrap">
             <button
               type="button"
-              class="btn btn-primary"
+              class="btn btn-sm btn-success"
               disabled={props.busyKey !== null}
-              onClick={() => void props.onRunSearch()}
+              onClick={() => {
+                if (!window.confirm(rCopy.batchApproveConfirm)) return;
+                void props.onRunAction('rcpt-batch-approve', async () => {
+                  const res = await adminApi.batchApproveReceipts(selectedIds);
+                  setSelectedIds([]);
+                  await props.onReload();
+                  return `${rCopy.batchApprovedMsg}: ${fmtNum(res.approved, loc)}/${fmtNum(res.total, loc)}`;
+                });
+              }}
             >
-              {props.busyKey === 'rcpt-search' ? uiCopy.statusFeedback.loading : uiCopy.users.search}
+              {rCopy.batchApproveBtn}
+            </button>
+            <button type="button" class="btn btn-sm" onClick={() => setSelectedIds([])}>
+              {uiCopy.common.clearSelection}
             </button>
           </div>
         </div>
+      )}
 
-        {props.receipts.length === 0 && (
-          <div class="empty-box">{uiCopy.receipts.emptyList}</div>
-        )}
+      {props.receipts.length === 0 ? (
+        <div class="empty-box">{rCopy.emptyList}</div>
+      ) : (
+        <div class="stack-md">
+          {props.receipts.map((row) => {
+            const r = row.receipt;
+            const imgUrl = r.imagePath ? `/api/admin/receipts/${r.id}/image` : null;
+            const statusClass =
+              r.status === 'approved' ? 'badge-ok' : r.status === 'rejected' ? 'badge-err' : 'badge-warn';
+            const impact = impacts[r.id];
+            const editedRaw = approvedAmounts[r.id] ?? '';
+            const editedNum = Number(normalizeDigitsInput(editedRaw));
+            const isValidCustomAmt =
+              Number.isInteger(editedNum) && editedNum > 0 && editedNum < r.amountToman;
+            const restrictChecked =
+              restrictUsers[r.id] !== undefined ? restrictUsers[r.id]! : true;
 
-        {props.receipts.map((row) => {
-          const r = row.receipt;
-          const rawAmt = approvedAmounts[r.id] ?? '';
-          const parsedAmt = Number(normalizeDigitsInput(rawAmt));
-          const isValidUnderpay = Number.isInteger(parsedAmt) && parsedAmt > 0 && parsedAmt < r.amountToman;
-          const reasonVal = rejectReasons[r.id] ?? '';
-          const imgUrl = `/api/admin/receipts/${r.id}/image`;
-          const tr = getTransform(r.id);
-
-          return (
-            <div key={r.id} class="card stack-sm">
-              <div class="row-between">
-                <div class="row-wrap">
-                  <strong class="num">
-                    #{r.id} — {fmtNum(r.amountToman, loc)} {uiCopy.toman}
-                  </strong>
-                  <span class={`badge ${r.purpose === 'order_payment' ? 'badge-warn' : ''}`}>
-                    {r.purpose === 'wallet_topup'
-                      ? uiCopy.receipts.purposeTopup
-                      : uiCopy.receipts.purposeOrder}
-                  </span>
-                  <span
-                    class={`badge ${
-                      r.status === 'approved'
-                        ? 'badge-ok'
-                        : r.status === 'rejected'
-                          ? 'badge-err'
-                          : 'badge-warn'
-                    }`}
-                  >
-                    {uiCopy.receipts.statuses[r.status] ?? uiCopy.receipts[r.status]}
-                  </span>
-                  {row.orderProviderKey && (
-                    <span class="badge ltr-code">
-                      {row.orderProviderKey} • {row.orderGb ?? '—'}G / {row.orderDays ?? '—'}d
-                    </span>
-                  )}
-                  {row.orderDesiredUsername && (
+            return (
+              <div
+                key={r.id}
+                class={`card stack-sm ${r.instantProvisioned === 1 && r.status === 'pending' ? 'card-warn-top' : ''}`}
+              >
+                <div class="row-between">
+                  <div class="row-wrap">
+                    {r.status === 'pending' && (
+                      <input
+                        type="checkbox"
+                        checked={selectedIds.includes(r.id)}
+                        onChange={() => toggleSelect(r.id)}
+                      />
+                    )}
+                    <strong class="num">#{r.id}</strong>
+                    <UserLink
+                      userId={r.userId}
+                      username={row.username}
+                      firstName={row.firstName}
+                      onOpen={props.onOpenUser}
+                    />
+                    <span class={`badge ${statusClass}`}>{rCopy.statuses[r.status] ?? r.status}</span>
+                    {r.instantProvisioned === 1 && (
+                      <span class="badge badge-info">{rCopy.instantBadge}</span>
+                    )}
+                    {r.enforcementStatus && r.enforcementStatus !== 'none' && (
+                      <span class={`badge ${r.enforcementStatus === 'manual_pending' ? 'badge-err' : 'badge-warn'}`}>
+                        {rCopy.enforcementStatuses[r.enforcementStatus] ?? r.enforcementStatus}
+                      </span>
+                    )}
+                    {row.instantDeliveryBlocked === 1 && (
+                      <span class="badge badge-err">{uiCopy.users.instantBlockedBadge}</span>
+                    )}
                     <span class="badge">
-                      {uiCopy.receipts.desiredUsernameLabel}:{' '}
-                      <bdi dir="ltr" class="ltr-code">
-                        {row.orderDesiredUsername}
-                      </bdi>
+                      {r.purpose === 'wallet_topup' ? rCopy.purposeTopup : rCopy.purposeOrder}
                     </span>
-                  )}
+                  </div>
+                  <span class="num muted">{fmtTime(r.createdAt, loc)}</span>
                 </div>
 
-                <div class="row-wrap">
-                  <bdi dir="ltr" class="ltr-code">
-                    {row.username ? `@${row.username} (${r.userId})` : r.userId}
-                  </bdi>
-                  {typeof row.walletBalance === 'number' && (
-                    <span class="badge num">
-                      {uiCopy.users.balance}: {fmtNum(row.walletBalance, loc)} {uiCopy.toman}
+                {row.duplicates?.hasDuplicate && (
+                  <div class="dup-alert">
+                    {rCopy.duplicateWarning} — {rCopy.duplicateMatchesLabel}{' '}
+                    <span class="num">
+                      {[...row.duplicates.duplicateImageReceiptIds, ...row.duplicates.duplicateRefReceiptIds]
+                        .map((id) => `#${id}`)
+                        .join(', ')}
                     </span>
-                  )}
-                  <button
-                    type="button"
-                    class="btn btn-sm"
-                    disabled={props.busyKey !== null}
-                    onClick={() => void props.onOpenUser(r.userId)}
-                  >
-                    {uiCopy.receipts.openUserProfile}
-                  </button>
-                </div>
-              </div>
+                  </div>
+                )}
 
-              <div class="row-between muted">
-                <div class="row-wrap">
-                  <span>{fmtTime(r.createdAt, loc)}</span>
-                  {r.cardNumberSnapshot && (
-                    <span>
-                      • {uiCopy.receipts.cardLabel}:{' '}
-                      <bdi dir="ltr" class="ltr-code">
-                        {r.cardNumberSnapshot}
-                      </bdi>
-                    </span>
-                  )}
-                  {r.referenceCode && (
-                    <span>
-                      • <bdi dir="ltr" class="ltr-code">{r.referenceCode}</bdi>
-                    </span>
-                  )}
-                </div>
-                <span
-                  class={`badge ${
-                    r.archiveStatus === 'archived'
-                      ? 'badge-ok'
-                      : r.archiveStatus === 'failed'
-                        ? 'badge-err'
-                        : 'badge-warn'
-                  }`}
-                >
-                  {uiCopy.receipts.archiveStatusLabel}:{' '}
-                  {uiCopy.receipts.archiveStatuses[r.archiveStatus] ?? r.archiveStatus}
-                </span>
-              </div>
-
-              {r.approvedAmountToman != null && r.approvedAmountToman !== r.amountToman && (
-                <div class="badge badge-warn num">
-                  {uiCopy.receipts.adjustedAmountLabel}: {fmtNum(r.approvedAmountToman, loc)} {uiCopy.toman}
-                </div>
-              )}
-              {r.rejectionReason && (
-                <div class="muted">
-                  {uiCopy.receipts.reasonNoteLabel}: {r.rejectionReason}
-                </div>
-              )}
-              {r.archiveError && <div class="badge badge-err ltr-code">{r.archiveError}</div>}
-
-              <div class={r.status === 'pending' ? 'receipt-grid' : 'receipt-grid-readonly'}>
-                <div class="stack-sm min-w-0">
-                  {r.status !== 'pending' && (
-                    <div class="card stack-xs">
-                      <div class="row-between">
-                        <strong>#{r.id}</strong>
-                        <span
-                          class={`badge ${
-                            r.status === 'approved' ? 'badge-ok' : 'badge-err'
-                          }`}
-                        >
-                          {uiCopy.receipts.statuses[r.status] ?? uiCopy.receipts[r.status]}
-                        </span>
-                      </div>
-                      <div class="kpi-strip">
-                        <div class="kpi">
-                          <span class="muted">{uiCopy.orders.colAmount}</span>
-                          <strong class="num">
-                            {fmtNum(r.approvedAmountToman ?? r.amountToman, loc)} {uiCopy.toman}
-                          </strong>
-                        </div>
-                        <div class="kpi">
-                          <span class="muted">{uiCopy.orders.colTypeMethod}</span>
-                          <strong>
-                            {r.purpose === 'wallet_topup'
-                              ? uiCopy.receipts.purposeTopup
-                              : uiCopy.receipts.purposeOrder}
-                          </strong>
-                        </div>
-                      </div>
-                      {r.cardNumberSnapshot && (
-                        <div class="row-between">
-                          <span class="muted">{uiCopy.receipts.cardLabel}</span>
-                          <bdi dir="ltr" class="ltr-code">{r.cardNumberSnapshot}</bdi>
-                        </div>
-                      )}
-                      {r.referenceCode && (
-                        <div class="row-between">
-                          <span class="muted">{uiCopy.transactions.colRef}</span>
-                          <bdi dir="ltr" class="ltr-code">{r.referenceCode}</bdi>
-                        </div>
+                <div class="receipt-grid">
+                  <div class="stack-xs">
+                    <div class="receipt-viewport">
+                      {imgUrl ? (
+                        <img
+                          src={imgUrl}
+                          alt={`#${r.id}`}
+                          class="receipt-stage-img zoom-100"
+                          onClick={() => {
+                            setZoom(100);
+                            setRotation(0);
+                            setLightboxImgUrl(imgUrl);
+                          }}
+                        />
+                      ) : (
+                        <span class="muted">{rCopy.noImage}</span>
                       )}
                     </div>
-                  )}
-                  {r.status === 'pending' && (
-                    <>
+                    {imgUrl && (
                       <button
                         type="button"
-                        class="btn btn-success"
-                        disabled={props.busyKey !== null}
-                        onClick={() =>
-                          void props.onRunAction(
-                            `rcpt-app-${r.id}`,
-                            async () => {
-                              const rawEdited = rawAmt.trim()
-                                ? Number(normalizeDigitsInput(rawAmt))
-                                : undefined;
-                              const res = await adminApi.reviewReceipt(
-                                r.id,
-                                'approved',
-                                reasonVal || undefined,
-                                rawEdited,
-                              );
-                              await props.onReload();
-                              return res.underpaid
-                                ? uiCopy.receipts.underpaidSavedMsg
-                                : `${uiCopy.receipts.approvedMsg} (#${r.id})`;
-                            },
-                          )
-                        }
+                        class="btn btn-sm"
+                        onClick={() => {
+                          setZoom(100);
+                          setRotation(0);
+                          setLightboxImgUrl(imgUrl);
+                        }}
                       >
-                        {props.busyKey === `rcpt-app-${r.id}`
-                          ? uiCopy.statusFeedback.processing
-                          : uiCopy.receipts.approve}
+                        {rCopy.zoomBtn}
                       </button>
+                    )}
+                  </div>
 
-                      <div class="card stack-xs">
-                        <span class="muted">{uiCopy.receipts.presetReasonsTitle}</span>
+                  <div class="stack-sm">
+                    <div class="row-between">
+                      <div>
+                        <strong class="num">
+                          {fmtNum(r.amountToman, loc)} {uiCopy.toman}
+                        </strong>
+                        {r.approvedAmountToman && r.approvedAmountToman !== r.amountToman && (
+                          <div class="badge badge-warn num">
+                            {rCopy.adjustedAmountLabel}: {fmtNum(r.approvedAmountToman, loc)} {uiCopy.toman}
+                          </div>
+                        )}
+                      </div>
+                      <div class="row-wrap muted num">
+                        {r.cardNumberSnapshot && (
+                          <span>
+                            {rCopy.cardLabel}: <span class="mono">{r.cardNumberSnapshot}</span>
+                          </span>
+                        )}
+                        {r.referenceCode && (
+                          <span>
+                            Ref: <span class="mono">{r.referenceCode}</span>
+                          </span>
+                        )}
+                        <span>
+                          {uiCopy.users.balance}: {fmtNum(row.walletBalance ?? 0, loc)} {uiCopy.toman}
+                        </span>
+                      </div>
+                    </div>
+
+                    {row.orderType && (
+                      <div class="row-wrap muted num">
+                        <span>{uiCopy.orders.orderTypes[row.orderType] ?? row.orderType}</span>
+                        {row.orderProviderKey && <span class="mono">{row.orderProviderKey}</span>}
+                        {row.orderGb && (
+                          <span>
+                            {fmtNum(row.orderGb, loc)} {uiCopy.common.unitGb}
+                          </span>
+                        )}
+                        {row.orderDays && (
+                          <span>
+                            {fmtNum(row.orderDays, loc)} {uiCopy.common.unitDay}
+                          </span>
+                        )}
+                        {row.orderDesiredUsername && (
+                          <span>
+                            {rCopy.desiredUsernameLabel}: <span class="mono">{row.orderDesiredUsername}</span>
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    {(r.instantProvisioned === 1 || r.enforcementStatus === 'manual_pending') && !impact && (
+                      <div>
+                        <button type="button" class="btn btn-sm" onClick={() => void loadImpact(r.id)}>
+                          {rCopy.impactTitle}
+                        </button>
+                      </div>
+                    )}
+
+                    {impact && (
+                      <div class="impact-box">
+                        <strong>{rCopy.impactTitle}</strong>
+                        {impact.linkedOrder && (
+                          <div class="row-between num">
+                            <span>{rCopy.impactProvisionalOrder}</span>
+                            <span>
+                              #{impact.linkedOrder.id} ({uiCopy.orders.statuses[impact.linkedOrder.status] ?? impact.linkedOrder.status})
+                            </span>
+                          </div>
+                        )}
+                        {impact.linkedSubscription && (
+                          <div class="row-between num">
+                            <span>{rCopy.impactProvisionalSub}</span>
+                            <span>
+                              #{impact.linkedSubscription.id} ({impact.linkedSubscription.label}) —{' '}
+                              {uiCopy.subscriptions.statuses[impact.linkedSubscription.status] ?? impact.linkedSubscription.status}
+                            </span>
+                          </div>
+                        )}
+                        {impact.provisionalWalletCreditToman > 0 && (
+                          <div class="row-between num">
+                            <span>{rCopy.impactWalletCredit}</span>
+                            <span>
+                              {fmtNum(impact.provisionalWalletCreditToman, loc)} {uiCopy.toman}
+                            </span>
+                          </div>
+                        )}
+                        {impact.downstreamWalletOrders.length > 0 && (
+                          <div class="row-between num">
+                            <span>{rCopy.impactDownstreamOrders}</span>
+                            <span>{fmtNum(impact.downstreamWalletOrders.length, loc)}</span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <div class="row-between muted">
+                      <span>
+                        {rCopy.archiveStatusLabel}:{' '}
+                        {rCopy.archiveStatuses[r.archiveStatus] ?? r.archiveStatus}
+                      </span>
+                      {r.archiveStatus === 'failed' && (
+                        <button
+                          type="button"
+                          class="btn btn-sm"
+                          onClick={() =>
+                            void props.onRunAction(`arch-${r.id}`, async () => {
+                              await adminApi.retryReceiptArchive(r.id);
+                              await props.onReload();
+                            })
+                          }
+                        >
+                          {rCopy.archiveRetryOne}
+                        </button>
+                      )}
+                    </div>
+
+                    {r.rejectionReason && (
+                      <div class="muted">
+                        {rCopy.reasonNoteLabel}: {r.rejectionReason}
+                      </div>
+                    )}
+
+                    {r.status === 'pending' && (
+                      <div class="stack-sm">
                         <div class="chip-row">
-                          {uiCopy.receipts.presetRejectionReasons.map((preset, idx) => (
+                          {rCopy.presetRejectionReasons.map((reason) => (
                             <button
-                              key={idx}
+                              key={reason}
                               type="button"
-                              class="btn btn-sm btn-danger"
-                              disabled={props.busyKey !== null}
-                              onClick={() =>
-                                void props.onRunAction(
-                                  `rcpt-rej-p-${r.id}-${idx}`,
-                                  async () => {
-                                    await adminApi.reviewReceipt(r.id, 'rejected', preset);
-                                    await props.onReload();
-                                    return `${uiCopy.receipts.rejectedMsg} (#${r.id})`;
-                                  },
-                                )
-                              }
+                              class="btn btn-sm"
+                              onClick={() => setRejectReasons((prev) => ({ ...prev, [r.id]: reason }))}
                             >
-                              {preset}
+                              {reason}
                             </button>
                           ))}
                         </div>
-                        <div class="row-between">
-                          <Field label={uiCopy.receipts.reasonPlaceholder} tip={uiCopy.tooltips.rejectionReason}>
+
+                        <div class="grid grid-2">
+                          <Field label={rCopy.reasonNoteLabel} tip={uiCopy.tooltips.rejectionReason}>
                             <input
                               class="input"
-                              placeholder={uiCopy.receipts.reasonPlaceholder}
-                              value={reasonVal}
+                              placeholder={rCopy.reasonPlaceholder}
+                              value={rejectReasons[r.id] ?? ''}
                               onInput={(e) =>
-                                setRejectReasons({
-                                  ...rejectReasons,
+                                setRejectReasons((prev) => ({
+                                  ...prev,
                                   [r.id]: (e.target as HTMLInputElement).value,
-                                })
+                                }))
                               }
                             />
                           </Field>
+                          <Field label={rCopy.editApprovedAmountLabel} tip={uiCopy.tooltips.approvedAmountEdit}>
+                            <input
+                              class="input num"
+                              placeholder={fmtNum(r.amountToman, loc)}
+                              value={editedRaw}
+                              onInput={(e) =>
+                                setApprovedAmounts((prev) => ({
+                                  ...prev,
+                                  [r.id]: (e.target as HTMLInputElement).value,
+                                }))
+                              }
+                            />
+                          </Field>
+                        </div>
+
+                        <label class="check-inline">
+                          <input
+                            type="checkbox"
+                            checked={restrictChecked}
+                            onChange={(e) =>
+                              setRestrictUsers((prev) => ({
+                                ...prev,
+                                [r.id]: (e.target as HTMLInputElement).checked,
+                              }))
+                            }
+                          />
+                          <span>{rCopy.restrictUserInstantCheck}</span>
+                        </label>
+
+                        <div class="row-wrap">
+                          <button
+                            type="button"
+                            class="btn btn-success"
+                            disabled={props.busyKey !== null}
+                            onClick={() =>
+                              void props.onRunAction(
+                                `rcpt-app-${r.id}`,
+                                async () => {
+                                  await adminApi.reviewReceipt(r.id, 'approved');
+                                  await props.onReload();
+                                },
+                                rCopy.approvedMsg,
+                              )
+                            }
+                          >
+                            {rCopy.approve}
+                          </button>
+
+                          {isValidCustomAmt && (
+                            <button
+                              type="button"
+                              class="btn btn-warn"
+                              disabled={props.busyKey !== null}
+                              onClick={() =>
+                                void props.onRunAction(
+                                  `rcpt-under-${r.id}`,
+                                  async () => {
+                                    await adminApi.reviewReceipt(r.id, 'approved', undefined, editedNum);
+                                    await props.onReload();
+                                  },
+                                  rCopy.underpaidSavedMsg,
+                                )
+                              }
+                            >
+                              {rCopy.underpayBtn}
+                            </button>
+                          )}
+
                           <button
                             type="button"
                             class="btn btn-danger"
@@ -349,223 +551,145 @@ export function ReceiptsTab(props: {
                                   await adminApi.reviewReceipt(
                                     r.id,
                                     'rejected',
-                                    reasonVal || undefined,
+                                    rejectReasons[r.id]?.trim() || undefined,
+                                    undefined,
+                                    {
+                                      enforcementMode: 'auto_revoke',
+                                      restrictUserInstant: restrictChecked,
+                                    },
                                   );
                                   await props.onReload();
-                                  return `${uiCopy.receipts.rejectedMsg} (#${r.id})`;
                                 },
+                                rCopy.rejectedMsg,
                               )
                             }
                           >
-                            {props.busyKey === `rcpt-rej-${r.id}`
-                              ? uiCopy.statusFeedback.processing
-                              : uiCopy.receipts.reject}
+                            {rCopy.rejectAutoRevokeBtn}
                           </button>
-                        </div>
-                      </div>
 
-                      <div class="card stack-xs">
-                        <div class="row-between">
-                          <Field
-                            label={uiCopy.receipts.editApprovedAmountLabel}
-                            tip={uiCopy.tooltips.approvedAmountEdit}
-                          >
-                            <input
-                              class="input num max-w-240"
-                              placeholder={String(r.amountToman)}
-                              value={rawAmt}
-                              onInput={(e) =>
-                                setApprovedAmounts({
-                                  ...approvedAmounts,
-                                  [r.id]: (e.target as HTMLInputElement).value,
-                                })
-                              }
-                            />
-                          </Field>
                           <button
                             type="button"
-                            class="btn"
-                            disabled={props.busyKey !== null || !isValidUnderpay}
+                            class="btn btn-warn"
+                            disabled={props.busyKey !== null}
                             onClick={() =>
                               void props.onRunAction(
-                                `rcpt-under-${r.id}`,
+                                `rcpt-soft-${r.id}`,
                                 async () => {
-                                  const res = await adminApi.reviewReceipt(
+                                  await adminApi.reviewReceipt(
                                     r.id,
-                                    'approved',
-                                    reasonVal || undefined,
-                                    parsedAmt,
+                                    'rejected',
+                                    rejectReasons[r.id]?.trim() || undefined,
+                                    undefined,
+                                    {
+                                      enforcementMode: 'manual_only',
+                                      restrictUserInstant: restrictChecked,
+                                    },
                                   );
                                   await props.onReload();
-                                  return res.underpaid
-                                    ? uiCopy.receipts.underpaidSavedMsg
-                                    : `${uiCopy.receipts.approvedMsg} (#${r.id})`;
                                 },
+                                rCopy.rejectedMsg,
                               )
                             }
                           >
-                            {uiCopy.receipts.underpayBtn}
+                            {rCopy.rejectSoftManualBtn}
                           </button>
                         </div>
-                        <span class="muted">{uiCopy.receipts.underpayPreviewHint}</span>
                       </div>
-                    </>
-                  )}
+                    )}
 
-                  {r.archiveStatus === 'failed' && (
-                    <button
-                      type="button"
-                      class="btn btn-primary"
-                      disabled={props.busyKey !== null}
-                      onClick={() =>
-                        void props.onRunAction(
-                          `rcpt-arch-${r.id}`,
-                          async () => {
-                            await adminApi.retryReceiptArchive(r.id);
-                            await props.onReload();
-                          },
-                          uiCopy.statusFeedback.actionOk,
-                        )
-                      }
-                    >
-                      {props.busyKey === `rcpt-arch-${r.id}`
-                        ? uiCopy.statusFeedback.processing
-                        : uiCopy.receipts.archiveRetryOne}
-                    </button>
-                  )}
-                </div>
-
-                <div class="stack-xs min-w-0">
-                  {r.imagePath ? (
-                    <>
-                      <div class="receipt-viewport">
-                        <img
-                          src={imgUrl}
-                          alt={`#${r.id}`}
-                          class={`receipt-stage-img zoom-${tr.zoom} rot-${tr.rot}`}
-                          onClick={() =>
-                            openLightbox(
-                              imgUrl,
-                              `#${r.id} — ${fmtNum(r.amountToman, loc)} ${uiCopy.toman}`,
-                              tr,
-                            )
-                          }
-                        />
-                      </div>
+                    {r.status === 'rejected' && r.enforcementStatus === 'manual_pending' && (
                       <div class="row-wrap">
                         <button
                           type="button"
-                          class="btn btn-sm"
-                          onClick={() => stepZoom(r.id, 1)}
-                        >
-                          {uiCopy.receipts.zoomInBtn}
-                        </button>
-                        <button
-                          type="button"
-                          class="btn btn-sm"
-                          onClick={() => stepZoom(r.id, -1)}
-                        >
-                          {uiCopy.receipts.zoomOutBtn}
-                        </button>
-                        <button
-                          type="button"
-                          class="btn btn-sm"
-                          onClick={() => rotateCard(r.id)}
-                        >
-                          {uiCopy.receipts.rotateBtn}
-                        </button>
-                        <button
-                          type="button"
-                          class="btn btn-sm"
-                          onClick={() => resetCard(r.id)}
-                        >
-                          {uiCopy.receipts.resetViewBtn}
-                        </button>
-                        <button
-                          type="button"
-                          class="btn btn-sm btn-primary"
+                          class="btn btn-sm btn-danger"
+                          disabled={props.busyKey !== null}
                           onClick={() =>
-                            openLightbox(
-                              imgUrl,
-                              `#${r.id} — ${fmtNum(r.amountToman, loc)} ${uiCopy.toman}`,
-                              tr,
-                            )
+                            void props.onRunAction(`enf-auto-${r.id}`, async () => {
+                              await adminApi.enforceReceipt(r.id, {
+                                mode: 'auto_revoke',
+                                restrictUserInstant: restrictChecked,
+                              });
+                              await props.onReload();
+                              await loadImpact(r.id);
+                            })
                           }
                         >
-                          {uiCopy.receipts.zoomBtn}
+                          {rCopy.enforceAutoBtn}
+                        </button>
+                        <button
+                          type="button"
+                          class="btn btn-sm"
+                          disabled={props.busyKey !== null}
+                          onClick={() =>
+                            void props.onRunAction(`enf-man-${r.id}`, async () => {
+                              await adminApi.enforceReceipt(r.id, {
+                                mode: 'manual_resolved',
+                                restrictUserInstant: restrictChecked,
+                              });
+                              await props.onReload();
+                              await loadImpact(r.id);
+                            })
+                          }
+                        >
+                          {rCopy.enforceResolvedBtn}
                         </button>
                       </div>
-                    </>
-                  ) : (
-                    <div class="card">
-                      <span class="muted">{uiCopy.receipts.noImage}</span>
-                    </div>
-                  )}
+                    )}
+                  </div>
                 </div>
               </div>
-            </div>
-          );
-        })}
-      </section>
+            );
+          })}
+        </div>
+      )}
 
       <Modal
-        open={zoomImgSrc !== null}
-        onClose={() => setZoomImgSrc(null)}
-        title={zoomTitle}
-        closeLabel={uiCopy.receipts.closeZoom}
+        open={Boolean(lightboxImgUrl)}
+        title={rCopy.zoomBtn}
+        closeLabel={rCopy.closeZoom}
         wide
+        onClose={() => setLightboxImgUrl(null)}
       >
-        {zoomImgSrc && (
-          <div class="stack-sm">
-            <div class="row-wrap">
-              <button
-                type="button"
-                class="btn btn-sm"
-                onClick={() => {
-                  const idx = ZOOM_STEPS.indexOf(modalZoom);
-                  setModalZoom(ZOOM_STEPS[Math.min(ZOOM_STEPS.length - 1, idx + 1)]!);
-                }}
-              >
-                {uiCopy.receipts.zoomInBtn}
-              </button>
-              <button
-                type="button"
-                class="btn btn-sm"
-                onClick={() => {
-                  const idx = ZOOM_STEPS.indexOf(modalZoom);
-                  setModalZoom(ZOOM_STEPS[Math.max(0, idx - 1)]!);
-                }}
-              >
-                {uiCopy.receipts.zoomOutBtn}
-              </button>
-              <button
-                type="button"
-                class="btn btn-sm"
-                onClick={() =>
-                  setModalRot(ROT_STEPS[(ROT_STEPS.indexOf(modalRot) + 1) % ROT_STEPS.length]!)
-                }
-              >
-                {uiCopy.receipts.rotateBtn}
-              </button>
-              <button
-                type="button"
-                class="btn btn-sm"
-                onClick={() => {
-                  setModalZoom(100);
-                  setModalRot(0);
-                }}
-              >
-                {uiCopy.receipts.resetViewBtn}
-              </button>
-              <span class="badge mono">{`${modalZoom}% / ${modalRot}°`}</span>
-            </div>
-            <div class="receipt-lightbox-viewport">
-              <img
-                src={zoomImgSrc}
-                alt={zoomTitle}
-                class={`receipt-stage-img zoom-${modalZoom} rot-${modalRot}`}
-              />
-            </div>
+        <div class="row-wrap">
+          <button
+            type="button"
+            class="btn btn-sm"
+            onClick={() => setZoom((z) => (z === 100 ? 150 : z === 150 ? 200 : 250))}
+          >
+            {rCopy.zoomInBtn}
+          </button>
+          <button
+            type="button"
+            class="btn btn-sm"
+            onClick={() => setZoom((z) => (z === 250 ? 200 : z === 200 ? 150 : 100))}
+          >
+            {rCopy.zoomOutBtn}
+          </button>
+          <button
+            type="button"
+            class="btn btn-sm"
+            onClick={() => setRotation((rot) => ((rot + 90) % 360) as 0 | 90 | 180 | 270)}
+          >
+            {rCopy.rotateBtn}
+          </button>
+          <button
+            type="button"
+            class="btn btn-sm"
+            onClick={() => {
+              setZoom(100);
+              setRotation(0);
+            }}
+          >
+            {rCopy.resetViewBtn}
+          </button>
+        </div>
+        {lightboxImgUrl && (
+          <div class="receipt-lightbox-viewport">
+            <img
+              src={lightboxImgUrl}
+              alt="Receipt"
+              class={`receipt-stage-img zoom-${zoom} rot-${rotation}`}
+            />
           </div>
         )}
       </Modal>

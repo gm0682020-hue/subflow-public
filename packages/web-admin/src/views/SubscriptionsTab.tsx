@@ -7,7 +7,7 @@ import {
   type SanaeiClientDiagnostics,
 } from '../api/client.js';
 import { SvgProgressBar } from '../components/Charts.js';
-import { Field, fmtNum, fmtTime, normalizeDigitsInput } from '../components/Field.js';
+import { Field, fmtNum, fmtTime, normalizeDigitsInput, UserLink } from '../components/Field.js';
 import { Modal } from '../components/Modal.js';
 
 function formatGb(bytes: number, loc: string): string {
@@ -67,6 +67,7 @@ export function SubscriptionsTab(props: {
   const [bulkGb, setBulkGb] = useState('');
 
   const [inspectedRow, setInspectedRow] = useState<AdminSubscriptionRow | null>(null);
+  const [qrSubId, setQrSubId] = useState<number | null>(null);
   const [addGb, setAddGb] = useState('');
   const [addDays, setAddDays] = useState('');
   const [totalGb, setTotalGb] = useState('');
@@ -454,13 +455,12 @@ export function SubscriptionsTab(props: {
                       <bdi dir="ltr" class="mono">{`#${sub.id}`}</bdi>
                     </td>
                     <td>
-                      <button
-                        type="button"
-                        class="btn btn-sm"
-                        onClick={() => props.onOpenUser(sub.userId)}
-                      >
-                        <bdi dir="ltr">{r.username ? `@${r.username}` : String(sub.userId)}</bdi>
-                      </button>
+                      <UserLink
+                        userId={sub.userId}
+                        username={r.username}
+                        firstName={r.firstName}
+                        onOpen={props.onOpenUser}
+                      />
                     </td>
                     <td>
                       <div class="stack-xs">
@@ -681,6 +681,48 @@ export function SubscriptionsTab(props: {
                   {subCopy.revokeLinkBtn}
                 </button>
               )}
+              <button
+                type="button"
+                class="btn btn-sm"
+                disabled={props.busyKey !== null}
+                onClick={() =>
+                  void props.onRunAction(
+                    `insp-resend-${inspectedRow.subscription.id}`,
+                    async () => {
+                      const res = await adminApi.resendSubscription(inspectedRow.subscription.id);
+                      if (!res.sent) throw new Error('Telegram delivery failed');
+                    },
+                    subCopy.resendOk,
+                  )
+                }
+              >
+                {subCopy.resendBtn}
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm"
+                onClick={() => setQrSubId(inspectedRow.subscription.id)}
+              >
+                {subCopy.qrBtn}
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm btn-warn"
+                disabled={props.busyKey !== null}
+                onClick={() => {
+                  if (!window.confirm(subCopy.rollbackRenewalConfirm)) return;
+                  void props.onRunAction(
+                    `insp-rollback-${inspectedRow.subscription.id}`,
+                    async () => {
+                      await adminApi.rollbackSubscriptionRenewal(inspectedRow.subscription.id);
+                      await loadList();
+                    },
+                    subCopy.rollbackRenewalOk,
+                  );
+                }}
+              >
+                {subCopy.rollbackRenewalBtn}
+              </button>
               <button
                 type="button"
                 class="btn btn-sm"
@@ -935,6 +977,21 @@ export function SubscriptionsTab(props: {
               </div>
             )}
           </div>
+        )}
+      </Modal>
+
+      <Modal
+        open={qrSubId !== null}
+        onClose={() => setQrSubId(null)}
+        title={qrSubId ? `${subCopy.qrBtn} #${qrSubId}` : ''}
+        closeLabel={uiCopy.common.closeModal}
+      >
+        {qrSubId && (
+          <img
+            src={`/api/admin/subscriptions/${qrSubId}/qr`}
+            alt={`QR #${qrSubId}`}
+            class="qr-preview-img"
+          />
         )}
       </Modal>
     </div>

@@ -304,6 +304,14 @@ export class CardPoolService {
             ? a.sortOrder - b.sortOrder
             : a.id - b.id,
       )[0]!;
+    } else if (cfg.card_rotation_mode === 'least_daily_volume') {
+      chosen = [...eligible].sort((a, b) =>
+        a.usedTodayToman !== b.usedTodayToman
+          ? a.usedTodayToman - b.usedTodayToman
+          : a.lastAssignedAt !== b.lastAssignedAt
+            ? a.lastAssignedAt - b.lastAssignedAt
+            : a.sortOrder - b.sortOrder,
+      )[0]!;
     } else if (cfg.card_rotation_mode === 'random') {
       const idx = Math.floor(Math.random() * eligible.length);
       chosen = eligible[idx] ?? chosen;

@@ -1,6 +1,7 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { and, count, desc, eq, like, or, sql, type SQL } from 'drizzle-orm';
+import { and, count, desc, eq, inArray, like, ne, or, sql, type SQL } from 'drizzle-orm';
 import type Database from 'better-sqlite3';
 import { AppError, RenewalWarningRequiredError } from '../core/domain/errors.js';
 import { normalizeCustomUsername } from '../core/domain/username.js';
@@ -59,6 +60,9 @@ export class ReceiptService {
     const imagePath = input.imageBuffer
       ? saveReceiptImageBuffer(input.imageBuffer, this.receiptsDir)
       : null;
+    const imageSha256 = input.imageBuffer
+      ? crypto.createHash('sha256').update(input.imageBuffer).digest('hex')
+      : null;
 
     try {
       return runImmediateTx(this.sqlite, this.db, (txDb) => {
@@ -77,6 +81,7 @@ export class ReceiptService {
             amountToman: input.amountToman,
             referenceCode: input.referenceCode?.trim() || null,
             imagePath,
+            imageSha256,
             telegramFileId: input.telegramFileId ?? null,
             cardId: input.cardId ?? null,
             cardNumberSnapshot: input.cardNumberSnapshot ?? null,
@@ -118,6 +123,9 @@ export class ReceiptService {
       : null;
     const imagePath = input.imageBuffer
       ? saveReceiptImageBuffer(input.imageBuffer, this.receiptsDir)
+      : null;
+    const imageSha256 = input.imageBuffer
+      ? crypto.createHash('sha256').update(input.imageBuffer).digest('hex')
       : null;
 
     try {
@@ -251,6 +259,7 @@ export class ReceiptService {
             amountToman: finalAmountToman,
             referenceCode: input.referenceCode?.trim() || null,
             imagePath,
+            imageSha256,
             telegramFileId: input.telegramFileId ?? null,
             cardId: input.cardId ?? null,
             cardNumberSnapshot: input.cardNumberSnapshot ?? null,
@@ -315,15 +324,71 @@ export class ReceiptService {
     return fs.existsSync(resolved) ? resolved : null;
   }
 
+  findDuplicateIndicators(receipt: {
+    id: number;
+    imageSha256?: string | null;
+    referenceCode?: string | null;
+  }): {
+    duplicateImageReceiptIds: number[];
+    duplicateRefReceiptIds: number[];
+    hasDuplicate: boolean;
+  } {
+    const duplicateImageReceiptIds: number[] = [];
+    const duplicateRefReceiptIds: number[] = [];
+
+    if (receipt.imageSha256) {
+      const imgRows = this.db
+        .select({ id: receipts.id })
+        .from(receipts)
+        .where(
+          and(
+            eq(receipts.imageSha256, receipt.imageSha256),
+            ne(receipts.id, receipt.id),
+          ),
+        )
+        .limit(10)
+        .all();
+      for (const row of imgRows) duplicateImageReceiptIds.push(row.id);
+    }
+
+    const cleanRef = receipt.referenceCode?.trim();
+    if (cleanRef) {
+      const refRows = this.db
+        .select({ id: receipts.id })
+        .from(receipts)
+        .where(
+          and(
+            eq(receipts.referenceCode, cleanRef),
+            ne(receipts.id, receipt.id),
+          ),
+        )
+        .limit(10)
+        .all();
+      for (const row of refRows) duplicateRefReceiptIds.push(row.id);
+    }
+
+    return {
+      duplicateImageReceiptIds,
+      duplicateRefReceiptIds,
+      hasDuplicate: duplicateImageReceiptIds.length > 0 || duplicateRefReceiptIds.length > 0,
+    };
+  }
+
   listReceipts(
     status?: 'pending' | 'approved' | 'rejected',
     limit = 50,
     offset = 0,
     q?: string,
+    opts?: { instantFilter?: 'instant_pending' | 'manual_pending' },
   ) {
     const conds: SQL[] = [];
     if (status) {
       conds.push(eq(receipts.status, status));
+    }
+    if (opts?.instantFilter === 'instant_pending') {
+      conds.push(eq(receipts.status, 'pending'), eq(receipts.instantProvisioned, 1));
+    } else if (opts?.instantFilter === 'manual_pending') {
+      conds.push(eq(receipts.enforcementStatus, 'manual_pending'));
     }
     const cleanQ = q?.trim().replace(/^@+/, '');
     if (cleanQ) {
@@ -347,12 +412,14 @@ export class ReceiptService {
         username: users.username,
         firstName: users.firstName,
         walletBalance: users.walletBalance,
+        instantDeliveryBlocked: users.instantDeliveryBlocked,
         orderType: orders.orderType,
         orderProviderKey: orders.providerKey,
         orderDays: orders.requestedDays,
         orderGb: orders.requestedGb,
         orderDesiredUsername: orders.desiredUsername,
         orderStatus: orders.status,
+        orderIsProvisional: orders.isProvisional,
       })
       .from(receipts)
       .leftJoin(users, eq(receipts.userId, users.id))
@@ -366,7 +433,14 @@ export class ReceiptService {
       .all();
   }
 
-  countByStatus(): { pending: number; approved: number; rejected: number; all: number } {
+  countByStatus(): {
+    pending: number;
+    approved: number;
+    rejected: number;
+    instantPending: number;
+    manualPending: number;
+    all: number;
+  } {
     const rows = this.db
       .select({
         status: receipts.status,
@@ -375,13 +449,25 @@ export class ReceiptService {
       .from(receipts)
       .groupBy(receipts.status)
       .all();
-    const out = { pending: 0, approved: 0, rejected: 0, all: 0 };
+    const out = { pending: 0, approved: 0, rejected: 0, instantPending: 0, manualPending: 0, all: 0 };
     for (const r of rows) {
       if (r.status === 'pending' || r.status === 'approved' || r.status === 'rejected') {
         out[r.status] = r.total;
       }
       out.all += r.total;
     }
+    const instRow = this.db
+      .select({ total: count() })
+      .from(receipts)
+      .where(and(eq(receipts.status, 'pending'), eq(receipts.instantProvisioned, 1)))
+      .get();
+    out.instantPending = instRow?.total ?? 0;
+    const manRow = this.db
+      .select({ total: count() })
+      .from(receipts)
+      .where(eq(receipts.enforcementStatus, 'manual_pending'))
+      .get();
+    out.manualPending = manRow?.total ?? 0;
     return out;
   }
 
@@ -456,6 +542,8 @@ export class ReceiptService {
     via: 'web' | 'telegram';
     approvedAmountToman?: number;
     rejectionReason?: string;
+    enforcementMode?: 'auto_revoke' | 'manual_only';
+    restrictUserInstant?: boolean;
     ipAddress?: string;
     userAgent?: string;
   }) {
@@ -485,11 +573,23 @@ export class ReceiptService {
 
       if (input.decision === 'approved' && preCheck.purpose === 'order_payment' && preCheck.orderId !== null) {
         const linkedOrder = txDb
-          .select({ status: orders.status })
+          .select({ status: orders.status, isProvisional: orders.isProvisional })
           .from(orders)
           .where(eq(orders.id, preCheck.orderId))
           .get();
-        if (!linkedOrder || linkedOrder.status !== 'awaiting_receipt') {
+        const provisionalAllowed = new Set([
+          'awaiting_receipt',
+          'paid_provisioning',
+          'provisioning_in_progress',
+          'completed',
+          'paid_provisioning_failed',
+        ]);
+        const orderStillOpen =
+          linkedOrder &&
+          (linkedOrder.isProvisional === 1
+            ? provisionalAllowed.has(linkedOrder.status)
+            : linkedOrder.status === 'awaiting_receipt');
+        if (!orderStillOpen) {
           throw new AppError(
             'ORDER_ALREADY_CLOSED',
             'سفارش مرتبط با این رسید قبلاً بسته یا پردازش شده است و قابل تایید نیست.',
@@ -508,6 +608,8 @@ export class ReceiptService {
         .set({
           status: input.decision,
           approvedAmountToman: finalApprovedAmount,
+          provisionalWalletCreditToman:
+            input.decision === 'approved' ? 0 : preCheck.provisionalWalletCreditToman,
           reviewedByAdminId: input.adminUserId,
           reviewedVia: input.via,
           rejectionReason:
@@ -534,22 +636,63 @@ export class ReceiptService {
 
       let updatedOrder: typeof orders.$inferSelect | null = null;
       let underpaid = false;
+      let provisionalUnderpaidShortfallToman = 0;
       let referralReward: { referrerUserId: number; amountToman: number } | null = null;
 
       if (input.decision === 'approved' && finalApprovedAmount !== null) {
-        this.walletService.applyTxMutation(txDb, {
-          userId: updated.userId,
-          type: 'receipt_topup',
-          amountToman: finalApprovedAmount,
-          idempotencyKey: `receipt_credit:${updated.id}`,
-          referenceType: 'receipt',
-          referenceId: updated.id,
-          note:
-            finalApprovedAmount !== updated.amountToman
-              ? `تایید رسید #${updated.id} (مبلغ تعدیل‌شده از ${updated.amountToman} به ${finalApprovedAmount})`
-              : `تایید رسید #${updated.id}`,
-          createdByAdminId: input.adminUserId,
-        });
+        if (
+          preCheck.purpose === 'wallet_topup' &&
+          preCheck.instantProvisioned === 1 &&
+          preCheck.provisionalWalletCreditToman > 0
+        ) {
+          const delta = finalApprovedAmount - preCheck.provisionalWalletCreditToman;
+          if (delta > 0) {
+            this.walletService.applyTxMutation(txDb, {
+              userId: updated.userId,
+              type: 'receipt_topup',
+              amountToman: delta,
+              idempotencyKey: `receipt_credit_adj:${updated.id}`,
+              referenceType: 'receipt',
+              referenceId: updated.id,
+              note: `ما‌به‌التفاوت تایید رسید #${updated.id} (از ${preCheck.provisionalWalletCreditToman} به ${finalApprovedAmount})`,
+              createdByAdminId: input.adminUserId,
+            });
+          } else if (delta < 0) {
+            const payerBal =
+              txDb
+                .select({ walletBalance: users.walletBalance })
+                .from(users)
+                .where(eq(users.id, updated.userId))
+                .get()?.walletBalance ?? 0;
+            const claw = Math.min(payerBal, -delta);
+            if (claw > 0) {
+              this.walletService.applyTxMutation(txDb, {
+                userId: updated.userId,
+                type: 'fraud_clawback',
+                amountToman: -claw,
+                idempotencyKey: `receipt_underpay_claw:${updated.id}`,
+                referenceType: 'receipt',
+                referenceId: updated.id,
+                note: `کسر کسری مبلغ تاییدشده رسید #${updated.id}`,
+                createdByAdminId: input.adminUserId,
+              });
+            }
+          }
+        } else {
+          this.walletService.applyTxMutation(txDb, {
+            userId: updated.userId,
+            type: 'receipt_topup',
+            amountToman: finalApprovedAmount,
+            idempotencyKey: `receipt_credit:${updated.id}`,
+            referenceType: 'receipt',
+            referenceId: updated.id,
+            note:
+              finalApprovedAmount !== updated.amountToman
+                ? `تایید رسید #${updated.id} (مبلغ تعدیل‌شده از ${updated.amountToman} به ${finalApprovedAmount})`
+                : `تایید رسید #${updated.id}`,
+            createdByAdminId: input.adminUserId,
+          });
+        }
 
         const cfg = this.settingsService?.getAll();
         const minReceiptToman = cfg?.referral_min_receipt_toman ?? 0;
@@ -624,10 +767,18 @@ export class ReceiptService {
           const orderRow = txDb
             .select()
             .from(orders)
-            .where(and(eq(orders.id, updated.orderId), eq(orders.status, 'awaiting_receipt')))
+            .where(eq(orders.id, updated.orderId))
             .get();
 
-          if (orderRow) {
+          const orderMatchesOpen =
+            orderRow &&
+            (orderRow.status === 'awaiting_receipt' ||
+              (orderRow.isProvisional === 1 &&
+                ['paid_provisioning', 'provisioning_in_progress', 'completed', 'paid_provisioning_failed'].includes(
+                  orderRow.status,
+                )));
+
+          if (orderRow && orderMatchesOpen) {
             if (finalApprovedAmount >= orderRow.amountToman) {
               this.walletService.applyTxMutation(txDb, {
                 userId: updated.userId,
@@ -640,19 +791,56 @@ export class ReceiptService {
                 createdByAdminId: input.adminUserId,
               });
 
+              const nextStatus =
+                orderRow.status === 'awaiting_receipt' ? 'paid_provisioning' : orderRow.status;
               updatedOrder =
                 txDb
                   .update(orders)
                   .set({
-                    status: 'paid_provisioning',
+                    status: nextStatus,
                     updatedAt: now,
                   })
-                  .where(
-                    and(eq(orders.id, orderRow.id), eq(orders.status, 'awaiting_receipt')),
-                  )
+                  .where(eq(orders.id, orderRow.id))
                   .returning()
                   .get() ?? null;
               this.promoService?.markRedeemedInTx(txDb, orderRow.id);
+            } else if (orderRow.isProvisional === 1 && orderRow.status !== 'awaiting_receipt') {
+              underpaid = true;
+              const payerBal =
+                txDb
+                  .select({ walletBalance: users.walletBalance })
+                  .from(users)
+                  .where(eq(users.id, updated.userId))
+                  .get()?.walletBalance ?? 0;
+              const settleAmount = Math.min(payerBal, orderRow.amountToman);
+              if (settleAmount > 0) {
+                this.walletService.applyTxMutation(txDb, {
+                  userId: updated.userId,
+                  type: 'order_debit',
+                  amountToman: -settleAmount,
+                  idempotencyKey: `order_debit:${orderRow.id}`,
+                  referenceType: 'order',
+                  referenceId: orderRow.id,
+                  note: `تسویه کسری سفارش تحویل‌آنی #${orderRow.id}`,
+                  createdByAdminId: input.adminUserId,
+                });
+              }
+              provisionalUnderpaidShortfallToman = Math.max(0, orderRow.amountToman - settleAmount);
+              if (provisionalUnderpaidShortfallToman > 0) {
+                txDb
+                  .update(receipts)
+                  .set({
+                    enforcementStatus: 'manual_pending',
+                    enforcementSummaryJson: JSON.stringify({
+                      underpaidOnProvisional: true,
+                      shortfallToman: provisionalUnderpaidShortfallToman,
+                    }),
+                  })
+                  .where(eq(receipts.id, updated.id))
+                  .run();
+              }
+              this.promoService?.markRedeemedInTx(txDb, orderRow.id);
+              updatedOrder = orderRow;
             } else {
               underpaid = true;
               updatedOrder =
@@ -676,24 +864,44 @@ export class ReceiptService {
             }
           }
         }
-      } else if (updated.orderId !== null) {
-        updatedOrder =
+      } else {
+        if (updated.orderId !== null) {
+          updatedOrder =
+            txDb
+              .update(orders)
+              .set({
+                status: 'rejected',
+                updatedAt: now,
+              })
+              .where(
+                and(
+                  eq(orders.id, updated.orderId),
+                  or(
+                    eq(orders.status, 'awaiting_receipt'),
+                    eq(orders.isProvisional, 1),
+                  ),
+                ),
+              )
+              .returning()
+              .get() ?? null;
+          this.promoService?.releaseReservationInTx(
+            txDb,
+            updated.orderId,
+            input.rejectionReason || 'receipt_rejected',
+          );
+        }
+        if (input.restrictUserInstant) {
           txDb
-            .update(orders)
+            .update(users)
             .set({
-              status: 'rejected',
+              instantDeliveryBlocked: 1,
+              instantTrustNote:
+                input.rejectionReason?.trim() || `محدودشده در پی رد رسید #${updated.id}`,
               updatedAt: now,
             })
-            .where(
-              and(eq(orders.id, updated.orderId), eq(orders.status, 'awaiting_receipt')),
-            )
-            .returning()
-            .get() ?? null;
-        this.promoService?.releaseReservationInTx(
-          txDb,
-          updated.orderId,
-          input.rejectionReason || 'receipt_rejected',
-        );
+            .where(eq(users.id, updated.userId))
+            .run();
+        }
       }
 
       txDb
@@ -732,11 +940,60 @@ export class ReceiptService {
       return {
         outcome: input.decision,
         underpaid,
+        provisionalUnderpaidShortfallToman,
         receipt: updated,
         order: updatedOrder,
         adminMessages: adminMsgs,
         referralReward,
       };
     });
+  }
+
+  markManualResolved(
+    receiptId: number,
+    adminUserId: number,
+    note?: string,
+    meta: { ipAddress?: string; userAgent?: string } = {},
+  ): void {
+    const now = Date.now();
+    const existing = this.getById(receiptId);
+    if (!existing) return;
+    let prevSummary: Record<string, unknown> = {};
+    if (existing.enforcementSummaryJson) {
+      try {
+        prevSummary = JSON.parse(existing.enforcementSummaryJson) as Record<string, unknown>;
+      } catch {
+        prevSummary = {};
+      }
+    }
+    const nextSummary = {
+      ...prevSummary,
+      mode: 'manual_resolved',
+      resolvedNote: note?.trim() || null,
+      resolvedAt: now,
+      resolvedByAdminId: adminUserId,
+    };
+    this.db
+      .update(receipts)
+      .set({
+        enforcementStatus: 'manual_resolved',
+        enforcementSummaryJson: JSON.stringify(nextSummary),
+      })
+      .where(eq(receipts.id, receiptId))
+      .run();
+
+    this.db
+      .insert(auditLogs)
+      .values({
+        adminUserId,
+        action: 'receipt.manual_resolved',
+        targetType: 'receipt',
+        targetId: String(receiptId),
+        ipAddress: meta.ipAddress ?? null,
+        userAgent: meta.userAgent ?? null,
+        payloadJson: JSON.stringify({ note: note?.trim() || null }),
+        createdAt: now,
+      })
+      .run();
   }
 }

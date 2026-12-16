@@ -967,4 +967,20 @@ export class AuthService {
       .run();
     return res.changes;
   }
+
+  listLoginAttempts(limit = 50) {
+    const safeLimit = Math.min(Math.max(1, Math.floor(limit)), 200);
+    return this.db
+      .select({
+        id: adminLoginAttempts.id,
+        ipAddress: adminLoginAttempts.ipAddress,
+        username: adminLoginAttempts.username,
+        attemptedAt: adminLoginAttempts.attemptedAt,
+        succeeded: adminLoginAttempts.succeeded,
+      })
+      .from(adminLoginAttempts)
+      .orderBy(desc(adminLoginAttempts.attemptedAt), desc(adminLoginAttempts.id))
+      .limit(safeLimit)
+      .all();
+  }
 }

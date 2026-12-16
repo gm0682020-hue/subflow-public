@@ -19,6 +19,8 @@ export const users = sqliteTable(
     walletBalance: integer('wallet_balance').notNull().default(0),
     isBanned: integer('is_banned').notNull().default(0),
     banReason: text('ban_reason'),
+    instantDeliveryBlocked: integer('instant_delivery_blocked').notNull().default(0),
+    instantTrustNote: text('instant_trust_note'),
     botState: text('bot_state'),
     referredByUserId: integer('referred_by_user_id'),
     referralCode: text('referral_code'),
@@ -115,6 +117,7 @@ export const products = sqliteTable(
     providerConfigJson: text('provider_config_json').notNull().default('{}'),
     prePurchaseMessageFa: text('pre_purchase_message_fa'),
     deliveryMessageFa: text('delivery_message_fa'),
+    allowInstantDelivery: integer('allow_instant_delivery').notNull().default(1),
     sortOrder: integer('sort_order').notNull().default(0),
     isActive: integer('is_active').notNull().default(1),
     createdAt: integer('created_at').notNull(),
@@ -169,6 +172,7 @@ export const walletTransactions = sqliteTable(
         'admin_credit',
         'admin_debit',
         'referral_commission',
+        'fraud_clawback',
       ],
     }).notNull(),
     amountToman: integer('amount_toman').notNull(),
@@ -223,6 +227,7 @@ export const orders = sqliteTable(
       ],
     }).notNull(),
     idempotencyKey: text('idempotency_key').notNull().unique(),
+    isProvisional: integer('is_provisional').notNull().default(0),
     provisionAttempts: integer('provision_attempts').notNull().default(0),
     lastError: text('last_error'),
     renewalAppliedAt: integer('renewal_applied_at'),
@@ -256,6 +261,7 @@ export const receipts = sqliteTable(
     amountToman: integer('amount_toman').notNull(),
     referenceCode: text('reference_code'),
     imagePath: text('image_path'),
+    imageSha256: text('image_sha256'),
     telegramFileId: text('telegram_file_id'),
     cardId: integer('card_id'),
     cardNumberSnapshot: text('card_number_snapshot'),
@@ -264,6 +270,14 @@ export const receipts = sqliteTable(
     status: text('status', { enum: ['pending', 'approved', 'rejected'] })
       .notNull()
       .default('pending'),
+    instantProvisioned: integer('instant_provisioned').notNull().default(0),
+    provisionalWalletCreditToman: integer('provisional_wallet_credit_toman').notNull().default(0),
+    enforcementStatus: text('enforcement_status', {
+      enum: ['none', 'auto_revoked', 'manual_pending', 'manual_resolved'],
+    })
+      .notNull()
+      .default('none'),
+    enforcementSummaryJson: text('enforcement_summary_json'),
     reviewedByAdminId: integer('reviewed_by_admin_id').references(() => adminUsers.id),
     reviewedVia: text('reviewed_via', { enum: ['web', 'telegram'] }),
     rejectionReason: text('rejection_reason'),
@@ -284,6 +298,7 @@ export const receipts = sqliteTable(
     index('idx_receipts_user').on(table.userId),
     index('idx_receipts_status').on(table.status),
     index('idx_receipts_archive_status').on(table.archiveStatus),
+    index('idx_receipts_image_sha256').on(table.imageSha256),
     check('chk_receipts_amount_positive', sql`${table.amountToman} > 0`),
   ],
 );

@@ -26,6 +26,7 @@ export const createProductSchema = z.object({
   providerConfig: z.record(z.string(), z.unknown()).default({}),
   prePurchaseMessageFa: z.string().trim().max(2000).nullable().optional(),
   deliveryMessageFa: z.string().trim().max(2000).nullable().optional(),
+  allowInstantDelivery: z.boolean().optional().default(true),
   sortOrder: z.number().int().default(0),
   isActive: z.boolean().default(true),
 });
@@ -153,6 +154,7 @@ export class CatalogService {
         providerConfig,
         prePurchaseMessageFa: p.prePurchaseMessageFa ?? '',
         deliveryMessageFa: p.deliveryMessageFa ?? '',
+        allowInstantDelivery: p.allowInstantDelivery !== 0,
         allowCustomUsername: providerConfig.allowCustomUsername !== false,
         supportsCustomPackages: caps
           ? caps.customPackageStrategy !== 'fixed_only'
@@ -294,6 +296,7 @@ export class CatalogService {
         providerConfigJson: JSON.stringify(validatedConfig),
         prePurchaseMessageFa: data.prePurchaseMessageFa?.trim() || null,
         deliveryMessageFa: data.deliveryMessageFa?.trim() || null,
+        allowInstantDelivery: data.allowInstantDelivery === false ? 0 : 1,
         sortOrder: data.sortOrder,
         isActive: data.isActive ? 1 : 0,
         createdAt: now,
@@ -392,6 +395,9 @@ export class CatalogService {
           : {}),
         ...(patch.deliveryMessageFa !== undefined
           ? { deliveryMessageFa: patch.deliveryMessageFa?.trim() || null }
+          : {}),
+        ...(patch.allowInstantDelivery !== undefined
+          ? { allowInstantDelivery: patch.allowInstantDelivery ? 1 : 0 }
           : {}),
         ...(patch.sortOrder !== undefined ? { sortOrder: patch.sortOrder } : {}),
         ...(patch.isActive !== undefined ? { isActive: patch.isActive ? 1 : 0 } : {}),

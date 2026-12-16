@@ -187,6 +187,20 @@ export const botTextsSchema = z.object({
     .default(
       '⚠️ توجه: در صورت وجود سرورهای دارای علامت ضریب (مثل x{multiplier}) در لیست، مصرف آن سرورها حدود {percent}٪ بیشتر و بقیه سرورها با نرخ عادی (x1) محاسبه می‌شود؛ نام و لیست سرورها ممکن است توسط پنل به‌روزرسانی شوند.',
     ),
+  instant_delivery_notice: z
+    .string()
+    .trim()
+    .max(600)
+    .default(
+      '⚡ سرویس شما برای جلوگیری از معطلی به‌صورت موقت فعال و تحویل شد. رسید شما در صف بررسی ادمین است و در صورت عدم تطابق، سرویس غیرفعال خواهد شد.',
+    ),
+  receipt_soft_rejected_notice: z
+    .string()
+    .trim()
+    .max(600)
+    .default(
+      '⚠️ رسید #{receiptId} در بررسی ادمین تایید نشد و برای پیگیری دستی ثبت شد. لطفاً در صورت نیاز با پشتیبانی تماس بگیرید.',
+    ),
 });
 
 export type BotMenuLabelsMap = {
@@ -378,8 +392,22 @@ export const runtimeSettingsSchema = z.object({
   admin_notify_chat_ids: z.array(z.number().int()),
   receipt_archive_channel: channelConfigSchema.default(DEFAULT_CHANNEL_CONFIG),
   admin_alerts_channel: channelConfigSchema.default(DEFAULT_CHANNEL_CONFIG),
-  card_rotation_mode: z.enum(['single_manual', 'round_robin', 'random']).default('single_manual'),
+  forced_join_channel: channelConfigSchema.default(DEFAULT_CHANNEL_CONFIG),
+  forced_join_enabled: z.boolean().default(false),
+  card_rotation_mode: z
+    .enum(['single_manual', 'round_robin', 'random', 'least_daily_volume'])
+    .default('single_manual'),
   active_card_id: z.number().int().positive().nullable().default(null),
+  payment_card_to_card_enabled: z.boolean().default(true),
+  payment_wallet_enabled: z.boolean().default(true),
+  instant_delivery_enabled: z.boolean().default(true),
+  instant_delivery_renew_enabled: z.boolean().default(true),
+  instant_delivery_wallet_topup_enabled: z.boolean().default(false),
+  instant_delivery_max_pending_per_user: z.number().int().min(0).max(50).default(2),
+  instant_delivery_max_amount_toman: z.number().int().min(0).max(500_000_000).default(0),
+  instant_delivery_block_duplicates: z.boolean().default(true),
+  instant_delivery_auto_restrict_on_reject: z.boolean().default(true),
+  referral_show_pending_notice: z.boolean().default(true),
   allow_zero_price: z.boolean().default(false),
   trial_policy_mode: z.enum(['fixed_provider', 'choose_product', 'global_one']).default('fixed_provider'),
   maintenance_mode_enabled: z.boolean().default(false),
@@ -390,6 +418,7 @@ export const runtimeSettingsSchema = z.object({
   reminders_enabled: z.boolean().default(true),
   reminders_low_traffic_percent: z.number().int().min(1).max(50).default(15),
   reminders_low_traffic_gb: z.number().min(0.1).max(10).default(1),
+  reminders_low_hours: z.number().int().min(1).max(168).default(24),
   provider_controls: z
     .record(
       z.string(),
@@ -403,7 +432,7 @@ export const runtimeSettingsSchema = z.object({
 });
 
 export type RuntimeSettings = z.infer<typeof runtimeSettingsSchema>;
-export type ChannelKind = 'archive' | 'alerts';
+export type ChannelKind = 'archive' | 'alerts' | 'forced_join';
 
 export interface ChannelEnvFallbacks {
   receiptArchiveChannelId?: string;
@@ -472,7 +501,9 @@ export class SettingsService {
 
   getChannelConfig(kind: ChannelKind): ChannelConfig {
     const all = this.getAll();
-    return kind === 'archive' ? all.receipt_archive_channel : all.admin_alerts_channel;
+    if (kind === 'archive') return all.receipt_archive_channel;
+    if (kind === 'forced_join') return all.forced_join_channel;
+    return all.admin_alerts_channel;
   }
 
   saveChannelConfig(
@@ -482,7 +513,12 @@ export class SettingsService {
     auditAction: string,
     meta: { ipAddress?: string; userAgent?: string } = {},
   ): ChannelConfig {
-    const dbKey = kind === 'archive' ? 'receipt_archive_channel' : 'admin_alerts_channel';
+    const dbKey =
+      kind === 'archive'
+        ? 'receipt_archive_channel'
+        : kind === 'forced_join'
+          ? 'forced_join_channel'
+          : 'admin_alerts_channel';
     const current = this.getChannelConfig(kind);
     const validated = channelConfigSchema.parse(nextChannel);
     const now = Date.now();
@@ -541,7 +577,7 @@ export class SettingsService {
     }
 
     // Preserve verified badge only if chatId didn't change on channel patch
-    for (const chKey of ['receipt_archive_channel', 'admin_alerts_channel'] as const) {
+    for (const chKey of ['receipt_archive_channel', 'admin_alerts_channel', 'forced_join_channel'] as const) {
       const incoming = mergedPatch[chKey];
       if (incoming) {
         const prev = current[chKey];

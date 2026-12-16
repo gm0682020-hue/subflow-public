@@ -1,6 +1,6 @@
 {
   "name": "@subflow/web-miniapp",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "description": "SubFlow Zero-Leak Telegram Mini App frontend (Preact)",
   "license": "MIT",
   "author": "mamad pour",
@@ -20,6 +20,7 @@
     "preact": "^10.26.4"
   },
   "devDependencies": {
+    "@fontsource/vazirmatn": "^5.3.1",
     "@preact/preset-vite": "^2.9.3",
     "typescript": "^5.8.2",
     "vite": "^6.2.1",

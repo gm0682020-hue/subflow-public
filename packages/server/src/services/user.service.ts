@@ -379,7 +379,9 @@ export class UserService {
         | 'bot_blocked'
         | 'has_pending_ticket'
         | 'zero_orders'
-        | 'trial_no_purchase';
+        | 'trial_no_purchase'
+        | 'instant_blocked'
+        | 'has_rejected_receipt';
       minBalance?: number;
       minSpent?: number;
       providerKey?: string;
@@ -428,6 +430,21 @@ export class UserService {
       .select({ userId: freeTrials.userId, resetAt: freeTrials.resetAt })
       .from(freeTrials)
       .all();
+    const receiptAggRows = this.db
+      .select({
+        userId: receipts.userId,
+        status: receipts.status,
+      })
+      .from(receipts)
+      .all();
+    const rcptAgg = new Map<number, { approved: number; rejected: number; pending: number }>();
+    for (const rr of receiptAggRows) {
+      const cur = rcptAgg.get(rr.userId) ?? { approved: 0, rejected: 0, pending: 0 };
+      if (rr.status === 'approved') cur.approved += 1;
+      else if (rr.status === 'rejected') cur.rejected += 1;
+      else if (rr.status === 'pending') cur.pending += 1;
+      rcptAgg.set(rr.userId, cur);
+    }
     const tgAdminRows = this.db
       .select({
         telegramUserId: telegramAdmins.telegramUserId,
@@ -552,6 +569,9 @@ export class UserService {
         invitedCount: invitedCounts.get(u.id) ?? 0,
         hasActiveTrial: activeTrialSet.has(u.id),
         hasTrialNoPurchase,
+        approvedReceiptsCount: rcptAgg.get(u.id)?.approved ?? 0,
+        rejectedReceiptsCount: rcptAgg.get(u.id)?.rejected ?? 0,
+        pendingReceiptsCount: rcptAgg.get(u.id)?.pending ?? 0,
         providersUsed,
       };
     });
@@ -575,6 +595,8 @@ export class UserService {
       if (params.filter === 'has_pending_ticket' && u.awaitingReceiptCount === 0) return false;
       if (params.filter === 'zero_orders' && u.completedOrdersCount > 0) return false;
       if (params.filter === 'trial_no_purchase' && !u.hasTrialNoPurchase) return false;
+      if (params.filter === 'instant_blocked' && u.instantDeliveryBlocked !== 1) return false;
+      if (params.filter === 'has_rejected_receipt' && u.rejectedReceiptsCount === 0) return false;
       if (minBalance !== null && u.walletBalance < minBalance) return false;
       if (minSpent !== null && u.totalSpentToman < minSpent) return false;
       if (params.providerKey && !u.providersUsed.includes(params.providerKey)) return false;
@@ -650,6 +672,52 @@ export class UserService {
         beforeJson: before ? JSON.stringify({ isBanned: before.isBanned, banReason: before.banReason }) : null,
         afterJson: JSON.stringify({ isBanned: isBanned ? 1 : 0, banReason: isBanned ? reason : null }),
         payloadJson: JSON.stringify({ reason }),
+        createdAt: now,
+      })
+      .run();
+
+    return this.getById(userId);
+  }
+
+  setInstantDeliveryBlocked(
+    userId: number,
+    blocked: boolean,
+    note: string | null,
+    adminUserId: number,
+    meta: { ipAddress?: string; userAgent?: string } = {},
+  ) {
+    const before = this.getById(userId);
+    const now = Date.now();
+    this.db
+      .update(users)
+      .set({
+        instantDeliveryBlocked: blocked ? 1 : 0,
+        instantTrustNote: note?.trim() || (blocked ? before?.instantTrustNote ?? null : null),
+        updatedAt: now,
+      })
+      .where(eq(users.id, userId))
+      .run();
+
+    this.db
+      .insert(auditLogs)
+      .values({
+        adminUserId,
+        action: blocked ? 'user.instant_block' : 'user.instant_unblock',
+        targetType: 'user',
+        targetId: String(userId),
+        ipAddress: meta.ipAddress ?? null,
+        userAgent: meta.userAgent ?? null,
+        beforeJson: before
+          ? JSON.stringify({
+              instantDeliveryBlocked: before.instantDeliveryBlocked,
+              instantTrustNote: before.instantTrustNote,
+            })
+          : null,
+        afterJson: JSON.stringify({
+          instantDeliveryBlocked: blocked ? 1 : 0,
+          instantTrustNote: note?.trim() || null,
+        }),
+        payloadJson: JSON.stringify({ blocked, note }),
         createdAt: now,
       })
       .run();

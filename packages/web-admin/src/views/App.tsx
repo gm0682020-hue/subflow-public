@@ -24,18 +24,21 @@ import { HelpTip } from '../components/HelpTip.js';
 import { AuditLogsTab } from './AuditLogsTab.js';
 import { CatalogTab } from './CatalogTab.js';
 import { DocsTab } from './DocsTab.js';
+import { FinancialReportsTab } from './FinancialReportsTab.js';
 import { MarketingTab } from './MarketingTab.js';
 import { OrdersTab } from './OrdersTab.js';
 import { OverviewTab } from './OverviewTab.js';
 import { PanelsTab } from './PanelsTab.js';
-import { ReceiptsTab } from './ReceiptsTab.js';
+import { ReceiptsTab, type ReceiptFilterValue } from './ReceiptsTab.js';
 import { SettingsTab, type SettingsSubtab } from './SettingsTab.js';
 import { SubscriptionsTab } from './SubscriptionsTab.js';
 import { TransactionsTab } from './TransactionsTab.js';
+import { UserCommandDrawer } from './UserCommandDrawer.js';
 import { UsersTab, type AdminUserDetailPayload, type UserFilterType } from './UsersTab.js';
 
 type Tab =
   | 'overview'
+  | 'reports'
   | 'orders'
   | 'receipts'
   | 'transactions'
@@ -55,9 +58,11 @@ interface NavGroupSpec {
 }
 
 const NAV_GROUPS: NavGroupSpec[] = [
-  { groupKey: 'overview', items: ['overview', 'orders', 'receipts', 'transactions'] },
-  { groupKey: 'catalogUsers', items: ['catalog', 'users', 'subscriptions'] },
-  { groupKey: 'infraGrowth', items: ['panels', 'marketing'] },
+  { groupKey: 'overview', items: ['overview', 'reports'] },
+  { groupKey: 'finance', items: ['receipts', 'orders', 'transactions'] },
+  { groupKey: 'customers', items: ['users', 'subscriptions'] },
+  { groupKey: 'store', items: ['catalog', 'marketing'] },
+  { groupKey: 'infra', items: ['panels'] },
   { groupKey: 'system', items: ['settings', 'security', 'audit', 'docs'] },
 ];
 
@@ -129,10 +134,21 @@ export function AdminApp(props: {
 
   // Orders & Receipts state
   const [externalOrderId, setExternalOrderId] = useState<number | null>(null);
-  const [receiptFilter, setReceiptFilter] = useState('pending');
+  const [receiptFilter, setReceiptFilter] = useState<ReceiptFilterValue>('pending');
   const [receiptSearch, setReceiptSearch] = useState('');
-  const [receiptCounts, setReceiptCounts] = useState({ pending: 0, approved: 0, rejected: 0, all: 0 });
+  const [receiptCounts, setReceiptCounts] = useState<{
+    pending: number;
+    approved: number;
+    rejected: number;
+    instantPending?: number;
+    manualPending?: number;
+    all: number;
+  }>({ pending: 0, approved: 0, rejected: 0, all: 0 });
   const [receipts, setReceipts] = useState<AdminReceiptRow[]>([]);
+  const [drawerUserId, setDrawerUserId] = useState<number | null>(null);
+  const [quickQuery, setQuickQuery] = useState('');
+  const [quickResults, setQuickResults] = useState<AdminUserListItem[]>([]);
+  const [quickOpen, setQuickOpen] = useState(false);
 
   // Catalog state
   const [products, setProducts] = useState<AdminProduct[]>([]);
@@ -179,8 +195,9 @@ export function AdminApp(props: {
   const [cardsList, setCardsList] = useState<BankCardEntry[]>([]);
   const [telegramAdmins, setTelegramAdmins] = useState<TelegramAdminEntry[]>([]);
 
-  // Security (TOTP + Change Password + Sessions) state
+  // Security (TOTP + Change Password + Sessions + Login Attempts) state
   const [sessionsList, setSessionsList] = useState<Awaited<ReturnType<typeof adminApi.getSessions>>['sessions']>([]);
+  const [loginAttempts, setLoginAttempts] = useState<Awaited<ReturnType<typeof adminApi.getLoginAttempts>>['attempts']>([]);
   const [totpSetup, setTotpSetup] = useState<{ secretBase32: string; otpauthUri: string; qrSvg: string } | null>(null);
   const [totpConfirmCode, setTotpConfirmCode] = useState('');
   const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
@@ -250,7 +267,15 @@ export function AdminApp(props: {
         const p = await adminApi.getProviders();
         setProvidersInfo(p);
       } else if (t === 'receipts') {
-        const r = await adminApi.getReceipts(receiptFilter, receiptSearch);
+        const baseStatus =
+          receiptFilter === 'instant_pending' || receiptFilter === 'manual_pending'
+            ? undefined
+            : receiptFilter;
+        const instFilter =
+          receiptFilter === 'instant_pending' || receiptFilter === 'manual_pending'
+            ? receiptFilter
+            : undefined;
+        const r = await adminApi.getReceipts(baseStatus, receiptSearch, instFilter);
         setReceipts(r.receipts);
         if (r.counts) setReceiptCounts(r.counts);
       } else if (t === 'catalog') {
@@ -300,12 +325,14 @@ export function AdminApp(props: {
         setTelegramAdmins(ta.admins);
         if (cl) setSetupChecklist(cl.checklist);
       } else if (t === 'security') {
-        const [me, sessRes] = await Promise.all([
+        const [me, sessRes, attRes] = await Promise.all([
           adminApi.me(),
           adminApi.getSessions().catch(() => ({ sessions: [] })),
+          adminApi.getLoginAttempts(50).catch(() => ({ attempts: [] })),
         ]);
         setAdminState(me.admin);
         setSessionsList(sessRes.sessions);
+        setLoginAttempts(attRes.attempts);
       } else if (t === 'audit') {
         const [logsRes, sysRes, dbRes, bkRes] = await Promise.all([
           adminApi.getAuditLogs(50, 0, auditActionFilter),
@@ -328,6 +355,21 @@ export function AdminApp(props: {
     void loadTab(tab);
   }, [tab, receiptFilter, userFilter, userProviderFilter, userSortBy, userSortDir, sysLevel]);
 
+  useEffect(() => {
+    const q = quickQuery.trim();
+    if (q.length < 2) {
+      setQuickResults([]);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void adminApi
+        .searchUsers(q, 'all', { limit: 6 })
+        .then((res) => setQuickResults(res.users))
+        .catch(() => setQuickResults([]));
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [quickQuery]);
+
   const selectTab = (next: Tab, subtab?: 'system' | 'audit' | 'database' | 'setup' | 'apis') => {
     if (next === 'subscriptions') setSubsUserIdFilter(null);
     if (next === 'audit') {
@@ -341,14 +383,13 @@ export function AdminApp(props: {
   };
 
   const openUserModalById = async (uid: number) => {
-    try {
-      setTab('users');
-      setDrawerOpen(false);
-      const detail = await adminApi.getUserDetail(uid);
-      setSelectedUser(detail);
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : uiCopy.catalog.errorPrefix);
-    }
+    setDrawerOpen(false);
+    setDrawerUserId(uid);
+  };
+
+  const navigateFromOverview = (target: string) => {
+    const [base, sub] = target.split(':');
+    selectTab(base as Tab, sub as 'setup' | 'apis' | undefined);
   };
 
   const openOrderModalById = (oid: number) => {
@@ -411,7 +452,7 @@ export function AdminApp(props: {
 
       <div class="main-area">
         <header class="topbar">
-          <div class="row-wrap">
+          <div class="topbar-title-group">
             <button
               type="button"
               class="btn btn-sm menu-trigger"
@@ -421,6 +462,42 @@ export function AdminApp(props: {
             </button>
             <strong class="topbar-title">{uiCopy.tabs[tab]}</strong>
           </div>
+
+          <div class="topbar-search-wrap">
+            <input
+              type="text"
+              class="topbar-search-input"
+              placeholder={uiCopy.common.quickFindPlaceholder}
+              value={quickQuery}
+              onFocus={() => setQuickOpen(true)}
+              onBlur={() => window.setTimeout(() => setQuickOpen(false), 180)}
+              onInput={(e) => {
+                setQuickQuery((e.target as HTMLInputElement).value);
+                setQuickOpen(true);
+              }}
+            />
+            {quickOpen && quickResults.length > 0 && (
+              <div class="quick-search-popover">
+                {quickResults.map((u) => (
+                  <button
+                    key={u.id}
+                    type="button"
+                    class="quick-search-item"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      setQuickOpen(false);
+                      setQuickQuery('');
+                      setDrawerUserId(u.id);
+                    }}
+                  >
+                    <span>{u.username ? `@${u.username}` : u.firstName || `#${u.id}`}</span>
+                    <span class="badge num">#{u.id} — {fmtNum(u.walletBalance, loc)}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
           <div class="row-wrap">
             <button
               type="button"
@@ -479,28 +556,17 @@ export function AdminApp(props: {
           {tab === 'overview' && (
             <OverviewTab
               uiCopy={uiCopy}
-              metrics={metricsData}
-              analytics={analyticsData}
-              setupChecklist={setupChecklist}
-              providers={providersInfo?.providers ?? []}
-              health={providersInfo?.health ?? {}}
-              failedOrders={failedOrdersPreview}
-              failedArchiveCount={failedArchiveCount}
-              excludeAdmins={excludeAdminRevenue}
-              pnlWindow={pnlWindow}
-              onToggleExcludeAdmins={(next) => {
-                setExcludeAdminRevenue(next);
-                void loadTab('overview', { excludeAdmins: next });
-              }}
-              onChangeWindow={(win) => {
-                setPnlWindow(win);
-                void loadTab('overview', { window: win });
-              }}
-              onOpenUser={(uid) => void openUserModalById(uid)}
-              onOpenOrder={openOrderModalById}
-              onNavigateTab={(nextTab, subtab) => selectTab(nextTab, subtab)}
-              onReload={() => loadTab('overview')}
-              setFeedback={setFeedback}
+              onStatus={setFeedback}
+              onNavigate={navigateFromOverview}
+              onOpenUserDrawer={(uid) => setDrawerUserId(uid)}
+            />
+          )}
+
+          {tab === 'reports' && (
+            <FinancialReportsTab
+              uiCopy={uiCopy}
+              onStatus={setFeedback}
+              onOpenUserDrawer={(uid) => setDrawerUserId(uid)}
             />
           )}
 
@@ -943,6 +1009,43 @@ export function AdminApp(props: {
                   </table>
                 </div>
               </section>
+
+              <section class="card stack-sm">
+                <strong>{uiCopy.security.loginAttemptsTitle}</strong>
+                <div class="table-scroll">
+                  <table class="table">
+                    <thead>
+                      <tr>
+                        <th>{uiCopy.security.colUsername}</th>
+                        <th>{uiCopy.audit.ip}</th>
+                        <th>{uiCopy.security.colOutcome}</th>
+                        <th>{uiCopy.audit.time}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {loginAttempts.map((att) => (
+                        <tr key={att.id}>
+                          <td class="ltr-code">{att.username}</td>
+                          <td class="mono">{att.ipAddress}</td>
+                          <td>
+                            <span class={`badge ${att.succeeded ? 'badge-ok' : 'badge-err'}`}>
+                              {att.succeeded ? uiCopy.security.attemptSuccess : uiCopy.security.attemptFailed}
+                            </span>
+                          </td>
+                          <td class="num">{new Date(att.attemptedAt).toLocaleString(loc)}</td>
+                        </tr>
+                      ))}
+                      {loginAttempts.length === 0 && (
+                        <tr>
+                          <td colSpan={4} class="muted">
+                            {uiCopy.common.noData}
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
             </div>
           )}
 
@@ -985,6 +1088,15 @@ export function AdminApp(props: {
           {tab === 'docs' && <DocsTab uiCopy={uiCopy} />}
         </main>
       </div>
+
+      <UserCommandDrawer
+        userId={drawerUserId}
+        uiCopy={uiCopy}
+        onClose={() => setDrawerUserId(null)}
+        onStatus={setFeedback}
+        onDataChanged={() => void loadTab(tab)}
+        onNavigateTab={(t) => selectTab(t as Tab)}
+      />
     </div>
   );
 }

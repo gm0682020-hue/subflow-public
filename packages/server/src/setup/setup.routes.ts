@@ -11,12 +11,13 @@ import { logger, scrubSecretString } from '../core/logging/logger.js';
 import { randomHexToken, timingSafeEqualsUtf8 } from '../core/security/crypto.js';
 import { openDatabase } from '../db/index.js';
 import { runMigrations } from '../db/migrate.js';
-import { seedDatabase } from '../db/seed.js';
-import { safeFetchWithRedirectGuard, sanitizeExtraHeaders, type SafeProviderUrlOptions } from '../providers/http-helpers.js';
+import { hasAnyAdminUser, seedDatabase } from '../db/seed.js';
+import { type SafeProviderUrlOptions } from '../providers/http-helpers.js';
 import { PasarGuardClient } from '../providers/pasargad/client.js';
 import { SanaeiClient } from '../providers/sanaei/client.js';
 import { SolidLayerClient } from '../providers/solidlayer/client.js';
 import { isSafeProviderHttpUrl } from '../services/panel.service.js';
+import { registerTelegramWebhookAndMenu } from '../services/telegram-setup.js';
 
 export const SETUP_SESSION_COOKIE = 'sf_setup_session';
 
@@ -36,90 +37,9 @@ export interface SetupServerOptions {
   onSetupCompleted?: (env: AppEnv) => Promise<void> | void;
 }
 
-const mcpServerSchema = z.object({
-  name: z.string().trim().min(1).max(64),
-  transport: z.enum(['stdio', 'sse', 'streamable-http', 'http']),
-  command: z.string().trim().max(64).optional().default(''),
-  args: z.array(z.string().max(256)).max(16).optional().default([]),
-  url: z.string().trim().max(512).optional().default(''),
-  headers: z.record(z.string().max(128), z.string().max(512)).optional().default({}),
-});
-
-export type McpServerConfig = z.infer<typeof mcpServerSchema>;
-
-export async function probeMcpServer(input: McpServerConfig): Promise<{ ok: boolean; detail: string; toolsCount?: number }> {
-  const parsed = mcpServerSchema.safeParse(input);
-  if (!parsed.success) {
-    return { ok: false, detail: parsed.error.issues[0]?.message ?? 'Invalid MCP configuration' };
-  }
-  const cfg = parsed.data;
-
-  if (cfg.transport === 'stdio') {
-    return {
-      ok: false,
-      detail: 'MCP stdio command execution is disabled on HTTP /api/setup endpoints. Use sse or streamable-http URL instead.',
-    };
-  }
-
-  // SSE / Streamable HTTP transport
-  if (!isSafeProviderHttpUrl(cfg.url)) {
-    return { ok: false, detail: 'MCP URL must be a valid public http(s) URL without embedded credentials or internal hosts.' };
-  }
-
-  try {
-    const cleanHeaders = sanitizeExtraHeaders(cfg.headers);
-    const reqHeaders: Record<string, string> = {
-      Accept: 'application/json, text/event-stream',
-      'Content-Type': 'application/json',
-      ...cleanHeaders,
-    };
-
-    if (cfg.transport === 'streamable-http' || cfg.transport === 'http') {
-      const res = await safeFetchWithRedirectGuard(
-        cfg.url,
-        {
-          method: 'POST',
-          headers: reqHeaders,
-          body: JSON.stringify({
-            jsonrpc: '2.0',
-            id: 1,
-            method: 'initialize',
-            params: {
-              protocolVersion: '2024-11-05',
-              capabilities: {},
-              clientInfo: { name: 'subflow-setup', version: '2.0.0' },
-            },
-          }),
-          signal: AbortSignal.timeout(8000),
-        },
-        3,
-      );
-      if (!res.ok) {
-        return { ok: false, detail: `MCP HTTP endpoint returned ${res.status}` };
-      }
-      return { ok: true, detail: `Streamable HTTP MCP reachable (HTTP ${res.status})` };
-    }
-
-    const res = await safeFetchWithRedirectGuard(
-      cfg.url,
-      {
-        method: 'GET',
-        headers: { Accept: 'text/event-stream', ...cleanHeaders },
-        signal: AbortSignal.timeout(8000),
-      },
-      3,
-    );
-    if (!res.ok) {
-      return { ok: false, detail: `MCP SSE endpoint returned HTTP ${res.status}` };
-    }
-    await res.body?.cancel().catch(() => {});
-    return { ok: true, detail: `MCP SSE endpoint reachable (HTTP ${res.status})` };
-  } catch (err) {
-    return { ok: false, detail: scrubSecretString(err instanceof Error ? err.message : 'MCP connection failed') };
-  }
-}
-
-export async function probeTelegramToken(token: string): Promise<{ ok: boolean; username?: string; botId?: number; detail: string }> {
+export async function probeTelegramToken(
+  token: string,
+): Promise<{ ok: boolean; username?: string; botId?: number; detail: string }> {
   const clean = token.trim();
   if (!/^\d{6,14}:[A-Za-z0-9_-]{20,}$/.test(clean)) {
     return { ok: false, detail: 'Invalid Telegram bot token format.' };
@@ -128,7 +48,11 @@ export async function probeTelegramToken(token: string): Promise<{ ok: boolean; 
     const res = await fetch(`https://api.telegram.org/bot${clean}/getMe`, {
       signal: AbortSignal.timeout(8000),
     });
-    const json = (await res.json().catch(() => null)) as { ok?: boolean; result?: { id: number; username?: string }; description?: string } | null;
+    const json = (await res.json().catch(() => null)) as {
+      ok?: boolean;
+      result?: { id: number; username?: string };
+      description?: string;
+    } | null;
     if (!res.ok || !json?.ok || !json.result) {
       return { ok: false, detail: scrubSecretString(json?.description || `Telegram HTTP ${res.status}`) };
     }
@@ -143,6 +67,43 @@ export async function probeTelegramToken(token: string): Promise<{ ok: boolean; 
   }
 }
 
+export async function probeTelegramChannel(
+  token: string,
+  chatId: string,
+): Promise<{ ok: boolean; title?: string; detail: string }> {
+  const cleanToken = token.trim();
+  const cleanChat = chatId.trim();
+  if (!cleanToken || !/^\d{6,14}:[A-Za-z0-9_-]{20,}$/.test(cleanToken)) {
+    return { ok: false, detail: 'Provide a valid Telegram Bot Token first.' };
+  }
+  if (!/^-?\d{5,20}$/.test(cleanChat) && !cleanChat.startsWith('@')) {
+    return { ok: false, detail: 'Channel ID must be numeric (e.g. -1001234567890) or @username.' };
+  }
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${cleanToken}/getChat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chat_id: cleanChat }),
+      signal: AbortSignal.timeout(8000),
+    });
+    const json = (await res.json().catch(() => null)) as {
+      ok?: boolean;
+      result?: { title?: string; username?: string };
+      description?: string;
+    } | null;
+    if (!res.ok || !json?.ok) {
+      return {
+        ok: false,
+        detail: scrubSecretString(json?.description || `Telegram HTTP ${res.status} (ensure bot is channel admin)`),
+      };
+    }
+    const title = json.result?.title || json.result?.username || cleanChat;
+    return { ok: true, title, detail: `Verified channel: ${title}` };
+  } catch (err) {
+    return { ok: false, detail: scrubSecretString(err instanceof Error ? err.message : 'Channel check failed') };
+  }
+}
+
 export async function probeProviderConnection(input: {
   adapterType: 'solidlayer' | 'pasargad' | 'sanaei';
   baseUrl: string;
@@ -152,7 +113,10 @@ export async function probeProviderConnection(input: {
   urlPolicy?: SafeProviderUrlOptions;
 }): Promise<{ ok: boolean; detail: string }> {
   if (!isSafeProviderHttpUrl(input.baseUrl, input.urlPolicy)) {
-    return { ok: false, detail: 'Provider URL rejected by SSRF guard (must be valid http/https without embedded credentials or restricted hosts).' };
+    return {
+      ok: false,
+      detail: 'Provider URL rejected by SSRF guard (must be valid http/https without embedded credentials or restricted hosts).',
+    };
   }
   try {
     if (input.adapterType === 'solidlayer') {
@@ -257,103 +221,143 @@ export function writeEnvFileAtomically(
 }
 
 const SETUP_CSS = `
-:root{color-scheme:light dark;--bg:#f8fafc;--card:#fff;--fg:#0f172a;--muted:#475569;--bd:#cbd5e1;--acc:#0f766e;--err:#b91c1c;--ok:#047857}
-@media(prefers-color-scheme:dark){:root{--bg:#0b1120;--card:#111827;--fg:#f8fafc;--muted:#94a3b8;--bd:#334155;--acc:#14b8a6;--err:#fca5a5;--ok:#34d399}}
+:root{color-scheme:light dark;--bg:#f8fafc;--card:#ffffff;--muted-bg:#f1f5f9;--fg:#0f172a;--muted:#475569;--bd:#cbd5e1;--acc:#0f766e;--acc-hover:#0d9488;--err:#b91c1c;--err-bg:#fef2f2;--ok:#047857;--ok-bg:#ecfdf5}
+@media(prefers-color-scheme:dark){:root{--bg:#0b1120;--card:#111827;--muted-bg:#1e293b;--fg:#f8fafc;--muted:#94a3b8;--bd:#334155;--acc:#14b8a6;--acc-hover:#2dd4bf;--err:#fca5a5;--err-bg:rgba(185,28,28,.16);--ok:#34d399;--ok-bg:rgba(4,120,87,.16)}}
 *{box-sizing:border-box}
-body{margin:0;padding:24px;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--fg);line-height:1.5}
-.wrap{max-width:780px;margin:0 auto;display:flex;flex-direction:column;gap:16px}
-.card{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:18px;display:flex;flex-direction:column;gap:12px}
-h1,h2{margin:0}h1{font-size:20px}h2{font-size:15px}
-.muted{color:var(--muted);font-size:13px}
-.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+body{margin:0;padding:24px;font-family:system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif;background:var(--bg);color:var(--fg);line-height:1.6}
+.wrap{max-width:860px;margin:0 auto;display:flex;flex-direction:column;gap:16px}
+.topbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:20px;display:flex;flex-direction:column;gap:14px}
+h1,h2{margin:0}h1{font-size:20px}h2{font-size:15.5px}
+.muted{color:var(--muted);font-size:13.5px;margin:0}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 @media(max-width:640px){.grid{grid-template-columns:1fr}}
-label{display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:500}
-input,select,textarea{width:100%;padding:9px 10px;border:1px solid var(--bd);border-radius:7px;background:transparent;color:var(--fg);font:inherit}
-.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-button{padding:9px 14px;border-radius:7px;border:1px solid var(--bd);background:transparent;color:var(--fg);cursor:pointer;font-weight:600}
+label{display:flex;flex-direction:column;gap:5px;font-size:13.5px;font-weight:600}
+input,select,textarea{width:100%;padding:9px 11px;border:1px solid var(--bd);border-radius:8px;background:var(--bg);color:var(--fg);font:inherit;font-size:14px}
+input[dir="ltr"]{direction:ltr;text-align:left}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.check-inline{flex-direction:row;align-items:center;font-weight:500}
+.check-inline input{width:auto}
+button{padding:9px 15px;border-radius:8px;border:1px solid var(--bd);background:var(--muted-bg);color:var(--fg);cursor:pointer;font-weight:600;font:inherit;font-size:13.5px}
 button.primary{background:var(--acc);border-color:var(--acc);color:#fff}
-.badge{padding:8px 10px;border-radius:7px;font-size:13px;border:1px solid var(--bd)}
-.badge.ok{color:var(--ok);border-color:var(--ok)}
-.badge.err{color:var(--err);border-color:var(--err)}
+button.primary:hover{background:var(--acc-hover)}
+button:disabled{opacity:.6;cursor:not-allowed}
+.badge{padding:10px 12px;border-radius:8px;font-size:13.5px;border:1px solid var(--bd);background:var(--muted-bg)}
+.badge.ok{color:var(--ok);border-color:var(--ok);background:var(--ok-bg)}
+.badge.err{color:var(--err);border-color:var(--err);background:var(--err-bg)}
+.code-box{padding:10px 12px;border-radius:8px;background:var(--muted-bg);border:1px dashed var(--bd);font-family:ui-monospace,Consolas,monospace;font-size:13px;direction:ltr;text-align:left;word-break:break-all}
 .hide{display:none}
 `;
 
 const SETUP_HTML = `<!doctype html>
-<html lang="en">
+<html lang="fa" dir="rtl">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <meta name="robots" content="noindex,nofollow,noarchive" />
-<title>First-Run Setup</title>
+<title>SubFlow Setup</title>
 <link rel="stylesheet" href="/setup/app.css" />
 </head>
 <body>
 <main class="wrap">
+  <div class="topbar">
+    <strong id="brand-header">SubFlow Setup Wizard</strong>
+    <div class="row">
+      <button type="button" id="lang-fa">فارسی</button>
+      <button type="button" id="lang-en">English</button>
+    </div>
+  </div>
+
   <section class="card" id="auth-card">
-    <h1>First-Run Setup</h1>
-    <p class="muted">Enter the one-time setup bootstrap token printed in the server terminal logs.</p>
+    <h1 id="auth-title">راه‌اندازی اولیه سامانه</h1>
+    <p class="muted" id="auth-desc">توکن یک‌بارمصرف راه‌اندازی را از فایل .setup-token روی سرور وارد کنید.</p>
     <div id="auth-msg" class="badge hide"></div>
     <form id="auth-form" class="row">
-      <input id="bootstrap-token" type="password" autocomplete="off" placeholder="Bootstrap Token" required />
-      <button type="submit" class="primary">Unlock Setup</button>
+      <input id="bootstrap-token" dir="ltr" type="password" autocomplete="off" placeholder="Bootstrap Token" required />
+      <button type="submit" class="primary" id="auth-submit">باز کردن قفل راه‌اندازی</button>
     </form>
   </section>
+
   <form id="setup-form" class="wrap hide">
     <section class="card">
-      <h1>System Configuration</h1>
-      <p class="muted">Secrets already set on the server are masked; leave blank to preserve or auto-generate.</p>
+      <h1 id="form-title">پیکربندی کامل سرور و ربات</h1>
+      <p class="muted" id="form-desc">تنظیمات لازم را وارد کنید؛ مقادیر اختیاری بعداً در پنل ادمین نیز قابل تغییر هستند.</p>
       <div id="setup-msg" class="badge hide"></div>
+      <div id="admin-notice" class="badge ok hide"></div>
     </section>
+
     <section class="card">
-      <h2>1. Identity &amp; Domains</h2>
+      <h2 id="s1-title">۱. هویت فروشگاه و دامنه‌ها</h2>
       <div class="grid">
-        <label>App Name <input name="APP_NAME" value="SubFlow" required /></label>
-        <label>Admin Panel Title <input name="APP_TITLE" value="SubFlow Admin Panel" required /></label>
-        <label>Username Prefix (1-8 ASCII) <input name="USERNAME_PREFIX" value="sf" /></label>
-        <label>Root Domain <input name="ROOT_DOMAIN" value="example.com" required /></label>
-        <label>Mini App Domain <input name="MINIAPP_DOMAIN" value="app.example.com" required /></label>
-        <label>Admin Panel Domain <input name="PANEL_DOMAIN" value="panel.example.com" required /></label>
-        <label>Public URL <input name="PUBLIC_URL" value="https://app.example.com" /></label>
-        <label>Support Contact <input name="SUPPORT_CONTACT" placeholder="@support" /></label>
-        <label>Default Locale <input name="DEFAULT_LOCALE" value="fa-IR" /></label>
-        <label>Timezone <input name="TIMEZONE" value="UTC" /></label>
+        <label><span data-k="appName">نام برند / فروشگاه</span> <input name="APP_NAME" value="SubFlow" required /></label>
+        <label><span data-k="appTitle">عنوان پنل مدیریت</span> <input name="APP_TITLE" value="SubFlow Admin Panel" required /></label>
+        <label><span data-k="prefix">پیشوند نام کاربری کانفیگ (۱-۸ حرف انگلیسی)</span> <input dir="ltr" name="USERNAME_PREFIX" value="sf" /></label>
+        <label><span data-k="support">آیدی پشتیبانی</span> <input dir="ltr" name="SUPPORT_CONTACT" placeholder="@support" /></label>
+        <label><span data-k="rootDom">دامنه اصلی (ROOT_DOMAIN)</span> <input dir="ltr" name="ROOT_DOMAIN" value="example.com" required /></label>
+        <label><span data-k="miniDom">دامنه مینی‌اپ (MINIAPP_DOMAIN)</span> <input dir="ltr" name="MINIAPP_DOMAIN" value="app.example.com" required /></label>
+        <label><span data-k="panelDom">دامنه پنل ادمین (PANEL_DOMAIN)</span> <input dir="ltr" name="PANEL_DOMAIN" value="panel.example.com" required /></label>
+        <label><span data-k="pubUrl">آدرس عمومی (PUBLIC_URL)</span> <input dir="ltr" name="PUBLIC_URL" value="https://app.example.com" /></label>
+        <label><span data-k="locale">زبان پیش‌فرض</span>
+          <select name="DEFAULT_LOCALE">
+            <option value="fa-IR">فارسی (fa-IR)</option>
+            <option value="en-US">English (en-US)</option>
+          </select>
+        </label>
+        <label><span data-k="tz">منطقه زمانی</span> <input dir="ltr" name="TIMEZONE" value="Asia/Tehran" /></label>
       </div>
     </section>
+
     <section class="card">
-      <h2>2. Telegram Bot &amp; Admin Bootstrap</h2>
+      <h2 id="s2-title">۲. ربات تلگرام، کانال‌ها و حساب مدیر</h2>
       <div class="grid">
-        <label>Telegram Bot Token <input name="TELEGRAM_BOT_TOKEN" id="tg-token" type="password" autocomplete="off" placeholder="123456789:AA..." /></label>
-        <label>Admin Numeric IDs (comma-separated) <input name="ADMIN_IDS" placeholder="100000001" /></label>
-        <label>Admin Panel Username <input name="BOOTSTRAP_ADMIN_USERNAME" placeholder="admin" /></label>
-        <label>Admin Panel Password (min 12 chars) <input name="BOOTSTRAP_ADMIN_PASSWORD" type="password" autocomplete="new-password" /></label>
+        <label><span data-k="botToken">توکن ربات تلگرام (اجباری)</span> <input dir="ltr" name="TELEGRAM_BOT_TOKEN" id="tg-token" type="password" autocomplete="off" placeholder="123456789:AA..." /></label>
+        <label><span data-k="adminIds">آیدی عددی ادمین‌های تلگرام (با کاما جدا شود)</span> <input dir="ltr" name="ADMIN_IDS" placeholder="100000001" /></label>
+        <label><span data-k="adminUser">نام کاربری ورود به پنل ادمین (اجباری در نصب اول)</span> <input dir="ltr" name="BOOTSTRAP_ADMIN_USERNAME" placeholder="admin" /></label>
+        <label><span data-k="adminPass">رمز عبور پنل ادمین (حداقل ۱۲ کاراکتر)</span> <input dir="ltr" id="admin-pass-input" name="BOOTSTRAP_ADMIN_PASSWORD" type="password" autocomplete="new-password" /></label>
+        <label><span data-k="archChan">آیدی کانال آرشیو رسید (اختیاری)</span> <input dir="ltr" id="archive-chan" name="RECEIPT_ARCHIVE_CHANNEL_ID" placeholder="-1001234567890" /></label>
+        <label><span data-k="alertChan">آیدی کانال هشدارهای ادمین (اختیاری)</span> <input dir="ltr" id="alert-chan" name="ADMIN_ALERT_CHANNEL_ID" placeholder="-1001234567890" /></label>
       </div>
+      <div id="generated-pass-box" class="code-box hide"></div>
       <div class="row">
-        <button type="button" id="probe-tg">Test Telegram Token</button>
-        <label class="row"><input type="checkbox" name="autoGenerateSecrets" checked /> Auto-generate missing cryptographic keys</label>
+        <button type="button" id="probe-tg">تست اتصال ربات</button>
+        <button type="button" id="probe-channels">تست کانال‌ها</button>
+        <button type="button" id="gen-admin-pass">تولید رمز قوی خودکار</button>
+        <label class="check-inline"><input type="checkbox" name="autoGenerateSecrets" checked /> <span data-k="autoSec">تولید خودکار کلیدهای رمزنگاری سرور</span></label>
       </div>
     </section>
+
     <section class="card">
-      <h2>3. Upstream Panel Provider (Optional)</h2>
+      <h2 id="s3-title">۳. کارت بانکی اولیه (اختیاری)</h2>
       <div class="grid">
-        <label>Provider Type
+        <label><span data-k="cardNum">شماره کارت</span> <input dir="ltr" name="PAYMENT_CARD_NUMBER" placeholder="603799..." /></label>
+        <label><span data-k="cardHolder">نام صاحب کارت</span> <input name="PAYMENT_CARD_HOLDER" placeholder="نام و نام خانوادگی" /></label>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2 id="s4-title">۴. اتصال اولین پنل VPN (اختیاری - قابل افزودن بعداً)</h2>
+      <div class="grid">
+        <label><span data-k="provType">نوع پنل</span>
           <select id="prov-type" name="probeProviderType">
             <option value="solidlayer">SolidLayer</option>
             <option value="pasargad">PasarGuard</option>
             <option value="sanaei">MH-Sanaei (3x-ui)</option>
           </select>
         </label>
-        <label>Panel Base URL <input id="prov-url" name="probeProviderUrl" placeholder="https://panel.example.com" /></label>
-        <label>API Key / Token <input id="prov-key" name="probeProviderKey" type="password" autocomplete="off" /></label>
-        <label>Username (for 3x-ui session) <input id="prov-user" name="probeProviderUser" /></label>
-        <label>Password (for 3x-ui session) <input id="prov-pass" name="probeProviderPass" type="password" autocomplete="off" /></label>
-        <label>Subscription Base URL (optional, 3x-ui) <input id="prov-sub-url" name="probeProviderSubUrl" placeholder="https://sub.example.com:2096/sub" /></label>
+        <label><span data-k="provUrl">آدرس پایه پنل</span> <input dir="ltr" id="prov-url" name="probeProviderUrl" placeholder="https://panel.example.com" /></label>
+        <label><span data-k="provKey">کلید API / توکن</span> <input dir="ltr" id="prov-key" name="probeProviderKey" type="password" autocomplete="off" /></label>
+        <label><span data-k="provUser">نام کاربری (برای نشست 3x-ui)</span> <input dir="ltr" id="prov-user" name="probeProviderUser" /></label>
+        <label><span data-k="provPass">رمز عبور (برای نشست 3x-ui)</span> <input dir="ltr" id="prov-pass" name="probeProviderPass" type="password" autocomplete="off" /></label>
+        <label><span data-k="provSub">آدرس پایه سابسکریپشن (اختیاری - 3x-ui)</span> <input dir="ltr" id="prov-sub-url" name="probeProviderSubUrl" placeholder="https://sub.example.com:2096/sub" /></label>
       </div>
-      <div class="row"><button type="button" id="probe-prov">Test Panel Connection</button></div>
+      <div class="row"><button type="button" id="probe-prov">تست اتصال پنل</button></div>
     </section>
+
     <section class="card">
       <div class="row">
-        <button type="submit" class="primary">Save Configuration &amp; Lock Setup</button>
+        <button type="submit" class="primary" id="save-btn">ذخیره پیکربندی، ثبت وب‌هوک و شروع سرویس</button>
       </div>
+      <div id="post-setup-info" class="code-box hide"></div>
     </section>
   </form>
 </main>
@@ -364,10 +368,65 @@ const SETUP_HTML = `<!doctype html>
 const SETUP_JS = `
 (function(){
   let csrf = "";
+  const COPY = {
+    fa: {
+      dir: "rtl", authTitle: "راه‌اندازی اولیه سامانه",
+      authDesc: "توکن یک‌بارمصرف راه‌اندازی را از فایل .setup-token روی سرور وارد کنید.",
+      authSubmit: "باز کردن قفل راه‌اندازی",
+      formTitle: "پیکربندی کامل سرور و ربات",
+      formDesc: "تنظیمات لازم را وارد کنید؛ مقادیر اختیاری بعداً در پنل ادمین نیز قابل تغییر هستند.",
+      s1: "۱. هویت فروشگاه و دامنه‌ها", s2: "۲. ربات تلگرام، کانال‌ها و حساب مدیر",
+      s3: "۳. کارت بانکی اولیه (اختیاری)", s4: "۴. اتصال اولین پنل VPN (اختیاری - قابل افزودن بعداً)",
+      probeTg: "تست اتصال ربات", probeChan: "تست کانال‌ها", genPass: "تولید رمز قوی خودکار",
+      probeProv: "تست اتصال پنل", saveBtn: "ذخیره پیکربندی، ثبت وب‌هوک و شروع سرویس",
+      adminExists: "حساب مدیر قبلاً در دیتابیس ثبت شده؛ می‌توانید فیلدهای رمز مدیر را خالی بگذارید تا تغییر نکند."
+    },
+    en: {
+      dir: "ltr", authTitle: "First-Run System Setup",
+      authDesc: "Enter the one-time setup bootstrap token stored in .setup-token on the server.",
+      authSubmit: "Unlock Setup",
+      formTitle: "Complete Server & Bot Configuration",
+      formDesc: "Configure core identity, Telegram bot, admin credentials, and optional card/panel.",
+      s1: "1. Store Identity & Domains", s2: "2. Telegram Bot, Channels & Admin Login",
+      s3: "3. Initial Bank Card (Optional)", s4: "4. First VPN Panel (Optional)",
+      probeTg: "Test Bot Token", probeChan: "Test Channels", genPass: "Generate Strong Password",
+      probeProv: "Test Panel Connection", saveBtn: "Save Configuration, Register Webhook & Launch",
+      adminExists: "An admin account already exists in SQLite; leave admin credentials blank to keep it unchanged."
+    }
+  };
+  let curLang = "fa";
   const authCard = document.getElementById("auth-card");
   const setupForm = document.getElementById("setup-form");
   const authMsg = document.getElementById("auth-msg");
   const setupMsg = document.getElementById("setup-msg");
+  const adminNotice = document.getElementById("admin-notice");
+  const genPassBox = document.getElementById("generated-pass-box");
+  const postBox = document.getElementById("post-setup-info");
+
+  function setLang(lang) {
+    curLang = lang === "en" ? "en" : "fa";
+    const c = COPY[curLang];
+    document.documentElement.lang = curLang;
+    document.documentElement.dir = c.dir;
+    document.getElementById("auth-title").textContent = c.authTitle;
+    document.getElementById("auth-desc").textContent = c.authDesc;
+    document.getElementById("auth-submit").textContent = c.authSubmit;
+    document.getElementById("form-title").textContent = c.formTitle;
+    document.getElementById("form-desc").textContent = c.formDesc;
+    document.getElementById("s1-title").textContent = c.s1;
+    document.getElementById("s2-title").textContent = c.s2;
+    document.getElementById("s3-title").textContent = c.s3;
+    document.getElementById("s4-title").textContent = c.s4;
+    document.getElementById("probe-tg").textContent = c.probeTg;
+    document.getElementById("probe-channels").textContent = c.probeChan;
+    document.getElementById("gen-admin-pass").textContent = c.genPass;
+    document.getElementById("probe-prov").textContent = c.probeProv;
+    document.getElementById("save-btn").textContent = c.saveBtn;
+    if (!adminNotice.classList.contains("hide")) adminNotice.textContent = c.adminExists;
+  }
+
+  document.getElementById("lang-fa").addEventListener("click", () => setLang("fa"));
+  document.getElementById("lang-en").addEventListener("click", () => setLang("en"));
 
   function show(el, text, ok) {
     el.textContent = text;
@@ -395,15 +454,41 @@ const SETUP_JS = `
       if (st.csrfToken) csrf = st.csrfToken;
       authCard.classList.add("hide");
       setupForm.classList.remove("hide");
+      if (st.hasExistingAdmin) {
+        adminNotice.textContent = COPY[curLang].adminExists;
+        adminNotice.classList.remove("hide");
+      }
       for (const [k, v] of Object.entries(st.defaults || {})) {
         const inp = setupForm.querySelector('[name="' + k + '"]');
         if (inp && typeof v === "string" && v) inp.value = v;
       }
+      if (st.defaults && st.defaults.DEFAULT_LOCALE === "en-US") setLang("en");
     } catch {
       authCard.classList.remove("hide");
       setupForm.classList.add("hide");
     }
   }
+
+  const rootInp = setupForm.querySelector('[name="ROOT_DOMAIN"]');
+  const miniInp = setupForm.querySelector('[name="MINIAPP_DOMAIN"]');
+  const panelInp = setupForm.querySelector('[name="PANEL_DOMAIN"]');
+  const pubInp = setupForm.querySelector('[name="PUBLIC_URL"]');
+  rootInp.addEventListener("input", () => {
+    const r = rootInp.value.trim().replace(/^https?:\\/\\//i, "").replace(/\\/.*$/, "");
+    if (!r) return;
+    if (miniInp.value === "app.example.com" || miniInp.dataset.auto === "1") {
+      miniInp.value = "app." + r;
+      miniInp.dataset.auto = "1";
+    }
+    if (panelInp.value === "panel.example.com" || panelInp.dataset.auto === "1") {
+      panelInp.value = "panel." + r;
+      panelInp.dataset.auto = "1";
+    }
+    if (pubInp.value === "https://app.example.com" || pubInp.dataset.auto === "1") {
+      pubInp.value = "https://" + miniInp.value.trim();
+      pubInp.dataset.auto = "1";
+    }
+  });
 
   document.getElementById("auth-form").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -417,10 +502,41 @@ const SETUP_JS = `
     }
   });
 
+  document.getElementById("gen-admin-pass").addEventListener("click", () => {
+    const bytes = new Uint8Array(12);
+    window.crypto.getRandomValues(bytes);
+    const pw = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("").slice(0, 16) + "A9!";
+    document.getElementById("admin-pass-input").value = pw;
+    genPassBox.textContent = "Generated Admin Password (save now): " + pw;
+    genPassBox.classList.remove("hide");
+  });
+
   document.getElementById("probe-tg").addEventListener("click", async () => {
     try {
       const r = await api("/api/setup/probe/telegram", "POST", { token: document.getElementById("tg-token").value });
       show(setupMsg, r.detail || "Telegram OK", !!r.ok);
+    } catch (err) { show(setupMsg, err.message, false); }
+  });
+
+  document.getElementById("probe-channels").addEventListener("click", async () => {
+    try {
+      const token = document.getElementById("tg-token").value;
+      const a = document.getElementById("archive-chan").value.trim();
+      const b = document.getElementById("alert-chan").value.trim();
+      if (!a && !b) return show(setupMsg, "Enter at least one channel ID first.", false);
+      const msgs = [];
+      let allOk = true;
+      if (a) {
+        const ra = await api("/api/setup/probe/channel", "POST", { token, chatId: a });
+        msgs.push("Archive: " + ra.detail);
+        if (!ra.ok) allOk = false;
+      }
+      if (b) {
+        const rb = await api("/api/setup/probe/channel", "POST", { token, chatId: b });
+        msgs.push("Alerts: " + rb.detail);
+        if (!rb.ok) allOk = false;
+      }
+      show(setupMsg, msgs.join(" | "), allOk);
     } catch (err) { show(setupMsg, err.message, false); }
   });
 
@@ -439,6 +555,8 @@ const SETUP_JS = `
 
   setupForm.addEventListener("submit", async (e) => {
     e.preventDefault();
+    const saveBtn = document.getElementById("save-btn");
+    saveBtn.disabled = true;
     const fd = new FormData(setupForm);
     const payload = {
       APP_NAME: fd.get("APP_NAME"),
@@ -455,6 +573,10 @@ const SETUP_JS = `
       ADMIN_IDS: fd.get("ADMIN_IDS"),
       BOOTSTRAP_ADMIN_USERNAME: fd.get("BOOTSTRAP_ADMIN_USERNAME"),
       BOOTSTRAP_ADMIN_PASSWORD: fd.get("BOOTSTRAP_ADMIN_PASSWORD"),
+      RECEIPT_ARCHIVE_CHANNEL_ID: fd.get("RECEIPT_ARCHIVE_CHANNEL_ID"),
+      ADMIN_ALERT_CHANNEL_ID: fd.get("ADMIN_ALERT_CHANNEL_ID"),
+      PAYMENT_CARD_NUMBER: fd.get("PAYMENT_CARD_NUMBER"),
+      PAYMENT_CARD_HOLDER: fd.get("PAYMENT_CARD_HOLDER"),
       autoGenerateSecrets: fd.get("autoGenerateSecrets") === "on"
     };
     const pType = String(fd.get("probeProviderType") || "");
@@ -478,13 +600,22 @@ const SETUP_JS = `
     }
     try {
       const res = await api("/api/setup/complete", "POST", payload);
-      show(setupMsg, "Configuration saved and /setup permanently locked. Reloading...", true);
-      setTimeout(() => { window.location.href = res.nextUrl || "/"; }, 1200);
+      const extra = [];
+      if (res.webhook && res.webhook.detail) extra.push("Webhook: " + res.webhook.detail);
+      if (res.domainSyncCommand) extra.push("VPS Nginx Sync: " + res.domainSyncCommand);
+      if (extra.length) {
+        postBox.textContent = extra.join("\\n");
+        postBox.classList.remove("hide");
+      }
+      show(setupMsg, "Configuration saved and /setup locked. Redirecting...", true);
+      setTimeout(() => { window.location.href = res.nextUrl || "/"; }, res.domainSyncCommand ? 3200 : 1400);
     } catch (err) {
       show(setupMsg, err.message || "Failed to complete setup", false);
+      saveBtn.disabled = false;
     }
   });
 
+  setLang("fa");
   void loadState();
 })();
 `;
@@ -494,7 +625,7 @@ const completeSetupSchema = z.object({
   APP_TITLE: z.string().trim().min(1).default('SubFlow Admin Panel'),
   USERNAME_PREFIX: z.string().trim().regex(/^[a-zA-Z0-9]{1,8}$/).optional().default('sf'),
   DEFAULT_LOCALE: z.string().trim().min(2).default('fa-IR'),
-  TIMEZONE: z.string().trim().min(1).default('UTC'),
+  TIMEZONE: z.string().trim().min(1).default('Asia/Tehran'),
   SUPPORT_CONTACT: z.string().trim().optional().default(''),
   ROOT_DOMAIN: z.string().trim().min(1).default('example.com'),
   MINIAPP_DOMAIN: z.string().trim().min(1).default('app.example.com'),
@@ -511,6 +642,8 @@ const completeSetupSchema = z.object({
   BOOTSTRAP_ADMIN_PASSWORD: z.string().optional().default(''),
   BOOTSTRAP_ADMIN_TELEGRAM_ID: z.coerce.number().int().positive().optional(),
   ADMIN_IDS: z.string().trim().optional().default(''),
+  PAYMENT_CARD_NUMBER: z.string().trim().optional().default(''),
+  PAYMENT_CARD_HOLDER: z.string().trim().optional().default(''),
   SOLIDLAYER_BASE_URL: z.string().trim().optional().default(''),
   SOLIDLAYER_API_KEY: z.string().trim().optional().default(''),
   PASARGAD_BASE_URL: z.string().trim().optional().default(''),
@@ -524,6 +657,20 @@ const completeSetupSchema = z.object({
   ADMIN_ALERT_CHANNEL_ID: z.string().trim().optional().default(''),
   autoGenerateSecrets: z.boolean().optional().default(true),
 });
+
+function checkExistingAdminSafely(dbPath: string): boolean {
+  if (!dbPath || dbPath === ':memory:' || !fs.existsSync(dbPath)) return false;
+  try {
+    const conn = openDatabase(dbPath);
+    try {
+      return hasAnyAdminUser(conn.db);
+    } finally {
+      conn.close();
+    }
+  } catch {
+    return false;
+  }
+}
 
 export function createSetupHttpApp(opts: SetupServerOptions): {
   app: Hono<RequestIdEnv>;
@@ -539,7 +686,7 @@ export function createSetupHttpApp(opts: SetupServerOptions): {
     allowLoopback: opts.allowLoopbackPanels,
     blockedPorts: opts.blockedPorts,
   };
-  const tokenExpiresAt = Date.now() + (opts.tokenTtlMs ?? 15 * 60_000);
+  const tokenExpiresAt = Date.now() + (opts.tokenTtlMs ?? 60 * 60_000);
   let tokenConsumed = false;
   let locked = Boolean(opts.initialLocked);
 
@@ -734,9 +881,12 @@ export function createSetupHttpApp(opts: SetupServerOptions): {
     if (!auth.ok) {
       return c.json({ error: { code: auth.code, message: auth.message } }, auth.status);
     }
+    const dbPath = process.env.DATABASE_PATH || './data/app.db';
+    const hasExistingAdmin = checkExistingAdminSafely(dbPath);
     return c.json({
       configured: false,
       locked,
+      hasExistingAdmin,
       csrfToken: auth.csrfToken ?? null,
       defaults: {
         APP_NAME: process.env.APP_NAME || 'SubFlow',
@@ -747,8 +897,12 @@ export function createSetupHttpApp(opts: SetupServerOptions): {
         PANEL_DOMAIN: process.env.PANEL_DOMAIN || 'panel.example.com',
         PUBLIC_URL: process.env.PUBLIC_URL || 'https://app.example.com',
         DEFAULT_LOCALE: process.env.DEFAULT_LOCALE || 'fa-IR',
-        TIMEZONE: process.env.TIMEZONE || 'UTC',
+        TIMEZONE: process.env.TIMEZONE || 'Asia/Tehran',
         SUPPORT_CONTACT: process.env.SUPPORT_CONTACT || '',
+        ADMIN_IDS: process.env.ADMIN_IDS || '',
+        BOOTSTRAP_ADMIN_USERNAME: process.env.BOOTSTRAP_ADMIN_USERNAME || 'admin',
+        RECEIPT_ARCHIVE_CHANNEL_ID: process.env.RECEIPT_ARCHIVE_CHANNEL_ID || '',
+        ADMIN_ALERT_CHANNEL_ID: process.env.ADMIN_ALERT_CHANNEL_ID || '',
       },
       secretsStatus: {
         telegramBotToken: { configured: Boolean(process.env.TELEGRAM_BOT_TOKEN), hint: maskHint(process.env.TELEGRAM_BOT_TOKEN) },
@@ -765,10 +919,24 @@ export function createSetupHttpApp(opts: SetupServerOptions): {
     const auth = authenticateSetupRequest(c, true);
     if (!auth.ok) return c.json({ error: { code: auth.code, message: auth.message } }, auth.status);
     const body = (await c.req.json().catch(() => null)) as { token?: unknown } | null;
-    const token = typeof body?.token === 'string' && body.token.trim()
-      ? body.token.trim()
-      : (process.env.TELEGRAM_BOT_TOKEN ?? '');
+    const token =
+      typeof body?.token === 'string' && body.token.trim()
+        ? body.token.trim()
+        : (process.env.TELEGRAM_BOT_TOKEN ?? '');
     const res = await probeTelegramToken(token);
+    return c.json(res, res.ok ? 200 : 422);
+  });
+
+  app.post('/api/setup/probe/channel', async (c) => {
+    const auth = authenticateSetupRequest(c, true);
+    if (!auth.ok) return c.json({ error: { code: auth.code, message: auth.message } }, auth.status);
+    const body = (await c.req.json().catch(() => null)) as { token?: unknown; chatId?: unknown } | null;
+    const token =
+      typeof body?.token === 'string' && body.token.trim()
+        ? body.token.trim()
+        : (process.env.TELEGRAM_BOT_TOKEN ?? '');
+    const chatId = typeof body?.chatId === 'string' ? body.chatId : '';
+    const res = await probeTelegramChannel(token, chatId);
     return c.json(res, res.ok ? 200 : 422);
   });
 
@@ -797,23 +965,6 @@ export function createSetupHttpApp(opts: SetupServerOptions): {
       password: body.password,
       urlPolicy: setupUrlPolicy,
     });
-    return c.json(res, res.ok ? 200 : 422);
-  });
-
-  app.post('/api/setup/probe/mcp', async (c) => {
-    const auth = authenticateSetupRequest(c, true);
-    if (!auth.ok) return c.json({ error: { code: auth.code, message: auth.message } }, auth.status);
-    const body = await c.req.json().catch(() => null);
-    const parsed = mcpServerSchema.safeParse(body);
-    if (!parsed.success) {
-      return c.json({ ok: false, detail: parsed.error.issues[0]?.message ?? 'Invalid MCP config' }, 400);
-    }
-    if (parsed.data.transport === 'stdio') {
-      const msg =
-        'MCP stdio command execution is disabled on HTTP /api/setup endpoints. Use sse or streamable-http URL instead.';
-      return c.json({ ok: false, error: { code: 'STDIO_DISABLED', message: msg }, detail: msg }, 400);
-    }
-    const res = await probeMcpServer(parsed.data);
     return c.json(res, res.ok ? 200 : 422);
   });
 
@@ -850,14 +1001,36 @@ export function createSetupHttpApp(opts: SetupServerOptions): {
     if (d.SANAEI_BASE_URL && !isSafeProviderHttpUrl(d.SANAEI_BASE_URL, setupUrlPolicy)) {
       return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid SANAEI_BASE_URL' } }, 400);
     }
-    if (d.SANAEI_SUB_BASE_URL && !isSafeProviderHttpUrl(d.SANAEI_SUB_BASE_URL)) {
+    if (d.SANAEI_SUB_BASE_URL && !isSafeProviderHttpUrl(d.SANAEI_SUB_BASE_URL, setupUrlPolicy)) {
       return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid SANAEI_SUB_BASE_URL' } }, 400);
     }
     if (d.BOOTSTRAP_ADMIN_PASSWORD && d.BOOTSTRAP_ADMIN_PASSWORD.length < 12) {
       return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Admin password must be at least 12 characters.' } }, 400);
     }
+    if (d.PAYMENT_CARD_NUMBER && d.PAYMENT_CARD_NUMBER.replace(/\s+/g, '').length < 8) {
+      return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Bank card number must be at least 8 digits.' } }, 400);
+    }
 
+    const bootstrapUsername = (d.BOOTSTRAP_ADMIN_USERNAME || process.env.BOOTSTRAP_ADMIN_USERNAME || '').trim();
     const bootstrapPassword = d.BOOTSTRAP_ADMIN_PASSWORD || process.env.BOOTSTRAP_ADMIN_PASSWORD || '';
+    const dbPathPreview = process.env.DATABASE_PATH || './data/app.db';
+    const hasExistingAdmin = checkExistingAdminSafely(dbPathPreview);
+    if (!hasExistingAdmin) {
+      if (bootstrapUsername.length < 3) {
+        return c.json(
+          { error: { code: 'VALIDATION_ERROR', message: 'Admin username (min 3 chars) is required for initial setup.' } },
+          400,
+        );
+      }
+      if (bootstrapPassword.length < 12) {
+        return c.json(
+          { error: { code: 'VALIDATION_ERROR', message: 'Admin password (min 12 chars) is required for initial setup.' } },
+          400,
+        );
+      }
+    }
+
+    const prevPanelDomain = (process.env.PANEL_DOMAIN ?? '').trim();
     const envUpdates: Record<string, string> = {
       APP_NAME: d.APP_NAME,
       APP_TITLE: d.APP_TITLE,
@@ -876,7 +1049,7 @@ export function createSetupHttpApp(opts: SetupServerOptions): {
       ADMIN_SESSION_SECRET: genIfEmpty(d.ADMIN_SESSION_SECRET, process.env.ADMIN_SESSION_SECRET, 32),
       APP_ENCRYPTION_KEY: genIfEmpty(d.APP_ENCRYPTION_KEY, process.env.APP_ENCRYPTION_KEY, 32),
       BACKUP_ENCRYPTION_KEY: d.BACKUP_ENCRYPTION_KEY || process.env.BACKUP_ENCRYPTION_KEY || '',
-      BOOTSTRAP_ADMIN_USERNAME: d.BOOTSTRAP_ADMIN_USERNAME || process.env.BOOTSTRAP_ADMIN_USERNAME || '',
+      BOOTSTRAP_ADMIN_USERNAME: bootstrapUsername,
       ...(d.BOOTSTRAP_ADMIN_TELEGRAM_ID ? { BOOTSTRAP_ADMIN_TELEGRAM_ID: String(d.BOOTSTRAP_ADMIN_TELEGRAM_ID) } : {}),
       ADMIN_IDS: d.ADMIN_IDS || process.env.ADMIN_IDS || '',
       ...(d.SOLIDLAYER_BASE_URL ? { SOLIDLAYER_BASE_URL: d.SOLIDLAYER_BASE_URL } : {}),
@@ -910,6 +1083,10 @@ export function createSetupHttpApp(opts: SetupServerOptions): {
         appTitle: validatedEnv.APP_TITLE,
         usernamePrefix: validatedEnv.USERNAME_PREFIX,
         defaultLocale: validatedEnv.DEFAULT_LOCALE,
+        initialCard:
+          d.PAYMENT_CARD_NUMBER.trim() && d.PAYMENT_CARD_HOLDER.trim()
+            ? { number: d.PAYMENT_CARD_NUMBER, holder: d.PAYMENT_CARD_HOLDER }
+            : undefined,
       });
     } finally {
       conn.close();
@@ -940,10 +1117,29 @@ export function createSetupHttpApp(opts: SetupServerOptions): {
       await opts.onSetupCompleted(validatedEnv);
     }
 
+    const webhook = await registerTelegramWebhookAndMenu({
+      botToken: validatedEnv.TELEGRAM_BOT_TOKEN,
+      miniappDomain: validatedEnv.MINIAPP_DOMAIN,
+      publicUrl: validatedEnv.PUBLIC_URL,
+      webhookPathSecret: validatedEnv.WEBHOOK_PATH_SECRET,
+      webhookSecret: validatedEnv.TELEGRAM_WEBHOOK_SECRET,
+      menuLabel: `فروشگاه ${validatedEnv.APP_NAME}`,
+    });
+
+    const domainChangedFromPlaceholder =
+      validatedEnv.PANEL_DOMAIN !== 'panel.example.com' &&
+      (prevPanelDomain === '' || prevPanelDomain === 'panel.example.com');
+    const domainSyncCommand =
+      domainChangedFromPlaceholder && fs.existsSync('/etc/nginx/conf.d')
+        ? `sudo bash /opt/subflow/scripts/install.sh --sync-domains --env-file ${opts.envFilePath}`
+        : null;
+
     return c.json({
       ok: true,
       locked: true,
       nextUrl: '/',
+      webhook,
+      domainSyncCommand,
     });
   });
 

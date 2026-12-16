@@ -23,11 +23,15 @@ export interface SystemUpdateStatus {
   gitBranch: string;
   repoSlug: string;
   latestVersion: string | null;
+  remoteCommit: string | null;
+  remoteCommitMessage: string | null;
+  remoteCommitUrl: string | null;
   releaseName: string | null;
   releaseUrl: string | null;
   publishedAt: string | null;
   releaseNotes: string | null;
   updateAvailable: boolean;
+  updateSource: 'release' | 'commit' | null;
   updaterMode: 'systemd_path' | 'manual_cli';
   updateState: 'idle' | 'queued' | 'running' | 'completed' | 'failed';
   updateMessage: string | null;
@@ -87,10 +91,24 @@ function runGitShort(appRoot: string, args: string[], fallback: string): string 
   }
 }
 
+function isCommitAncestor(appRoot: string, commitSha: string): boolean {
+  try {
+    execFileSync('git', ['merge-base', '--is-ancestor', commitSha, 'HEAD'], {
+      cwd: appRoot,
+      timeout: 1500,
+      stdio: 'ignore',
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export class SystemUpdateService {
   private readonly appRoot: string;
   private readonly currentVersion: string;
   private readonly gitCommit: string;
+  private readonly gitCommitFull: string;
   private readonly gitBranch: string;
   private readonly requestFile: string;
   private readonly statusFile: string;
@@ -99,6 +117,10 @@ export class SystemUpdateService {
   private readonly repoSlug: string;
   private cachedRelease: {
     latestVersion: string | null;
+    remoteCommit: string | null;
+    remoteCommitFull: string | null;
+    remoteCommitMessage: string | null;
+    remoteCommitUrl: string | null;
     releaseName: string | null;
     releaseUrl: string | null;
     publishedAt: string | null;
@@ -121,6 +143,7 @@ export class SystemUpdateService {
     this.appRoot = opts.appRoot ?? path.resolve(here, '../../../..');
     this.currentVersion = readPackageVersion(this.appRoot);
     this.gitCommit = runGitShort(this.appRoot, ['rev-parse', '--short', 'HEAD'], 'release');
+    this.gitCommitFull = runGitShort(this.appRoot, ['rev-parse', 'HEAD'], '');
     this.gitBranch = runGitShort(this.appRoot, ['rev-parse', '--abbrev-ref', 'HEAD'], 'main');
     this.requestFile = path.join(opts.dataDir, 'update-request.json');
     this.statusFile = path.join(opts.dataDir, 'update-status.json');
@@ -190,6 +213,10 @@ export class SystemUpdateService {
 
     if (!cacheFresh) {
       let latestVersion: string | null = null;
+      let remoteCommit: string | null = null;
+      let remoteCommitFull: string | null = null;
+      let remoteCommitMessage: string | null = null;
+      let remoteCommitUrl: string | null = null;
       let releaseName: string | null = null;
       let releaseUrl: string | null = `https://github.com/${this.repoSlug}/releases`;
       let publishedAt: string | null = null;
@@ -203,10 +230,30 @@ export class SystemUpdateService {
           Accept: 'application/vnd.github+json',
           'User-Agent': `SubFlow/${this.currentVersion}`,
         };
-        const res = await fetch(
-          `https://api.github.com/repos/${this.repoSlug}/releases/latest`,
-          { headers, signal: AbortSignal.timeout(6000) },
-        );
+        const branchRef = encodeURIComponent(this.gitBranch && this.gitBranch !== 'HEAD' ? this.gitBranch : 'main');
+        const [res, commitRes] = await Promise.all([
+          fetch(`https://api.github.com/repos/${this.repoSlug}/releases/latest`, {
+            headers,
+            signal: AbortSignal.timeout(6000),
+          }),
+          fetch(`https://api.github.com/repos/${this.repoSlug}/commits/${branchRef}`, {
+            headers,
+            signal: AbortSignal.timeout(6000),
+          }).catch(() => null),
+        ]);
+        if (commitRes?.ok) {
+          const cData = (await commitRes.json().catch(() => null)) as {
+            sha?: string;
+            html_url?: string;
+            commit?: { message?: string; author?: { date?: string } };
+          } | null;
+          if (cData?.sha) {
+            remoteCommitFull = cData.sha.trim();
+            remoteCommit = remoteCommitFull.slice(0, 7);
+            remoteCommitUrl = cData.html_url?.trim() || `https://github.com/${this.repoSlug}/commit/${remoteCommitFull}`;
+            remoteCommitMessage = cData.commit?.message?.split(/\r?\n/)[0]?.slice(0, 140) || null;
+          }
+        }
         if (res.ok) {
           const data = (await res.json()) as {
             tag_name?: string;
@@ -238,7 +285,7 @@ export class SystemUpdateService {
             if (firstTag) {
               latestVersion = firstTag.replace(/^v/i, '');
               releaseName = firstTag;
-              releaseUrl = `https://github.com/${this.repoSlug}/releases/tag/${encodeURIComponent(firstTag)}`;
+              releaseUrl = `https://github.com/repos/${this.repoSlug}/releases/tag/${encodeURIComponent(firstTag)}`;
             }
           }
         } else {
@@ -246,7 +293,7 @@ export class SystemUpdateService {
         }
 
         const statsRes = await fetch(
-          `https://raw.githubusercontent.com/${this.repoSlug}/${encodeURIComponent(this.gitBranch || 'main')}/docs/stats/installs.json`,
+          `https://raw.githubusercontent.com/${this.repoSlug}/${branchRef}/docs/stats/installs.json`,
           { signal: AbortSignal.timeout(4000) },
         ).catch(() => null);
         if (statsRes?.ok) {
@@ -271,6 +318,10 @@ export class SystemUpdateService {
 
       this.cachedRelease = {
         latestVersion,
+        remoteCommit,
+        remoteCommitFull,
+        remoteCommitMessage,
+        remoteCommitUrl,
         releaseName,
         releaseUrl,
         publishedAt,
@@ -284,8 +335,19 @@ export class SystemUpdateService {
 
     const rel = this.cachedRelease!;
     const progress = this.readUpdateProgress();
-    const updateAvailable =
+    const releaseAhead =
       Boolean(rel.latestVersion) && compareSemver(rel.latestVersion!, this.currentVersion) > 0;
+    const commitAhead =
+      Boolean(rel.remoteCommitFull) &&
+      Boolean(this.gitCommitFull) &&
+      rel.remoteCommitFull !== this.gitCommitFull &&
+      !isCommitAncestor(this.appRoot, rel.remoteCommitFull!);
+    const updateAvailable = releaseAhead || commitAhead;
+    const updateSource: SystemUpdateStatus['updateSource'] = releaseAhead
+      ? 'release'
+      : commitAhead
+        ? 'commit'
+        : null;
 
     return {
       currentVersion: this.currentVersion,
@@ -293,11 +355,15 @@ export class SystemUpdateService {
       gitBranch: this.gitBranch,
       repoSlug: this.repoSlug,
       latestVersion: rel.latestVersion,
+      remoteCommit: rel.remoteCommit,
+      remoteCommitMessage: rel.remoteCommitMessage,
+      remoteCommitUrl: rel.remoteCommitUrl,
       releaseName: rel.releaseName,
       releaseUrl: rel.releaseUrl,
       publishedAt: rel.publishedAt,
       releaseNotes: rel.releaseNotes,
       updateAvailable,
+      updateSource,
       updaterMode: this.detectUpdaterMode(),
       updateState: progress.state,
       updateMessage: progress.message,

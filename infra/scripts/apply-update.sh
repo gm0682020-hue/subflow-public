@@ -43,10 +43,21 @@ if [ "${BRANCH}" = "HEAD" ] || [ -z "${BRANCH}" ]; then
   BRANCH="main"
 fi
 
-if ! git pull --ff-only origin "${BRANCH}"; then
-  write_status "failed" "دریافت سورس از گیت انجام نشد (git pull --ff-only خطا داد)."
+if [ -n "$(git status --porcelain --untracked-files=no 2>/dev/null || true)" ]; then
+  write_status "failed" "فایل‌های سورس روی سرور تغییر دستی دارند؛ ابتدا وضعیت git را بررسی کنید."
   exit 1
 fi
+
+if ! git fetch --depth 1 origin "${BRANCH}"; then
+  write_status "failed" "دریافت سورس از گیت‌هاب انجام نشد (git fetch خطا داد)."
+  exit 1
+fi
+
+if ! git merge --ff-only "origin/${BRANCH}" 2>/dev/null; then
+  git reset --hard "origin/${BRANCH}"
+fi
+
+chmod +x scripts/*.sh infra/scripts/*.sh 2>/dev/null || true
 
 if ! bash scripts/install.sh --upgrade --non-interactive --env-file "${ENV_FILE}"; then
   write_status "failed" "فرایند ارتقا با خطا متوقف شد؛ وضعیت در journalctl -u subflow-update.service قابل بررسی است."
@@ -54,4 +65,5 @@ if ! bash scripts/install.sh --upgrade --non-interactive --env-file "${ENV_FILE}
 fi
 
 NEW_VER="$(node -e 'const fs=require("node:fs");try{process.stdout.write(JSON.parse(fs.readFileSync("package.json","utf8")).version||"");}catch{}')"
-write_status "completed" "ارتقا به نسخه ${NEW_VER:-جدید} با موفقیت انجام شد."
+NEW_SHA="$(git rev-parse --short HEAD 2>/dev/null || echo '')"
+write_status "completed" "ارتقا به نسخه ${NEW_VER:-جدید} (${NEW_SHA:-ok}) با موفقیت انجام شد."
