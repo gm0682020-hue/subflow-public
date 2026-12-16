@@ -66,6 +66,20 @@ export function AuditLogsTab(props: {
   const [backupBusy, setBackupBusy] = useState(false);
   const [restoreFile, setRestoreFile] = useState<File | null>(null);
   const [uploadInputKey, setUploadInputKey] = useState(0);
+  const [migStatus, setMigStatus] = useState<{
+    runtime: 'vps' | 'cloudflare';
+    totalRows: number;
+    receiptBlobsCount: number;
+    receiptsBytes: number;
+    supportsDirectCloudflareSync: boolean;
+  } | null>(null);
+  const [migBusy, setMigBusy] = useState(false);
+  const [migIncludeReceipts, setMigIncludeReceipts] = useState(true);
+  const [migSqlFile, setMigSqlFile] = useState<File | null>(null);
+  const [migSqlKey, setMigSqlKey] = useState(0);
+  const [cfAccountId, setCfAccountId] = useState('');
+  const [cfDatabaseId, setCfDatabaseId] = useState('');
+  const [cfApiToken, setCfApiToken] = useState('');
   const sysSlice = showAllSys ? props.systemLogs : props.systemLogs.slice(0, 30);
   const auditSlice = showAllAudit ? props.auditLogs : props.auditLogs.slice(0, 30);
 
@@ -74,6 +88,96 @@ export function AuditLogsTab(props: {
       setSubtab(props.initialSubtab);
     }
   }, [props.initialSubtab]);
+
+  const loadMigrationStatus = async () => {
+    try {
+      const st = await adminApi.getMigrationStatus();
+      setMigStatus(st);
+    } catch {
+      // non-fatal
+    }
+  };
+
+  useEffect(() => {
+    if (subtab === 'database') {
+      void loadMigrationStatus();
+    }
+  }, [subtab]);
+
+  const handleImportD1Sql = async () => {
+    if (!migSqlFile) return;
+    if (!window.confirm(`${uiCopy.metrics.cfBridgeConfirmImport} (${migSqlFile.name})`)) return;
+    setMigBusy(true);
+    try {
+      const r = await adminApi.uploadD1MigrationSql(migSqlFile);
+      setMigSqlFile(null);
+      setMigSqlKey((k) => k + 1);
+      props.setFeedback(
+        `${uiCopy.metrics.cfBridgeImportDone} (${fmtNum(r.extractedReceiptBlobs ?? 0, loc)})`,
+      );
+      if (r.swapScheduled) {
+        await new Promise((resolve) => setTimeout(resolve, 600));
+      }
+      await loadMigrationStatus();
+      await props.onReloadDatabase();
+    } catch (err) {
+      props.setFeedback(err instanceof Error ? err.message : 'Error', true);
+    } finally {
+      setMigBusy(false);
+    }
+  };
+
+  const handlePushToCloudflare = async () => {
+    if (!cfAccountId.trim() || !cfDatabaseId.trim() || !cfApiToken.trim()) {
+      props.setFeedback(uiCopy.metrics.cfBridgeMissingFields, true);
+      return;
+    }
+    if (!window.confirm(uiCopy.metrics.cfBridgeConfirmPush)) return;
+    setMigBusy(true);
+    try {
+      const r = await adminApi.pushToCloudflare({
+        accountId: cfAccountId.trim(),
+        databaseId: cfDatabaseId.trim(),
+        apiToken: cfApiToken.trim(),
+        includeReceipts: migIncludeReceipts,
+      });
+      props.setFeedback(
+        `${uiCopy.metrics.cfBridgePushDone} (${fmtNum(r.statementCount, loc)}, ${fmtNum(r.receiptBlobsCount, loc)})`,
+      );
+    } catch (err) {
+      props.setFeedback(err instanceof Error ? err.message : 'Error', true);
+    } finally {
+      setMigBusy(false);
+    }
+  };
+
+  const handlePullFromCloudflare = async () => {
+    if (!cfAccountId.trim() || !cfDatabaseId.trim() || !cfApiToken.trim()) {
+      props.setFeedback(uiCopy.metrics.cfBridgeMissingFields, true);
+      return;
+    }
+    if (!window.confirm(uiCopy.metrics.cfBridgeConfirmPull)) return;
+    setMigBusy(true);
+    try {
+      const r = await adminApi.pullFromCloudflare({
+        accountId: cfAccountId.trim(),
+        databaseId: cfDatabaseId.trim(),
+        apiToken: cfApiToken.trim(),
+      });
+      props.setFeedback(
+        `${uiCopy.metrics.cfBridgePullDone} (${fmtNum(r.extractedReceiptBlobs ?? 0, loc)})`,
+      );
+      if (r.swapScheduled) {
+        await new Promise((resolve) => setTimeout(resolve, 600));
+      }
+      await loadMigrationStatus();
+      await props.onReloadDatabase();
+    } catch (err) {
+      props.setFeedback(err instanceof Error ? err.message : 'Error', true);
+    } finally {
+      setMigBusy(false);
+    }
+  };
 
   const handleRunBackup = async (mode: 'verify' | 'archive') => {
     setBackupBusy(true);
@@ -592,6 +696,125 @@ export function AuditLogsTab(props: {
                 )}
               </div>
             )}
+
+            <div class="card stack-sm">
+              <div class="row-between">
+                <div>
+                  <h3>{uiCopy.metrics.cfBridgeTitle}</h3>
+                  <p class="muted">{uiCopy.metrics.cfBridgeDesc}</p>
+                </div>
+                {migStatus && (
+                  <div class="row-wrap">
+                    <span class="badge ok">
+                      {migStatus.runtime === 'cloudflare' ? 'Cloudflare Workers + D1' : 'VPS (SQLite WAL)'}
+                    </span>
+                    <span class="badge">
+                      {`${uiCopy.metrics.cfBridgeRowsLabel}: ${fmtNum(migStatus.totalRows, loc)}`}
+                    </span>
+                    <span class="badge">
+                      {`${uiCopy.metrics.cfBridgeReceiptsLabel}: ${fmtNum(migStatus.receiptBlobsCount, loc)}`}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              <div class="row-wrap">
+                <a
+                  class="btn btn-sm btn-primary"
+                  href={adminApi.getMigrationExportUrl(migIncludeReceipts)}
+                  download
+                >
+                  {uiCopy.metrics.cfBridgeExportBtn}
+                </a>
+                <label class="row-wrap">
+                  <input
+                    type="checkbox"
+                    checked={migIncludeReceipts}
+                    onChange={(e) => setMigIncludeReceipts(e.currentTarget.checked)}
+                  />
+                  <span class="muted">{uiCopy.metrics.cfBridgeIncludeReceipts}</span>
+                </label>
+              </div>
+
+              <div class="row-wrap">
+                <label class="stack-xs">
+                  <span class="muted">{uiCopy.metrics.cfBridgeImportLabel}</span>
+                  <input
+                    key={migSqlKey}
+                    type="file"
+                    accept=".sql,.gz"
+                    disabled={migBusy}
+                    onChange={(e) => setMigSqlFile(e.currentTarget.files?.[0] ?? null)}
+                  />
+                </label>
+                <button
+                  type="button"
+                  class="btn btn-sm btn-danger"
+                  disabled={migBusy || !migSqlFile}
+                  onClick={() => void handleImportD1Sql()}
+                >
+                  {uiCopy.metrics.cfBridgeImportBtn}
+                </button>
+              </div>
+
+              {migStatus?.supportsDirectCloudflareSync && (
+                <div class="card stack-xs">
+                  <strong>{uiCopy.metrics.cfBridgeDirectTitle}</strong>
+                  <div class="grid-3">
+                    <Field label="Cloudflare Account ID">
+                      <input
+                        class="input ltr-code"
+                        value={cfAccountId}
+                        onInput={(e) => setCfAccountId(e.currentTarget.value)}
+                        placeholder="1e3a225d..."
+                      />
+                    </Field>
+                    <Field label="D1 Database ID">
+                      <input
+                        class="input ltr-code"
+                        value={cfDatabaseId}
+                        onInput={(e) => setCfDatabaseId(e.currentTarget.value)}
+                        placeholder="7c93fece-..."
+                      />
+                    </Field>
+                    <Field label="API Token">
+                      <input
+                        type="password"
+                        class="input ltr-code"
+                        value={cfApiToken}
+                        onInput={(e) => setCfApiToken(e.currentTarget.value)}
+                        placeholder="CLOUDFLARE_API_TOKEN"
+                      />
+                    </Field>
+                  </div>
+                  <div class="row-wrap">
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-primary"
+                      disabled={migBusy}
+                      onClick={() => void handlePushToCloudflare()}
+                    >
+                      {uiCopy.metrics.cfBridgePushBtn}
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      disabled={migBusy}
+                      onClick={() => void handlePullFromCloudflare()}
+                    >
+                      {uiCopy.metrics.cfBridgePullBtn}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div class="stack-xs">
+                <span class="muted">{uiCopy.metrics.cfBridgeCliHint}</span>
+                <bdi dir="ltr" class="mono">npm run cf:install</bdi>
+                <bdi dir="ltr" class="mono">npm run cf:switch -- --to cloudflare</bdi>
+                <bdi dir="ltr" class="mono">npm run cf:switch -- --to vps</bdi>
+              </div>
+            </div>
           </div>
         </div>
       )}

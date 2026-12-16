@@ -153,6 +153,25 @@ export interface AdminUiCopy {
     | 'backupRestoreConfirmUpload'
     | 'backupRestoreDonePrefix'
     | 'backupRestoreColAction'
+    | 'cfBridgeTitle'
+    | 'cfBridgeDesc'
+    | 'cfBridgeRowsLabel'
+    | 'cfBridgeReceiptsLabel'
+    | 'cfBridgeExportBtn'
+    | 'cfBridgeIncludeReceipts'
+    | 'cfBridgeImportLabel'
+    | 'cfBridgeImportBtn'
+    | 'cfBridgeDirectTitle'
+    | 'cfBridgePushBtn'
+    | 'cfBridgePullBtn'
+    | 'cfBridgeCliHint'
+    | 'cfBridgeMissingFields'
+    | 'cfBridgeConfirmImport'
+    | 'cfBridgeConfirmPush'
+    | 'cfBridgeConfirmPull'
+    | 'cfBridgeImportDone'
+    | 'cfBridgePushDone'
+    | 'cfBridgePullDone'
     | 'assuranceRunBtn'
     | 'chartsRevenueTitle'
     | 'chartsUsersTitle'
@@ -2240,6 +2259,49 @@ export const adminApi = {
       method: 'POST',
       body: fd,
     });
+  },
+  getMigrationStatus() {
+    return adminFetch<{
+      runtime: 'vps' | 'cloudflare';
+      totalRows: number;
+      tableCounts: Record<string, number>;
+      receiptBlobsCount: number;
+      receiptsBytes: number;
+      dbSizeBytes: number;
+      supportsDirectCloudflareSync: boolean;
+    }>('/system/migration/status');
+  },
+  getMigrationExportUrl(includeReceipts = true) {
+    return `/api/admin/system/migration/export-d1?includeReceipts=${includeReceipts ? 'true' : 'false'}`;
+  },
+  uploadD1MigrationSql(file: File) {
+    const fd = new FormData();
+    fd.append('file', file);
+    return adminFetch<BackupRestoreResponse & { extractedReceiptBlobs?: number; statementsApplied?: number }>(
+      '/system/migration/import-d1',
+      { method: 'POST', body: fd },
+    );
+  },
+  pushToCloudflare(body: { accountId: string; databaseId: string; apiToken: string; includeReceipts?: boolean }) {
+    return adminFetch<{
+      ok: true;
+      databaseId: string;
+      tableCounts: Record<string, number>;
+      receiptBlobsCount: number;
+      statementCount: number;
+    }>('/system/migration/push-to-cloudflare', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+  pullFromCloudflare(body: { accountId: string; databaseId: string; apiToken: string }) {
+    return adminFetch<BackupRestoreResponse & { extractedReceiptBlobs?: number }>(
+      '/system/migration/pull-from-cloudflare',
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    );
   },
   getPanels() {
     return adminFetch<{ panels: SafeProviderInstanceView[] }>('/panels');

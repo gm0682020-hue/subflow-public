@@ -2,6 +2,11 @@ import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { AppError } from '../../../server/src/core/domain/errors.js';
 import {
+  TABLE_INSERT_ORDER,
+  splitSqlDumpStatements,
+  sqlLiteral,
+} from '../../../server/src/db/d1-bridge-core.js';
+import {
   campaigns,
   orders,
   products,
@@ -847,6 +852,143 @@ export function mountCfDataAdminRoutes(router: Hono<CfAdminRouterEnv>, deps: CfA
     return c.json({
       campaigns: list,
       targetCounts: { all: allUsers.filter((u) => u.isBanned === 0).length },
+    });
+  });
+
+  router.get('/system/migration/status', async (c) => {
+    const tblRes = await deps.db.$raw
+      .prepare(
+        `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY name`,
+      )
+      .all<{ name: string }>();
+    const names = (tblRes.results ?? []).map((r) => r.name);
+    const tableCounts: Record<string, number> = {};
+    let totalRows = 0;
+    for (const name of names) {
+      const cntRes = await deps.db.$raw.prepare(`SELECT COUNT(*) AS c FROM \`${name}\``).first<{ c: number }>();
+      const cnt = Number(cntRes?.c ?? 0);
+      tableCounts[name] = cnt;
+      totalRows += cnt;
+    }
+    let receiptBlobsCount = 0;
+    let receiptsBytes = 0;
+    if (names.includes('cf_receipt_blobs')) {
+      const blobMeta = await deps.db.$raw
+        .prepare(`SELECT COUNT(*) AS c, COALESCE(SUM(size_bytes), 0) AS total_bytes FROM cf_receipt_blobs`)
+        .first<{ c: number; total_bytes: number }>();
+      receiptBlobsCount = Number(blobMeta?.c ?? 0);
+      receiptsBytes = Number(blobMeta?.total_bytes ?? 0);
+    }
+    return c.json({
+      runtime: 'cloudflare',
+      totalRows,
+      tableCounts,
+      receiptBlobsCount,
+      receiptsBytes,
+      dbSizeBytes: 0,
+      supportsDirectCloudflareSync: false,
+    });
+  });
+
+  router.get('/system/migration/export-d1', async (c) => {
+    const includeReceipts = c.req.query('includeReceipts') !== 'false';
+    const masterRes = await deps.db.$raw
+      .prepare(
+        `SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END, name`,
+      )
+      .all<{ type: string; name: string; sql: string }>();
+    const masterRows = masterRes.results ?? [];
+    const tableNames = masterRows.filter((r) => r.type === 'table').map((r) => r.name);
+
+    const orderedTables = [
+      ...TABLE_INSERT_ORDER.filter((t) => tableNames.includes(t)),
+      ...tableNames.filter(
+        (t) =>
+          !(TABLE_INSERT_ORDER as readonly string[]).includes(t) &&
+          t !== 'cf_totp_challenges',
+      ),
+    ];
+
+    const statements: string[] = [];
+    for (const t of [...orderedTables].reverse()) {
+      statements.push(`DROP TABLE IF EXISTS \`${t}\``);
+    }
+    statements.push('DROP TABLE IF EXISTS `cf_totp_challenges`');
+
+    for (const m of masterRows) {
+      statements.push(m.sql.replace(/;+$/, ''));
+    }
+
+    for (const table of orderedTables) {
+      if (!includeReceipts && table === 'cf_receipt_blobs') continue;
+      const infoRes = await deps.db.$raw.prepare(`PRAGMA table_info(\`${table}\`)`).all<{ name: string }>();
+      const cols = (infoRes.results ?? []).map((col) => col.name);
+      if (cols.length === 0) continue;
+
+      const orderCol = cols.includes('id') ? 'ORDER BY id ASC' : '';
+      const dataRes = await deps.db.$raw.prepare(`SELECT * FROM \`${table}\` ${orderCol}`).all<Record<string, unknown>>();
+      const rows = dataRes.results ?? [];
+      if (rows.length === 0) continue;
+
+      const colList = cols.map((col) => `\`${col}\``).join(', ');
+      for (const row of rows) {
+        const vals = cols.map((col) => sqlLiteral(row[col] ?? null)).join(', ');
+        statements.push(`INSERT INTO \`${table}\` (${colList}) VALUES (${vals})`);
+      }
+    }
+
+    const sqlText = `${statements.map((s) => `${s};`).join('\n')}\n`;
+    const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+    return new Response(sqlText, {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/sql; charset=utf-8',
+        'Content-Disposition': `attachment; filename="subflow-cf-export-${stamp}.sql"`,
+        'Cache-Control': 'no-store',
+      },
+    });
+  });
+
+  router.post('/system/migration/import-d1', async (c) => {
+    const formData = await c.req.formData().catch(() => null);
+    if (!formData) {
+      return c.json({ error: { code: 'INVALID_FORM', message: 'فرمت ارسال فایل معتبر نیست.' } }, 400);
+    }
+    const uploaded = formData.get('file');
+    if (!(uploaded instanceof File)) {
+      return c.json({ error: { code: 'MISSING_FILE', message: 'فایل SQL انتخاب نشده است.' } }, 400);
+    }
+    if (uploaded.size > 4 * 1024 * 1024) {
+      return c.json(
+        {
+          error: {
+            code: 'FILE_TOO_LARGE',
+            message: 'حجم فایل SQL از سقف ۴ مگابایت درخواست Worker بیشتر است؛ برای دیتابیس‌های بزرگ‌تر از دستور `npm run cf:db:to-d1 -- --apply` استفاده کنید.',
+          },
+        },
+        413,
+      );
+    }
+    const sqlText = await uploaded.text();
+    const statements = splitSqlDumpStatements(sqlText).filter((s) => {
+      const upper = s.trim().toUpperCase();
+      if (upper === 'BEGIN' || upper === 'BEGIN TRANSACTION' || upper === 'COMMIT') return false;
+      if (/\b_cf_KV\b|\bd1_migrations\b|^PRAGMA\b/i.test(s)) return false;
+      return true;
+    });
+    if (statements.length === 0) {
+      return c.json({ error: { code: 'EMPTY_SQL', message: 'فایل SQL خالی یا نامعتبر است.' } }, 400);
+    }
+    for (let i = 0; i < statements.length; i += 40) {
+      const chunk = statements.slice(i, i + 40).map((s) => deps.db.$raw.prepare(s));
+      await deps.db.$raw.batch(chunk);
+    }
+    return c.json({
+      ok: true,
+      sourceType: 'upload',
+      sourceName: uploaded.name || 'cf-import.sql',
+      statementsApplied: statements.length,
+      swapScheduled: false,
     });
   });
 

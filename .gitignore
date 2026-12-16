@@ -43,6 +43,7 @@ receipts/
 
 # Cloudflare / Wrangler local state
 .wrangler/
+.cloudflare-target.json
 infra/nginx/generated/
 
 # Logs

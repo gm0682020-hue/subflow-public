@@ -28,6 +28,7 @@ import {
   BackupRestoreError,
   BackupRestoreService,
 } from '../../services/backup-restore.service.js';
+import { VpsMigrationService } from '../../services/vps-migration.service.js';
 import { updatePromoSchema } from '../../services/promo.service.js';
 import {
   channelConfigSchema,
@@ -3509,6 +3510,144 @@ export function createAdminRoutes(
         ...meta,
         payload: {
           sourceType: result.sourceType,
+          migrationsApplied: result.migrationsApplied,
+          preRestoreBackupPath: result.preRestoreBackupPath,
+        },
+      });
+      return c.json(result);
+    } catch (err) {
+      if (err instanceof BackupRestoreError) {
+        return c.json({ error: { code: err.code, message: err.message } }, err.statusCode);
+      }
+      throw err;
+    }
+  });
+
+  const getVpsMigrationService = () =>
+    new VpsMigrationService(
+      deps.sqlite,
+      deps.sqlite.name,
+      process.env.RECEIPTS_DIR || path.join(path.dirname(deps.sqlite.name), 'receipts'),
+      deps.backupDir ?? path.join(path.dirname(deps.sqlite.name), 'backups'),
+    );
+
+  router.get('/system/migration/status', (c) => {
+    return c.json(getVpsMigrationService().getStatus());
+  });
+
+  router.get('/system/migration/export-d1', async (c) => {
+    const includeReceipts = c.req.query('includeReceipts') !== 'false';
+    const exported = await getVpsMigrationService().exportD1Sql({ includeReceipts });
+    return new Response(exported.sql, {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/sql; charset=utf-8',
+        'Content-Disposition': `attachment; filename="${exported.fileName}"`,
+        'Cache-Control': 'no-store',
+      },
+    });
+  });
+
+  router.post('/system/migration/import-d1', async (c) => {
+    const formData = await c.req.formData().catch(() => null);
+    if (!formData) {
+      return c.json({ error: { code: 'INVALID_FORM', message: 'فرمت ارسال فایل معتبر نیست.' } }, 400);
+    }
+    const uploaded = formData.get('file');
+    if (!(uploaded instanceof File)) {
+      return c.json({ error: { code: 'MISSING_FILE', message: 'فایل SQL کلادفلر انتخاب نشده است.' } }, 400);
+    }
+    if (uploaded.size > 128 * 1024 * 1024) {
+      return c.json({ error: { code: 'FILE_TOO_LARGE', message: 'حجم فایل از ۱۲۸ مگابایت بیشتر است.' } }, 413);
+    }
+    const bytes = Buffer.from(await uploaded.arrayBuffer());
+    const meta = extractReqMeta(c, trustProxy);
+    const admin = c.get('admin');
+    try {
+      const result = await getVpsMigrationService().importD1Sql({
+        bytes,
+        fileName: uploaded.name || 'cf-export.sql',
+        adminUserId: admin.id,
+        meta,
+      });
+      deps.auditService.record({
+        adminUserId: admin.id,
+        action: 'system.d1_import',
+        targetType: 'database',
+        targetId: result.sourceName,
+        ...meta,
+        payload: {
+          extractedReceiptBlobs: result.extractedReceiptBlobs,
+          migrationsApplied: result.migrationsApplied,
+          preRestoreBackupPath: result.preRestoreBackupPath,
+        },
+      });
+      return c.json(result);
+    } catch (err) {
+      if (err instanceof BackupRestoreError) {
+        return c.json({ error: { code: err.code, message: err.message } }, err.statusCode);
+      }
+      throw err;
+    }
+  });
+
+  const cfSyncSchema = z.object({
+    accountId: z.string().trim().min(16).max(64),
+    databaseId: z.string().trim().min(16).max(64),
+    apiToken: z.string().trim().min(10).max(256),
+    includeReceipts: z.boolean().optional(),
+  });
+
+  router.post('/system/migration/push-to-cloudflare', async (c) => {
+    const parsed = cfSyncSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: { code: 'INVALID_INPUT', message: 'اطلاعات اتصال کلادفلر (Account ID / Database ID / API Token) معتبر نیست.' } }, 400);
+    }
+    const meta = extractReqMeta(c, trustProxy);
+    const admin = c.get('admin');
+    try {
+      const result = await getVpsMigrationService().pushToCloudflare(parsed.data);
+      deps.auditService.record({
+        adminUserId: admin.id,
+        action: 'system.push_to_cloudflare',
+        targetType: 'cloudflare_d1',
+        targetId: result.databaseId,
+        ...meta,
+        payload: {
+          statementCount: result.statementCount,
+          receiptBlobsCount: result.receiptBlobsCount,
+        },
+      });
+      return c.json(result);
+    } catch (err) {
+      if (err instanceof BackupRestoreError) {
+        return c.json({ error: { code: err.code, message: err.message } }, err.statusCode);
+      }
+      throw err;
+    }
+  });
+
+  router.post('/system/migration/pull-from-cloudflare', async (c) => {
+    const parsed = cfSyncSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: { code: 'INVALID_INPUT', message: 'اطلاعات اتصال کلادفلر (Account ID / Database ID / API Token) معتبر نیست.' } }, 400);
+    }
+    const meta = extractReqMeta(c, trustProxy);
+    const admin = c.get('admin');
+    try {
+      const result = await getVpsMigrationService().pullFromCloudflare({
+        ...parsed.data,
+        adminUserId: admin.id,
+        meta,
+      });
+      deps.auditService.record({
+        adminUserId: admin.id,
+        action: 'system.pull_from_cloudflare',
+        targetType: 'cloudflare_d1',
+        targetId: parsed.data.databaseId,
+        ...meta,
+        payload: {
+          extractedReceiptBlobs: result.extractedReceiptBlobs,
           migrationsApplied: result.migrationsApplied,
           preRestoreBackupPath: result.preRestoreBackupPath,
         },

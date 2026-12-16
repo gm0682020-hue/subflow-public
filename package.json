@@ -47,6 +47,8 @@
     "db:migrate": "npm run db:migrate --workspace=@subflow/server",
     "db:seed": "npm run db:seed --workspace=@subflow/server",
     "cf:build": "npm run build --workspace=@subflow/web-miniapp && npm run build --workspace=@subflow/web-admin && npm run build --workspace=@subflow/cf-worker",
+    "cf:install": "node infra/cloudflare/scripts/install-cloudflare.mjs",
+    "cf:switch": "node infra/cloudflare/scripts/switch-env.mjs",
     "cf:deploy": "node infra/cloudflare/scripts/deploy-cloudflare.mjs",
     "cf:db:to-d1": "node infra/cloudflare/scripts/sqlite-to-d1.mjs",
     "cf:db:from-d1": "node infra/cloudflare/scripts/d1-to-sqlite.mjs"
