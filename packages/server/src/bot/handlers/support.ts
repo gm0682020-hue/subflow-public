@@ -1,6 +1,6 @@
 import { InlineKeyboard } from 'grammy';
 import { formatToman } from '../../services/notifier.service.js';
-import { renderReferralInviteMessage } from '../../services/settings.service.js';
+import { getCurrencyLabel, renderReferralInviteMessage } from '../../services/settings.service.js';
 import { addStyledInlineButton } from '../keyboards/styled.js';
 import type { AppServices } from '../types.js';
 
@@ -60,7 +60,7 @@ export async function showReferralView(
     '',
     `📊 <b>پورسانت فعلی:</b> ${effectivePercent}٪ از هر پرداخت دوست شما`,
     `👥 <b>تعداد دعوت‌های موفق:</b> ${stats.invitedCount} نفر`,
-    `💰 <b>مجموع پاداش دریافتی:</b> ${formatToman(stats.totalCommissionToman)} تومان`,
+    `💰 <b>مجموع پاداش دریافتی:</b> ${formatToman(stats.totalCommissionToman)} ${getCurrencyLabel(cfg).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}`,
     '',
     `🔗 <b>لینک اختصاصی دعوت شما:</b>`,
     `\u2066<code>${link}</code>\u2069`,

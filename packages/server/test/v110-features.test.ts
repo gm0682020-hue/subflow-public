@@ -15,12 +15,14 @@ import {
   BackupRestoreService,
 } from '../src/services/backup-restore.service.js';
 import { CatalogService } from '../src/services/catalog.service.js';
+import { ChannelService } from '../src/services/channel.service.js';
 import { NotifierService } from '../src/services/notifier.service.js';
 import { OrderService } from '../src/services/order.service.js';
 import { ProvisioningService } from '../src/services/provisioning.service.js';
 import { ReceiptService } from '../src/services/receipt.service.js';
 import {
   buildWalletConfirmMessageText,
+  getCurrencyLabel,
   resolvePrePurchaseNotice,
   SettingsService,
   shouldConfirmWalletCheckout,
@@ -649,5 +651,69 @@ test('BackupRestoreService validates backups, restores latest or manual .db.gz, 
       // already closed after swap test
     }
     cleanup();
+  }
+});
+
+test('ChannelService forced join membership check, cache invalidation, and extended bot_texts defaults', async () => {
+  const conn = createTestDb();
+  try {
+    const settingsService = new SettingsService(conn.db);
+    assert.equal(getCurrencyLabel(settingsService.getAll()), 'تومان');
+
+    let mockStatus: 'left' | 'member' = 'left';
+    let memberCalls = 0;
+    const stubBot = {
+      api: {
+        getChatMember: async () => {
+          memberCalls += 1;
+          return { status: mockStatus };
+        },
+        getChat: async () => ({ id: -1001234, type: 'channel', title: 'News', username: 'subflow_ch' }),
+      },
+    } as unknown as Bot;
+
+    const channelService = new ChannelService(stubBot, settingsService);
+    const disabledCheck = await channelService.checkForcedJoinMembership(12345);
+    assert.equal(disabledCheck.required, false);
+    assert.equal(disabledCheck.isMember, true);
+
+    settingsService.updateMany(
+      {
+        forced_join_enabled: true,
+        forced_join_channel: {
+          enabled: true,
+          chatId: '@subflow_ch',
+          verified: true,
+          verifiedAt: Date.now(),
+          chatTitle: 'SubFlow News',
+          lastError: null,
+        },
+        currency_label: 'تومان ایران',
+      },
+      null as unknown as number,
+    );
+
+    const cfg = settingsService.getAll();
+    assert.equal(getCurrencyLabel(cfg), 'تومان ایران');
+    assert.ok(cfg.bot_texts.forced_join_prompt.length > 0);
+    assert.ok(cfg.bot_texts.trial_intro.length > 0);
+    assert.ok(cfg.bot_texts.reminder_expiry_24h.includes('{hours}'));
+
+    const notJoined = await channelService.checkForcedJoinMembership(12345);
+    assert.equal(notJoined.required, true);
+    assert.equal(notJoined.isMember, false);
+    assert.equal(notJoined.inviteUrl, 'https://t.me/subflow_ch');
+
+    mockStatus = 'member';
+    const joined = await channelService.checkForcedJoinMembership(12345);
+    assert.equal(joined.isMember, true);
+    const callsAfterJoin = memberCalls;
+    await channelService.checkForcedJoinMembership(12345);
+    assert.equal(memberCalls, callsAfterJoin);
+
+    await channelService.checkForcedJoinMembership(12345, { forceRefresh: true });
+    assert.equal(memberCalls, callsAfterJoin + 1);
+  } finally {
+    conn.close();
   }
 });

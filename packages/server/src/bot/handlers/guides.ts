@@ -11,21 +11,26 @@ function escapeHtml(text: string): string {
 
 export async function showGuidesOsPrompt(
   replyFn: (text: string, kb: InlineKeyboard) => Promise<unknown>,
+  deps?: AppServices,
 ): Promise<void> {
-  await replyFn('سیستم‌عامل خود را برای مشاهده راهنمای اتصال انتخاب کنید:', buildOsSelectionKeyboard('guides'));
+  const prompt =
+    deps?.settingsService.getAll().bot_texts.guides_prompt ||
+    'سیستم‌عامل خود را برای مشاهده راهنمای اتصال انتخاب کنید:';
+  await replyFn(prompt, buildOsSelectionKeyboard('guides'));
 }
 
 export function registerGuidesHandlers(bot: Bot, deps: AppServices): void {
   bot.callbackQuery('guides:menu', async (ctx) => {
     await ctx.answerCallbackQuery();
-    await showGuidesOsPrompt((text, kb) => ctx.reply(text, { reply_markup: kb }));
+    await showGuidesOsPrompt((text, kb) => ctx.reply(text, { reply_markup: kb }), deps);
   });
 
   bot.callbackQuery('guides:back', async (ctx) => {
     await ctx.answerCallbackQuery();
-    await safeEditMessageText(ctx, 'سیستم‌عامل خود را برای مشاهده راهنمای اتصال انتخاب کنید:', {
-      reply_markup: buildOsSelectionKeyboard('guides'),
-    });
+    await showGuidesOsPrompt(
+      (text, kb) => safeEditMessageText(ctx, text, { reply_markup: kb }),
+      deps,
+    );
   });
 
   bot.callbackQuery(/^guides:os:([a-z]+)$/, async (ctx) => {

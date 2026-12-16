@@ -5,7 +5,7 @@ import {
   type AdminUiCopy,
   type SanaeiClientDiagnostics,
 } from '../api/client.js';
-import { Field, fmtGb, fmtNum, fmtPercent, fmtTime, normalizeDigitsInput } from '../components/Field.js';
+import { Field, fmtGb, fmtNum, fmtPercent, fmtTime, normalizeDigitsInput, UsagePair } from '../components/Field.js';
 import { SvgProgressBar } from '../components/Charts.js';
 import { Modal } from '../components/Modal.js';
 
@@ -134,8 +134,13 @@ export function UserCommandDrawer(props: {
             <div class="row-wrap">
               <strong>{uCopy.drawerTitle}</strong>
               {u && (
-                <span class="badge badge-info num">
-                  {u.username ? `@${u.username}` : u.firstName || `#${u.id}`} (#{u.id})
+                <span class="badge badge-info row-inline-tight">
+                  {u.username ? (
+                    <bdi dir="ltr" class="mono">@{u.username}</bdi>
+                  ) : (
+                    <span>{u.firstName || `#${u.id}`}</span>
+                  )}
+                  <bdi dir="ltr" class="num">(#{u.id})</bdi>
                 </span>
               )}
               {u?.instantDeliveryBlocked ? (
@@ -199,6 +204,25 @@ export function UserCommandDrawer(props: {
                 >
                   {uCopy.resetTrial}
                 </button>
+                <button
+                  type="button"
+                  class={`btn btn-sm ${detail?.telegramAdminRecord ? 'badge-info' : ''}`}
+                  onClick={async () => {
+                    try {
+                      if (detail?.telegramAdminRecord) {
+                        await adminApi.removeTelegramAdmin(detail.telegramAdminRecord.id);
+                      } else {
+                        await adminApi.addTelegramAdmin(String(u.id), 'admin');
+                      }
+                      props.onStatus(props.uiCopy.statusFeedback.actionOk);
+                      await refreshAll();
+                    } catch (err) {
+                      props.onStatus(err instanceof Error ? err.message : 'Failed', true);
+                    }
+                  }}
+                >
+                  {detail?.telegramAdminRecord ? uCopy.demoteTgAdmin : uCopy.promoteTgAdmin}
+                </button>
               </div>
               <input
                 class="input max-w-240"
@@ -223,7 +247,9 @@ export function UserCommandDrawer(props: {
               <div class="kpi">
                 <span class="kpi-label">{uCopy.receiptsLabel}</span>
                 <strong class="num">
-                  {fmtNum(stats.approvedReceiptsCount ?? 0, locale)} / {fmtNum(stats.rejectedReceiptsCount ?? 0, locale)}
+                  <bdi dir="ltr">
+                    {fmtNum(stats.approvedReceiptsCount ?? 0, locale)} / {fmtNum(stats.rejectedReceiptsCount ?? 0, locale)}
+                  </bdi>
                 </strong>
                 <span class="kpi-sub num">{fmtNum(stats.pendingInstantCount ?? 0, locale)} {rCopy.instantBadge}</span>
               </div>
@@ -388,10 +414,14 @@ export function UserCommandDrawer(props: {
 
                           <div class="stack-xs">
                             <div class="row-between muted num">
-                              <span>
-                                {fmtGb(used, locale, props.uiCopy.common.unitGb)} /{' '}
-                                {total > 0 ? fmtGb(total, locale, props.uiCopy.common.unitGb) : sCopy.noLimit}
-                              </span>
+                              <UsagePair
+                                usedBytes={used}
+                                totalBytes={total}
+                                unitLabel={props.uiCopy.common.unitGb}
+                                ofLabel={props.uiCopy.common.unitOf}
+                                noLimitLabel={sCopy.noLimit}
+                                locale={locale}
+                              />
                               <span>{fmtPercent(pct, locale, 0)}</span>
                             </div>
                             {total > 0 && <SvgProgressBar percent={pct} />}

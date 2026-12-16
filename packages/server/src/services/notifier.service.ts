@@ -6,7 +6,7 @@ import { orders, products } from '../db/schema.js';
 import type { SafeProviderUrlOptions } from '../providers/http-helpers.js';
 import type { ChannelService } from './channel.service.js';
 import type { ReceiptService } from './receipt.service.js';
-import type { SettingsService } from './settings.service.js';
+import { getCurrencyLabel, renderCheckoutTemplate, type SettingsService } from './settings.service.js';
 import {
   inspectSubscriptionConfigs,
   type SubscriptionConfigSummary,
@@ -212,7 +212,9 @@ export class NotifierService {
     }
 
     const baseCaption = [
-      prefixText ?? '✅ اشتراک شما با موفقیت فعال شد.',
+      prefixText ??
+        (this.settingsService.getAll().bot_texts.delivery_default_caption ||
+          '✅ اشتراک شما با موفقیت فعال شد.'),
       `<b>پلن:</b> ${this.escapeHtml(subscription.label)}`,
       '',
       '<b>لینک اشتراک:</b>',
@@ -522,6 +524,7 @@ export class NotifierService {
     userId: number;
     amountToman: number;
   }): Promise<void> {
+    const currency = getCurrencyLabel(this.settingsService.getAll());
     const kb = new InlineKeyboard().text('💳 وضعیت کیف پول', 'wallet:view');
     const lines = [
       `⏳ <b>پرداخت سفارش #${order.id} ثبت شد</b>`,
@@ -530,7 +533,7 @@ export class NotifierService {
       ...(order.amountToman > 0
         ? [
             '',
-            `💡 اگر ظرف چند دقیقه آینده اتصال برقرار نشود، مبلغ <b>${formatToman(order.amountToman)} تومان</b> به‌صورت خودکار به کیف‌پول شما برگردانده می‌شود و به شما اطلاع داده خواهد شد.`,
+            `💡 اگر ظرف چند دقیقه آینده اتصال برقرار نشود، مبلغ <b>${formatToman(order.amountToman)} ${this.escapeHtml(currency)}</b> به‌صورت خودکار به کیف‌پول شما برگردانده می‌شود و به شما اطلاع داده خواهد شد.`,
           ]
         : []),
     ];
@@ -598,8 +601,8 @@ export class NotifierService {
             `💳 <b>مبلغ سفارش #${order.id} به کیف‌پول شما برگردانده شد</b>`,
             '',
             `<b>دلیل:</b> ${friendlyReason}`,
-            `<b>مبلغ بازگشت‌شده:</b> +${formatToman(order.amountToman)} تومان`,
-            `<b>موجودی فعلی کیف‌پول:</b> ${formatToman(newBalanceToman)} تومان`,
+            `<b>مبلغ بازگشت‌شده:</b> +${formatToman(order.amountToman)} ${this.escapeHtml(getCurrencyLabel(this.settingsService.getAll()))}`,
+            `<b>موجودی فعلی کیف‌پول:</b> ${formatToman(newBalanceToman)} ${this.escapeHtml(getCurrencyLabel(this.settingsService.getAll()))}`,
             '',
             isUsernameConflict
               ? '✅ موجودی شما کاملاً حفظ شده است. همین الان می‌توانید بدون ارسال مجدد رسید، با انتخاب نام دیگر یا «🎲 نام تصادفی» و پرداخت از کیف‌پول سفارش جدید خود را در چند ثانیه ثبت کنید.'

@@ -359,16 +359,24 @@ export class ResilientProviderProxy implements VpnProviderAdapter {
   }
 
   getResellerStats() {
-    if (!this.inner.getResellerStats) {
+    if (
+      !this.inner.getResellerStats ||
+      this.killSwitched ||
+      (this.state === 'open' && this.openedUntilMs !== null && this.now() < this.openedUntilMs)
+    ) {
       return Promise.resolve(null);
     }
-    return this.inner.getResellerStats();
+    return this.inner.getResellerStats().catch(() => null);
   }
 
   getExtendedTelemetry(): Promise<ProviderExtendedTelemetry | null> {
-    if (!this.inner.getExtendedTelemetry) {
+    if (
+      !this.inner.getExtendedTelemetry ||
+      this.killSwitched ||
+      (this.state === 'open' && this.openedUntilMs !== null && this.now() < this.openedUntilMs)
+    ) {
       return Promise.resolve(null);
     }
-    return this.inner.getExtendedTelemetry();
+    return this.inner.getExtendedTelemetry().catch(() => null);
   }
 }

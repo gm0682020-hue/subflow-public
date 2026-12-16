@@ -8,6 +8,7 @@ import {
 import { BarSeriesChart, LineAreaChart, SvgProgressBar } from '../components/Charts.js';
 import { fmtNum, fmtPercent, UserLink } from '../components/Field.js';
 import { HelpTip } from '../components/HelpTip.js';
+import { Icon } from '../components/Icon.js';
 
 export function FinancialReportsTab(props: {
   uiCopy: AdminUiCopy;
@@ -107,24 +108,36 @@ export function FinancialReportsTab(props: {
       {fa && (
         <div class="metrics-grid">
           <div class="kpi card-accent-top">
-            <span class="kpi-label">{mCopy.pnlGross}</span>
+            <div class="kpi-head">
+              <span class="kpi-label">{mCopy.pnlGross}</span>
+              <span class="kpi-icon"><Icon name="reports" size="sm" /></span>
+            </div>
             <strong class="num">{fmtNum(fa.grossRevenueToman, locale)} {props.uiCopy.toman}</strong>
             <span class="kpi-sub num">{fmtNum(fa.ordersCount, locale)} {props.uiCopy.tabs.orders}</span>
           </div>
           <div class="kpi card-success-top">
-            <span class="kpi-label">{mCopy.pnlNetMargin}</span>
+            <div class="kpi-head">
+              <span class="kpi-label">{mCopy.pnlNetMargin}</span>
+              <span class="kpi-icon kpi-icon-success"><Icon name="zap" size="sm" /></span>
+            </div>
             <strong class="num">{fmtNum(fa.netProfitToman, locale)} {props.uiCopy.toman}</strong>
             <span class="kpi-sub num">{mCopy.profitMarginPct}: {fmtPercent(fa.marginPercent, locale, 1)}</span>
           </div>
           <div class="kpi">
-            <span class="kpi-label">{mCopy.pnlCost}</span>
+            <div class="kpi-head">
+              <span class="kpi-label">{mCopy.pnlCost}</span>
+              <span class="kpi-icon kpi-icon-info"><Icon name="wallet" size="sm" /></span>
+            </div>
             <strong class="num">{fmtNum(fa.estimatedCostToman, locale)} {props.uiCopy.toman}</strong>
             <span class="kpi-sub num">
               {mCopy.pnlDiscounts}: {fmtNum(fa.promoDiscountsToman, locale)}
             </span>
           </div>
           <div class="kpi card-warn-top">
-            <span class="kpi-label">{mCopy.provisionalPending}</span>
+            <div class="kpi-head">
+              <span class="kpi-label">{mCopy.provisionalPending}</span>
+              <span class="kpi-icon kpi-icon-warn"><Icon name="alert" size="sm" /></span>
+            </div>
             <strong class="num">{fmtNum(fa.provisionalPendingToman ?? 0, locale)} {props.uiCopy.toman}</strong>
             <span class="kpi-sub num">
               {fmtNum(fa.provisionalPendingCount ?? 0, locale)} | {mCopy.fraudClawbackLabel}: {fmtNum(fa.fraudClawbackToman ?? 0, locale)}

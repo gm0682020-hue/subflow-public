@@ -7,9 +7,11 @@ import {
   type ProviderExtendedTelemetry,
   type SafeProviderInstanceView,
 } from '../api/client.js';
+import panelsClusterImg from '../assets/panels-cluster.webp';
 import { SvgProgressBar } from './Charts.js';
 import { Field, fmtNum, normalizeDigitsInput } from './Field.js';
 import { HelpTip } from './HelpTip.js';
+import { Icon } from './Icon.js';
 import { Modal } from './Modal.js';
 
 type CustomHttpAuthMode =
@@ -711,11 +713,14 @@ export function PanelApiWorkspace(props: {
 
   return (
     <div class="stack-md">
-      <div class={props.hideIntro ? 'row-between' : 'page-intro'}>
+      <div class={props.hideIntro ? 'row-between' : 'infra-intro'}>
         {!props.hideIntro && (
-          <div class="stack-xs">
-            <strong>{uiCopy.panels.introTitle}</strong>
-            <p class="muted">{uiCopy.panels.introText}</p>
+          <div class="infra-intro-visual">
+            <img src={panelsClusterImg} alt="" class="infra-thumb-img" />
+            <div class="stack-xs">
+              <strong>{uiCopy.panels.introTitle}</strong>
+              <p class="muted">{uiCopy.panels.introText}</p>
+            </div>
           </div>
         )}
         <div class="row-wrap">
@@ -726,7 +731,8 @@ export function PanelApiWorkspace(props: {
               class={`btn ${k === defaultAdapter ? 'btn-primary' : ''}`}
               onClick={() => openCreateModal(k)}
             >
-              {`+ ${label}`}
+              <Icon name="plus" size="xs" />
+              <span>{label}</span>
             </button>
           ))}
           <button
@@ -735,13 +741,15 @@ export function PanelApiWorkspace(props: {
             disabled={busy}
             onClick={() => void Promise.all([loadPanels(), props.onRefreshProviders()])}
           >
-            {uiCopy.common.refresh}
+            <Icon name="refresh" size="xs" />
+            <span>{uiCopy.common.refresh}</span>
           </button>
         </div>
       </div>
 
       {panels.length === 0 && (
         <div class="card stack-xs">
+          <img src={panelsClusterImg} alt="" class="empty-art-img" />
           <strong>{uiCopy.panels.emptyPanelsTitle}</strong>
           <p class="muted">{uiCopy.panels.emptyPanelsDesc}</p>
         </div>
@@ -896,14 +904,18 @@ export function PanelApiWorkspace(props: {
                     {memPct !== null && (
                       <div class="kpi">
                         <span class="muted">{uiCopy.panels.ramLabel}</span>
-                        <strong>{`${formatBytes(tel.memUsedBytes)} / ${formatBytes(tel.memTotalBytes)}`}</strong>
+                        <strong>
+                          <bdi dir="ltr">{`${formatBytes(tel.memUsedBytes)} / ${formatBytes(tel.memTotalBytes)}`}</bdi>
+                        </strong>
                         <SvgProgressBar percent={memPct} />
                       </div>
                     )}
                     {diskPct !== null && (
                       <div class="kpi">
                         <span class="muted">{uiCopy.panels.diskLabel}</span>
-                        <strong>{`${formatBytes(tel.diskUsedBytes)} / ${formatBytes(tel.diskTotalBytes)}`}</strong>
+                        <strong>
+                          <bdi dir="ltr">{`${formatBytes(tel.diskUsedBytes)} / ${formatBytes(tel.diskTotalBytes)}`}</bdi>
+                        </strong>
                         <SvgProgressBar percent={diskPct} />
                       </div>
                     )}
@@ -916,7 +928,9 @@ export function PanelApiWorkspace(props: {
                     {tel.totalClients !== null && tel.totalClients !== undefined && (
                       <div class="kpi">
                         <span class="muted">{uiCopy.panels.clientsSummaryLabel}</span>
-                        <strong>{`${fmtNum(tel.activeClients ?? 0, loc)} / ${fmtNum(tel.totalClients, loc)}`}</strong>
+                        <strong>
+                          <bdi dir="ltr">{`${fmtNum(tel.activeClients ?? 0, loc)} / ${fmtNum(tel.totalClients, loc)}`}</bdi>
+                        </strong>
                       </div>
                     )}
                     {tel.inboundsCount !== null && tel.inboundsCount !== undefined && (
@@ -1028,7 +1042,12 @@ export function PanelApiWorkspace(props: {
                 </div>
               )}
 
-              <div class="grid grid-2">
+              <div class="step-card">
+                <div class="step-card-header">
+                  <Icon name="panels" size="sm" />
+                  <strong>{uiCopy.panels.stepConnTitle ?? uiCopy.panels.adapterTypeLabel}</strong>
+                </div>
+                <div class="grid grid-2">
                 {!editingPanel && (
                   <>
                     <Field label={uiCopy.panels.instanceKeyLabel} tip={uiCopy.panels.instanceKeyTip}>
@@ -1231,12 +1250,14 @@ export function PanelApiWorkspace(props: {
                     </Field>
                   </>
                 )}
+                </div>
               </div>
 
               {isSanaeiModal && (
-                <details class="card stack-sm" open>
-                  <summary>
-                    <strong>{uiCopy.panels.sanaeiOptionalTitle}</strong>
+                <details class="step-card" open>
+                  <summary class="row-inline">
+                    <Icon name="sliders" size="sm" />
+                    <strong>{uiCopy.panels.stepAdapterTitle ?? uiCopy.panels.sanaeiOptionalTitle}</strong>
                   </summary>
                   <div class="grid grid-2">
                     <Field label={uiCopy.panels.subBaseUrlLabel} tip={uiCopy.panels.subBaseUrlTip}>
@@ -1403,9 +1424,10 @@ export function PanelApiWorkspace(props: {
                 </div>
               )}
 
-              <details class="card stack-sm">
+              <details class="step-card">
                 <summary class="row-inline">
-                  <strong>{uiCopy.panels.optionalSectionTitle}</strong>
+                  <Icon name="sliders" size="sm" />
+                  <strong>{uiCopy.panels.stepAdvancedTitle ?? uiCopy.panels.optionalSectionTitle}</strong>
                   <HelpTip text={uiCopy.panels.endpointsOverrideTip} />
                 </summary>
                 <div class="grid grid-2">

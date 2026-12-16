@@ -539,7 +539,9 @@ export function MarketingTab(props: {
                           : `${fmtNum(p.discountValue, loc)} ${uiCopy.toman}`}
                       </td>
                       <td class="num">
-                        {`${fmtNum(p.usedCount, loc)} / ${p.maxTotalUses > 0 ? fmtNum(p.maxTotalUses, loc) : '∞'}`}
+                        <bdi dir="ltr">
+                          {`${fmtNum(p.usedCount, loc)} / ${p.maxTotalUses > 0 ? fmtNum(p.maxTotalUses, loc) : '∞'}`}
+                        </bdi>
                       </td>
                       <td>
                         <div class="row-wrap muted">
@@ -839,7 +841,9 @@ export function MarketingTab(props: {
                     <tr key={c.id}>
                       <td>{c.title}</td>
                       <td>{mk.audienceNames[c.audience] ?? c.audience}</td>
-                      <td class="num">{`${fmtNum(c.sentCount, loc)} / ${fmtNum(c.totalTargets, loc)}`}</td>
+                      <td class="num">
+                        <bdi dir="ltr">{`${fmtNum(c.sentCount, loc)} / ${fmtNum(c.totalTargets, loc)}`}</bdi>
+                      </td>
                       <td class="num">{fmtNum(c.failedCount, loc)}</td>
                       <td>
                         <span class={`badge ${c.status === 'completed' ? 'badge-ok' : 'badge-warn'}`}>

@@ -56,6 +56,43 @@ export function fmtGb(bytes: number, locale?: string, unitLabel = 'GB'): string 
   return `${formatted} ${unitLabel}`;
 }
 
+export function fmtGbNumber(bytes: number, locale?: string): string {
+  const safe = Number.isFinite(bytes) && bytes > 0 ? bytes / 1024 ** 3 : 0;
+  return new Intl.NumberFormat(locale || undefined, {
+    maximumFractionDigits: 2,
+  }).format(Number(safe.toFixed(2)));
+}
+
+export function UsagePair(props: {
+  usedBytes: number;
+  totalBytes: number;
+  unitLabel: string;
+  noLimitLabel: string;
+  ofLabel?: string;
+  locale?: string;
+}) {
+  const usedStr = fmtGbNumber(props.usedBytes, props.locale);
+  const totalStr = fmtGbNumber(props.totalBytes, props.locale);
+  const useNaturalSep = Boolean(props.ofLabel && props.ofLabel !== '/');
+  if (useNaturalSep) {
+    return (
+      <span class="row-inline-tight num">
+        {props.totalBytes > 0
+          ? `${usedStr} ${props.ofLabel} ${totalStr} ${props.unitLabel}`
+          : `${usedStr} ${props.unitLabel} / ${props.noLimitLabel}`}
+      </span>
+    );
+  }
+  return (
+    <span class="row-inline-tight num">
+      <bdi dir="ltr">
+        {props.totalBytes > 0 ? `${usedStr} / ${totalStr}` : `${usedStr} / ${props.noLimitLabel}`}
+      </bdi>
+      <span>{props.unitLabel}</span>
+    </span>
+  );
+}
+
 export function fmtTime(ts: number | null | undefined, locale?: string): string {
   if (!ts) return '-';
   try {
@@ -80,13 +117,20 @@ export function UserLink(props: {
   firstName?: string | null;
   onOpen?: (userId: number) => void;
 }) {
-  const label = props.username
-    ? `@${props.username}`
-    : props.firstName
-      ? props.firstName
-      : `#${props.userId}`;
+  const handleNode = props.username ? (
+    <bdi dir="ltr" class="mono">@{props.username}</bdi>
+  ) : props.firstName ? (
+    <span>{props.firstName}</span>
+  ) : (
+    <bdi dir="ltr" class="num">#{props.userId}</bdi>
+  );
   if (!props.onOpen) {
-    return <span class="num">{label} (#{props.userId})</span>;
+    return (
+      <span class="row-inline-tight">
+        {handleNode}
+        <bdi dir="ltr" class="num muted">#{props.userId}</bdi>
+      </span>
+    );
   }
   return (
     <button
@@ -97,8 +141,8 @@ export function UserLink(props: {
         props.onOpen?.(props.userId);
       }}
     >
-      <span>{label}</span>
-      <span class="num muted">#{props.userId}</span>
+      {handleNode}
+      <bdi dir="ltr" class="num muted">#{props.userId}</bdi>
     </button>
   );
 }

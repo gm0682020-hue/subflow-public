@@ -63,9 +63,14 @@ export async function showSubscriptionsView(
   }
   const subs = await deps.subscriptionService.listUserSubscriptions(userId);
   if (subs.length === 0) {
+    const cfg = deps.settingsService.getAll();
     const kb = new InlineKeyboard();
     addStyledInlineButton(kb, '⬅️ بازگشت', 'nav:home');
-    await replyFn('هنوز اشتراکی ندارید. می‌توانید از «خرید اشتراک» یا «تست رایگان» شروع کنید.', kb);
+    await replyFn(
+      cfg.bot_texts.subscriptions_empty ||
+        'هنوز اشتراکی ندارید. می‌توانید از «خرید اشتراک» یا «تست رایگان» شروع کنید.',
+      kb,
+    );
     return;
   }
 

@@ -7,14 +7,17 @@ import {
   type SanaeiClientDiagnostics,
 } from '../api/client.js';
 import { SvgProgressBar } from '../components/Charts.js';
-import { Field, fmtNum, fmtTime, normalizeDigitsInput, UserLink } from '../components/Field.js';
+import {
+  Field,
+  fmtGb,
+  fmtNum,
+  fmtPercent,
+  fmtTime,
+  normalizeDigitsInput,
+  UsagePair,
+  UserLink,
+} from '../components/Field.js';
 import { Modal } from '../components/Modal.js';
-
-function formatGb(bytes: number, loc: string): string {
-  const gb = bytes / (1024 * 1024 * 1024);
-  const rounded = Math.round(gb * 100) / 100;
-  return `${fmtNum(rounded, loc)} GB`;
-}
 
 const SUB_PAGE_SIZE = 80;
 
@@ -120,7 +123,7 @@ export function SubscriptionsTab(props: {
         limit: SUB_PAGE_SIZE,
         offset: nextOffset,
       }),
-      providers.length === 0 ? adminApi.getProviders() : Promise.resolve(null),
+      providers.length === 0 ? adminApi.getProviders({ quick: true }).catch(() => null) : Promise.resolve(null),
     ]);
     const nextRows = append ? [...rows, ...subRes.subscriptions] : subRes.subscriptions;
     setRows(nextRows);
@@ -238,11 +241,11 @@ export function SubscriptionsTab(props: {
             </div>
             <div class="card kpi">
               <span class="muted">{subCopy.totalTrafficUsed}</span>
-              <strong>{formatGb(summary.totalUsedBytes, loc)}</strong>
+              <strong>{fmtGb(summary.totalUsedBytes, loc, uiCopy.common.unitGb)}</strong>
             </div>
             <div class="card kpi">
               <span class="muted">{subCopy.totalTrafficQuota}</span>
-              <strong>{formatGb(summary.totalAllocatedBytes, loc)}</strong>
+              <strong>{fmtGb(summary.totalAllocatedBytes, loc, uiCopy.common.unitGb)}</strong>
             </div>
           </div>
 
@@ -254,17 +257,29 @@ export function SubscriptionsTab(props: {
               </div>
               <div class="grid grid-3">
                 {summary.byProvider.map((bp) => {
-                  const sharePct = summary.total > 0 ? Math.round((bp.total * 1000) / summary.total) / 10 : 0;
+                  const usedPct =
+                    bp.allocatedBytes > 0
+                      ? Math.min(100, Math.round((bp.usedBytes * 1000) / bp.allocatedBytes) / 10)
+                      : 0;
                   return (
                     <div key={bp.providerKey} class="stack-xs">
                       <div class="row-between">
                         <bdi dir="ltr" class="ltr-code">{bp.providerKey}</bdi>
-                        <span class="badge mono">{`${fmtNum(bp.active, loc)} / ${fmtNum(bp.total, loc)}`}</span>
+                        <span class="badge">
+                          <bdi dir="ltr" class="num">{`${fmtNum(bp.active, loc)} / ${fmtNum(bp.total, loc)}`}</bdi>
+                        </span>
                       </div>
-                      <SvgProgressBar percent={sharePct} />
+                      <SvgProgressBar percent={usedPct} />
                       <div class="row-between muted">
-                        <span class="num">{`${formatGb(bp.usedBytes, loc)} / ${formatGb(bp.allocatedBytes, loc)}`}</span>
-                        <span class="num">{`${fmtNum(sharePct, loc)}%`}</span>
+                        <UsagePair
+                          usedBytes={bp.usedBytes}
+                          totalBytes={bp.allocatedBytes}
+                          unitLabel={uiCopy.common.unitGb}
+                          ofLabel={uiCopy.common.unitOf}
+                          noLimitLabel={subCopy.noLimit}
+                          locale={loc}
+                        />
+                        <span class="num">{fmtPercent(usedPct, loc, 1)}</span>
                       </div>
                     </div>
                   );
@@ -478,11 +493,14 @@ export function SubscriptionsTab(props: {
                     </td>
                     <td>
                       <div class="stack-xs">
-                        <span class="num">
-                          {sub.cachedTotalBytes > 0
-                            ? `${formatGb(sub.cachedUsedBytes, loc)} / ${formatGb(sub.cachedTotalBytes, loc)}`
-                            : `${formatGb(sub.cachedUsedBytes, loc)} / ${subCopy.noLimit}`}
-                        </span>
+                        <UsagePair
+                          usedBytes={sub.cachedUsedBytes}
+                          totalBytes={sub.cachedTotalBytes}
+                          unitLabel={uiCopy.common.unitGb}
+                          ofLabel={uiCopy.common.unitOf}
+                          noLimitLabel={subCopy.noLimit}
+                          locale={loc}
+                        />
                         {sub.cachedTotalBytes > 0 && <SvgProgressBar percent={usedPct} />}
                       </div>
                     </td>
@@ -572,9 +590,14 @@ export function SubscriptionsTab(props: {
               <div class="kpi">
                 <span class="muted">{subCopy.colUsage}</span>
                 <strong class="num">
-                  {inspectedRow.subscription.cachedTotalBytes > 0
-                    ? `${formatGb(inspectedRow.subscription.cachedUsedBytes, loc)} / ${formatGb(inspectedRow.subscription.cachedTotalBytes, loc)}`
-                    : `${formatGb(inspectedRow.subscription.cachedUsedBytes, loc)} / ${subCopy.noLimit}`}
+                  <UsagePair
+                    usedBytes={inspectedRow.subscription.cachedUsedBytes}
+                    totalBytes={inspectedRow.subscription.cachedTotalBytes}
+                    unitLabel={uiCopy.common.unitGb}
+                    ofLabel={uiCopy.common.unitOf}
+                    noLimitLabel={subCopy.noLimit}
+                    locale={loc}
+                  />
                 </strong>
               </div>
               <div class="kpi">
@@ -864,7 +887,7 @@ export function SubscriptionsTab(props: {
                       <div class="row-wrap muted">
                         <span>{`${subCopy.sanaeiLifetimeTotalLabel}:`}</span>
                         <bdi dir="ltr" class="num">
-                          {formatGb(sanaeiDiag.usageHistory.total, loc)}
+                          {fmtGb(sanaeiDiag.usageHistory.total, loc, uiCopy.common.unitGb)}
                         </bdi>
                       </div>
                     )}

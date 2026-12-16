@@ -312,8 +312,14 @@ export function SvgProgressBar(props: {
               ? 'progress-rect-warn'
               : 'progress-rect';
   return (
-    <svg viewBox="0 0 100 8" class="progress-svg" role="img" aria-label={props.label ?? `${clamped}%`}>
-      <rect x="0" y="0" width={clamped} height="8" rx="4" class={toneClass} />
+    <svg
+      viewBox="0 0 100 8"
+      preserveAspectRatio="none"
+      class="progress-svg"
+      role="img"
+      aria-label={props.label ?? `${clamped}%`}
+    >
+      <rect x="0" y="0" width={clamped} height="8" class={toneClass} />
     </svg>
   );
 }

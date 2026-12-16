@@ -11,21 +11,26 @@ function escapeHtml(text: string): string {
 
 export async function showAppsOsPrompt(
   replyFn: (text: string, kb: InlineKeyboard) => Promise<unknown>,
+  deps?: AppServices,
 ): Promise<void> {
-  await replyFn('سیستم‌عامل خود را برای دریافت اپلیکیشن اتصال انتخاب کنید:', buildOsSelectionKeyboard('apps'));
+  const prompt =
+    deps?.settingsService.getAll().bot_texts.apps_prompt ||
+    'سیستم‌عامل خود را برای دریافت اپلیکیشن اتصال انتخاب کنید:';
+  await replyFn(prompt, buildOsSelectionKeyboard('apps'));
 }
 
 export function registerAppsHandlers(bot: Bot, deps: AppServices): void {
   bot.callbackQuery('apps:menu', async (ctx) => {
     await ctx.answerCallbackQuery();
-    await showAppsOsPrompt((text, kb) => ctx.reply(text, { reply_markup: kb }));
+    await showAppsOsPrompt((text, kb) => ctx.reply(text, { reply_markup: kb }), deps);
   });
 
   bot.callbackQuery('apps:back', async (ctx) => {
     await ctx.answerCallbackQuery();
-    await safeEditMessageText(ctx, 'سیستم‌عامل خود را برای دریافت اپلیکیشن اتصال انتخاب کنید:', {
-      reply_markup: buildOsSelectionKeyboard('apps'),
-    });
+    await showAppsOsPrompt(
+      (text, kb) => safeEditMessageText(ctx, text, { reply_markup: kb }),
+      deps,
+    );
   });
 
   bot.callbackQuery(/^apps:os:([a-z]+)$/, async (ctx) => {

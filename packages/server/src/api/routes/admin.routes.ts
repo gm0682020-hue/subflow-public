@@ -234,6 +234,32 @@ export function createAdminRoutes(
     deleteCookie(c, LEGACY_ADMIN_SESSION_COOKIE, { path: '/' });
   };
 
+  type ProvidersSnapshotPayload = {
+    providers: ReturnType<typeof deps.registry.listCapabilities>;
+    health: Record<string, { ok: boolean; latencyMs: number; detail?: string; recentErrors?: Array<{ ts: number; code: string; message: string }>; circuitState?: string }>;
+    options: Record<string, Array<{ id: number | string; name: string }>>;
+    resellerStats: Record<string, unknown>;
+    extendedTelemetry: Record<string, unknown>;
+    controls: ReturnType<typeof deps.settingsService.getAll>['provider_controls'];
+  };
+  let providersSnapshotCache: { ts: number; data: ProvidersSnapshotPayload } | null = null;
+  const PROVIDERS_CACHE_TTL_MS = 25_000;
+  const PROBE_RACE_MS = 3_500;
+  const invalidateProvidersCache = () => {
+    providersSnapshotCache = null;
+  };
+  const raceTimeout = <T>(p: Promise<T>, ms: number, fallback: T): Promise<T> => {
+    let timer: NodeJS.Timeout | null = null;
+    return Promise.race([
+      p.finally(() => {
+        if (timer) clearTimeout(timer);
+      }),
+      new Promise<T>((resolve) => {
+        timer = setTimeout(() => resolve(fallback), ms);
+      }),
+    ]);
+  };
+
   router.post('/login', loginLimiter, csrfPreAuth, async (c) => {
     const body = await c.req.json().catch(() => null);
     const parsed = loginSchema.safeParse(body);
@@ -514,40 +540,81 @@ export function createAdminRoutes(
   });
 
   router.get('/providers', async (c) => {
-    const health = await deps.registry.healthCheckAll();
     const capabilities = deps.registry.listCapabilities();
     const controls = deps.settingsService.getAll().provider_controls;
+    const isQuick = c.req.query('quick') === '1';
+    const isFresh = c.req.query('fresh') === '1';
+
+    if (isQuick) {
+      if (providersSnapshotCache) {
+        return c.json({
+          ...providersSnapshotCache.data,
+          providers: capabilities,
+          controls,
+        });
+      }
+      const quickHealth: ProvidersSnapshotPayload['health'] = {};
+      const quickOptions: Record<string, Array<{ id: number | string; name: string }>> = {};
+      const quickStats: Record<string, unknown> = {};
+      const quickTelemetry: Record<string, unknown> = {};
+      for (const cap of capabilities) {
+        quickHealth[cap.providerKey] = { ok: false, latencyMs: 0 };
+        quickOptions[cap.providerKey] = [];
+        quickStats[cap.providerKey] = null;
+        quickTelemetry[cap.providerKey] = null;
+      }
+      return c.json({
+        providers: capabilities,
+        health: quickHealth,
+        options: quickOptions,
+        resellerStats: quickStats,
+        extendedTelemetry: quickTelemetry,
+        controls,
+      });
+    }
+
+    if (!isFresh && providersSnapshotCache && Date.now() - providersSnapshotCache.ts < PROVIDERS_CACHE_TTL_MS) {
+      return c.json({
+        ...providersSnapshotCache.data,
+        providers: capabilities,
+        controls,
+      });
+    }
+
+    const healthPromise = raceTimeout(
+      deps.registry.healthCheckAll(),
+      PROBE_RACE_MS + 500,
+      Object.fromEntries(
+        capabilities.map((cap) => [cap.providerKey, { ok: false, latencyMs: PROBE_RACE_MS, detail: 'Timeout' }]),
+      ) as Awaited<ReturnType<typeof deps.registry.healthCheckAll>>,
+    );
     const options: Record<string, Array<{ id: number | string; name: string }>> = {};
     const resellerStats: Record<string, unknown> = {};
     const extendedTelemetry: Record<string, unknown> = {};
-    await Promise.all(
-      capabilities.map(async (cap) => {
+    const [health] = await Promise.all([
+      healthPromise,
+      ...capabilities.map(async (cap) => {
         const provider = deps.registry.get(cap.providerKey);
-        try {
-          options[cap.providerKey] = await provider.listOptions();
-        } catch {
-          options[cap.providerKey] = [];
-        }
-        try {
-          resellerStats[cap.providerKey] = await provider.getResellerStats();
-        } catch {
-          resellerStats[cap.providerKey] = null;
-        }
-        try {
-          extendedTelemetry[cap.providerKey] = await provider.getExtendedTelemetry();
-        } catch {
-          extendedTelemetry[cap.providerKey] = null;
-        }
+        const [opts, stats, tel] = await Promise.all([
+          raceTimeout(provider.listOptions().catch(() => []), PROBE_RACE_MS, []),
+          raceTimeout(provider.getResellerStats().catch(() => null), PROBE_RACE_MS, null),
+          raceTimeout(provider.getExtendedTelemetry().catch(() => null), PROBE_RACE_MS, null),
+        ]);
+        options[cap.providerKey] = opts;
+        resellerStats[cap.providerKey] = stats;
+        extendedTelemetry[cap.providerKey] = tel;
       }),
-    );
-    return c.json({
+    ]);
+    const payload: ProvidersSnapshotPayload = {
       providers: capabilities,
       health,
       options,
       resellerStats,
       extendedTelemetry,
       controls,
-    });
+    };
+    providersSnapshotCache = { ts: Date.now(), data: payload };
+    return c.json(payload);
   });
 
   router.get('/panels', (c) => {
@@ -575,6 +642,7 @@ export function createAdminRoutes(
         c.get('admin').id,
         extractReqMeta(c, trustProxy),
       );
+      invalidateProvidersCache();
       return c.json({ panel }, 201);
     } catch (err) {
       if (err instanceof AppError) {
@@ -643,6 +711,7 @@ export function createAdminRoutes(
       c.get('admin').id,
       extractReqMeta(c, trustProxy),
     );
+    if (updated) invalidateProvidersCache();
     return updated
       ? c.json({ panel: updated })
       : c.json({ error: { code: 'NOT_FOUND', message: 'پنل یافت نشد.' } }, 404);
@@ -656,6 +725,7 @@ export function createAdminRoutes(
     if (!id) return c.json({ error: { code: 'INVALID_ID', message: 'شناسه پنل نامعتبر است.' } }, 400);
     try {
       const ok = deps.panelManagerService.deleteInstance(id, c.get('admin').id, extractReqMeta(c, trustProxy));
+      if (ok) invalidateProvidersCache();
       return ok ? c.json({ deleted: true }) : c.json({ error: { code: 'NOT_FOUND', message: 'پنل یافت نشد.' } }, 404);
     } catch (err) {
       if (err instanceof AppError) {
@@ -827,6 +897,7 @@ export function createAdminRoutes(
       extractReqMeta(c, trustProxy),
     );
     deps.registry.applyControls(updated.provider_controls);
+    invalidateProvidersCache();
     const health = await deps.registry.healthCheckAll();
     return c.json({
       providerKey,
@@ -1862,12 +1933,14 @@ export function createAdminRoutes(
         admin.username,
       );
 
+      const admCfg = deps.settingsService.getAll();
+      const admCurr = escapeTelegramHtml(admCfg.currency_label?.trim() || 'تومان');
       if (res.underpaid && res.receipt.approvedAmountToman) {
         const shortfall = res.provisionalUnderpaidShortfallToman ?? 0;
         const msg =
           shortfall > 0
-            ? `⚠️ رسید #${res.receipt.id} با مبلغ تعدیل‌شده <b>${res.receipt.approvedAmountToman.toLocaleString('fa-IR')} تومان</b> تایید شد؛ به دلیل فعال بودن سرویس تحویل‌آنی، مبلغ موجود کسر و <b>${shortfall.toLocaleString('fa-IR')} تومان</b> کسری برای پیگیری ثبت گردید.`
-            : `💳 رسید #${res.receipt.id} با مبلغ تعدیل‌شده <b>${res.receipt.approvedAmountToman.toLocaleString('fa-IR')} تومان</b> تایید و به کیف پول شما واریز شد (به دلیل کمتر بودن از مبلغ سفارش، سفارش ثبت نشد).`;
+            ? `⚠️ رسید #${res.receipt.id} با مبلغ تعدیل‌شده <b>${res.receipt.approvedAmountToman.toLocaleString('fa-IR')} ${admCurr}</b> تایید شد؛ به دلیل فعال بودن سرویس تحویل‌آنی، مبلغ موجود کسر و <b>${shortfall.toLocaleString('fa-IR')} ${admCurr}</b> کسری برای پیگیری ثبت گردید.`
+            : `💳 رسید #${res.receipt.id} با مبلغ تعدیل‌شده <b>${res.receipt.approvedAmountToman.toLocaleString('fa-IR')} ${admCurr}</b> تایید و به کیف پول شما واریز شد (به دلیل کمتر بودن از مبلغ سفارش، سفارش ثبت نشد).`;
         await deps.notifierService.notifyUserText(res.receipt.userId, msg);
       } else if (parsed.data.decision === 'rejected') {
         let enforceMsg = '';
@@ -1885,22 +1958,32 @@ export function createAdminRoutes(
             enforceMsg = '\n⛔ سرویس موقت غیرفعال/برگردانده شد.';
           }
           if (enf.clawedBackWalletToman > 0) {
-            enforceMsg += `\n💳 مبلغ ${enf.clawedBackWalletToman.toLocaleString('fa-IR')} تومان اعتبار تاییدنشده از کیف پول کسر شد.`;
+            enforceMsg += `\n💳 مبلغ ${enf.clawedBackWalletToman.toLocaleString('fa-IR')} ${admCurr} اعتبار تاییدنشده از کیف پول کسر شد.`;
           }
         }
+        const rawReject = (admCfg.bot_texts.receipt_rejected_default || '❌ رسید #{receiptId} رد شد.')
+          .replace(/\{receiptId\}/g, String(res.receipt.id));
         await deps.notifierService.notifyUserText(
           res.receipt.userId,
-          `❌ رسید #${res.receipt.id} رد شد.${res.receipt.rejectionReason ? `\nدلیل: ${escapeTelegramHtml(res.receipt.rejectionReason)}` : ''}${enforceMsg}`,
+          `${escapeTelegramHtml(rawReject)}${res.receipt.rejectionReason ? `\nدلیل: ${escapeTelegramHtml(res.receipt.rejectionReason)}` : ''}${enforceMsg}`,
         );
       } else if (res.receipt.purpose === 'wallet_topup') {
+        const rawTopupOk = (
+          admCfg.bot_texts.receipt_approved_topup ||
+          '✅ رسید #{receiptId} تایید نهایی شد و کیف پول شما شارژ گردید.'
+        ).replace(/\{receiptId\}/g, String(res.receipt.id));
         await deps.notifierService.notifyUserText(
           res.receipt.userId,
-          `✅ رسید #${res.receipt.id} تایید نهایی شد و کیف پول شما شارژ گردید.`,
+          escapeTelegramHtml(rawTopupOk),
         );
       } else if (res.order && res.order.isProvisional === 1 && res.order.status === 'completed') {
+        const rawOrderOk = (
+          admCfg.bot_texts.receipt_approved_instant_order ||
+          '✅ رسید #{receiptId} تایید نهایی شد و سرویس شما به‌صورت قطعی فعال ماند.'
+        ).replace(/\{receiptId\}/g, String(res.receipt.id));
         await deps.notifierService.notifyUserText(
           res.receipt.userId,
-          `✅ رسید #${res.receipt.id} تایید نهایی شد و سرویس شما به‌صورت قطعی فعال ماند.`,
+          escapeTelegramHtml(rawOrderOk),
         );
       }
     }

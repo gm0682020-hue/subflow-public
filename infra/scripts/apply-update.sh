@@ -7,8 +7,17 @@ ENV_FILE="${ENV_FILE:-/etc/subflow/.env}"
 SERVICE_USER="${SERVICE_USER:-subflow}"
 REQ_FILE="${DB_DIR}/update-request.json"
 STATUS_FILE="${DB_DIR}/update-status.json"
+MANUAL_MODE=0
+if [ "${1:-}" = "--manual" ] || [ "${1:-}" = "--force" ]; then
+  MANUAL_MODE=1
+fi
 
-[ -f "${REQ_FILE}" ] || exit 0
+if [ "${MANUAL_MODE}" -ne 1 ] && [ ! -f "${REQ_FILE}" ]; then
+  if [ -t 0 ] || [ -t 1 ]; then
+    echo "No pending ${REQ_FILE} found. Pass --manual to run a manual upgrade directly." >&2
+  fi
+  exit 0
+fi
 
 write_status() {
   local state="$1"

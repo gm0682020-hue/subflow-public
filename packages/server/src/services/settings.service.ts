@@ -201,7 +201,147 @@ export const botTextsSchema = z.object({
     .default(
       '⚠️ رسید #{receiptId} در بررسی ادمین تایید نشد و برای پیگیری دستی ثبت شد. لطفاً در صورت نیاز با پشتیبانی تماس بگیرید.',
     ),
+  shop_prompt: z
+    .string()
+    .trim()
+    .max(400)
+    .default('برای دسترسی سریع به نسخه وب‌اپلیکیشن فروشگاه روی دکمه زیر بزنید:'),
+  forced_join_prompt: z
+    .string()
+    .trim()
+    .max(800)
+    .default(
+      '🔒 برای استفاده از خدمات ربات، لطفاً ابتدا در کانال رسمی ما عضو شوید و سپس دکمه «عضو شدم / بررسی مجدد» را بزنید.',
+    ),
+  forced_join_button: z.string().trim().max(80).default('📢 عضویت در کانال'),
+  forced_join_verify_button: z.string().trim().max(80).default('✅ عضو شدم / بررسی مجدد'),
+  payment_methods_disabled: z
+    .string()
+    .trim()
+    .max(400)
+    .default('⛔ در حال حاضر روش پرداخت فعالی برای این عملیات تنظیم نشده است. لطفاً با پشتیبانی تماس بگیرید.'),
+  trial_intro: z
+    .string()
+    .trim()
+    .max(500)
+    .default('برای دریافت تست رایگان، سرویس مورد نظر خود را انتخاب کنید:'),
+  trial_disabled: z
+    .string()
+    .trim()
+    .max(400)
+    .default('در حال حاضر تست رایگان غیرفعال یا سرویس موقتاً در دسترس نیست.'),
+  trial_already_claimed: z
+    .string()
+    .trim()
+    .max(400)
+    .default('شما قبلاً تست رایگان این سرویس را دریافت کرده‌اید.'),
+  trial_success: z.string().trim().max(500).default('✅ تست رایگان شما با موفقیت فعال شد.'),
+  wallet_topup_prompt: z.string().trim().max(400).default('مبلغ شارژ کیف پول را انتخاب کنید:'),
+  wallet_empty_transactions: z.string().trim().max(300).default('هنوز تراکنشی ثبت نشده است.'),
+  renew_select_subscription: z
+    .string()
+    .trim()
+    .max(400)
+    .default('اشتراکی که می‌خواهید تمدید کنید را انتخاب نمایید:'),
+  renew_empty_subscriptions: z
+    .string()
+    .trim()
+    .max(400)
+    .default('هیچ اشتراک فعالی برای تمدید یافت نشد.'),
+  renew_success: z.string().trim().max(400).default('✅ اشتراک شما با موفقیت تمدید شد.'),
+  subscriptions_empty: z
+    .string()
+    .trim()
+    .max(400)
+    .default('هنوز اشتراکی ندارید. می‌توانید از «خرید اشتراک» یا «تست رایگان» شروع کنید.'),
+  apps_prompt: z
+    .string()
+    .trim()
+    .max(400)
+    .default('سیستم‌عامل خود را برای دریافت اپلیکیشن اتصال انتخاب کنید:'),
+  guides_prompt: z
+    .string()
+    .trim()
+    .max(400)
+    .default('سیستم‌عامل خود را برای مشاهده راهنمای اتصال انتخاب کنید:'),
+  delivery_default_caption: z
+    .string()
+    .trim()
+    .max(500)
+    .default('✅ اشتراک شما با موفقیت فعال شد.'),
+  receipt_instant_order_submitted: z
+    .string()
+    .trim()
+    .max(600)
+    .default(
+      '⚡ رسید سفارش #{orderId} ثبت شد (شماره رسید: #{receiptId}) و تحویل آنی موقت انجام شد.\nرسید در صف بررسی ادمین قرار گرفت.',
+    ),
+  receipt_pending_submitted: z
+    .string()
+    .trim()
+    .max(600)
+    .default(
+      '✅ رسید سفارش #{orderId} ثبت شد (شماره رسید: #{receiptId}).\nپس از تایید ادمین، اشتراک به صورت خودکار فعال و ارسال می‌شود.',
+    ),
+  receipt_instant_topup_submitted: z
+    .string()
+    .trim()
+    .max(600)
+    .default(
+      '⚡ رسید شارژ کیف پول به مبلغ {amount} {currency} ثبت و اعتبار موقت در کیف پول شما اعمال شد (شماره رسید: #{receiptId}).\nرسید شما در صف بررسی نهایی ادمین است.',
+    ),
+  receipt_pending_topup_submitted: z
+    .string()
+    .trim()
+    .max(600)
+    .default(
+      '✅ رسید شارژ کیف پول به مبلغ {amount} {currency} ثبت شد (شماره رسید: #{receiptId}).\nپس از بررسی ادمین به موجودی شما اضافه می‌شود.',
+    ),
+  receipt_approved_topup: z
+    .string()
+    .trim()
+    .max(500)
+    .default('✅ رسید #{receiptId} تایید نهایی شد و کیف پول شما شارژ گردید.'),
+  receipt_approved_instant_order: z
+    .string()
+    .trim()
+    .max(500)
+    .default('✅ رسید #{receiptId} تایید نهایی شد و سرویس شما به‌صورت قطعی فعال ماند.'),
+  receipt_rejected_default: z.string().trim().max(500).default('❌ رسید #{receiptId} رد شد.'),
+  reminder_expiry_24h: z
+    .string()
+    .trim()
+    .max(800)
+    .default(
+      '⏳ یادآوری انقضای اشتراک\n\nکمتر از {hours} ساعت تا پایان اعتبار اشتراک {username} باقی مانده است. برای جلوگیری از قطع اتصال، از دکمه زیر تمدید کنید.',
+    ),
+  reminder_expiry_3d: z
+    .string()
+    .trim()
+    .max(800)
+    .default(
+      '⏳ یادآوری انقضای اشتراک\n\nکمتر از ۳ روز تا پایان اعتبار اشتراک {username} باقی مانده است.',
+    ),
+  reminder_low_traffic: z
+    .string()
+    .trim()
+    .max(800)
+    .default(
+      '📉 هشدار کاهش حجم\n\nحجم باقی‌مانده اشتراک {username} به {remainingGb} گیگابایت رسیده است. در صورت نیاز می‌توانید هم‌اکنون تمدید کنید.',
+    ),
+  reminder_trial_expired: z
+    .string()
+    .trim()
+    .max(800)
+    .default(
+      '✨ اشتراک تست شما به پایان رسید\n\nامیدواریم از کیفیت سرویس راضی بوده باشید. برای خرید اشتراک کامل با حجم و زمان دلخواه می‌توانید از دکمه زیر اقدام کنید یا با پشتیبانی در ارتباط باشید.',
+    ),
+  banned_notice: z.string().trim().max(400).default('حساب کاربری شما مسدود شده است.'),
 });
+
+export function getCurrencyLabel(cfg?: { currency_label?: string | null } | null): string {
+  return cfg?.currency_label?.trim() || 'تومان';
+}
 
 export type BotMenuLabelsMap = {
   BUY: string;

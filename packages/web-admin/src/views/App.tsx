@@ -19,8 +19,10 @@ import {
   type SystemUpdateStatus,
   type TelegramAdminEntry,
 } from '../api/client.js';
+import brandEmblemImg from '../assets/brand-emblem.png';
 import { Field, fmtNum } from '../components/Field.js';
 import { HelpTip } from '../components/HelpTip.js';
+import { Icon } from '../components/Icon.js';
 import { AuditLogsTab } from './AuditLogsTab.js';
 import { CatalogTab } from './CatalogTab.js';
 import { DocsTab } from './DocsTab.js';
@@ -96,6 +98,13 @@ export function AdminApp(props: {
   useEffect(() => {
     applyDocumentLocale(uiCopy.locale);
     document.title = uiCopy.panelTitle;
+    let link = document.querySelector('link[rel="icon"]') as HTMLLinkElement | null;
+    if (!link) {
+      link = document.createElement('link');
+      link.rel = 'icon';
+      document.head.appendChild(link);
+    }
+    link.href = brandEmblemImg;
   }, [uiCopy.locale, uiCopy.panelTitle]);
 
   useEffect(() => {
@@ -251,21 +260,28 @@ export function AdminApp(props: {
     const win = opts?.window ?? pnlWindow;
     try {
       if (t === 'overview') {
-        const [m, p, an, cl] = await Promise.all([
+        const [m, an, cl] = await Promise.all([
           adminApi.getMetrics(exAdm),
-          adminApi.getProviders(),
           adminApi.getComprehensiveAnalytics(win, exAdm).catch(() => null),
           adminApi.getSetupChecklist().catch(() => null),
         ]);
         setMetricsData(m.metrics);
         setFailedOrdersPreview(m.failedOrders);
         setFailedArchiveCount(m.failedArchiveCount);
-        setProvidersInfo(p);
         if (an) setAnalyticsData(an.analytics);
         if (cl) setSetupChecklist(cl.checklist);
-      } else if (t === 'orders' || t === 'panels') {
-        const p = await adminApi.getProviders();
-        setProvidersInfo(p);
+        void adminApi
+          .getProviders({ quick: Boolean(providersInfo) })
+          .then(setProvidersInfo)
+          .catch(() => {});
+      } else if (t === 'orders') {
+        void adminApi
+          .getProviders({ quick: true })
+          .then(setProvidersInfo)
+          .catch(() => {});
+      } else if (t === 'panels') {
+        const p = await adminApi.getProviders({ fresh: true }).catch(() => null);
+        if (p) setProvidersInfo(p);
       } else if (t === 'receipts') {
         const baseStatus =
           receiptFilter === 'instant_pending' || receiptFilter === 'manual_pending'
@@ -279,11 +295,17 @@ export function AdminApp(props: {
         setReceipts(r.receipts);
         if (r.counts) setReceiptCounts(r.counts);
       } else if (t === 'catalog') {
-        const [c, p] = await Promise.all([adminApi.getCatalog(), adminApi.getProviders()]);
+        const c = await adminApi.getCatalog();
         setProducts(c.products);
-        setProvidersInfo(p);
+        void adminApi
+          .getProviders({ quick: true })
+          .then((quickP) => {
+            setProvidersInfo((prev) => prev ?? quickP);
+            return adminApi.getProviders().then(setProvidersInfo);
+          })
+          .catch(() => {});
       } else if (t === 'users') {
-        const [u, c, p] = await Promise.all([
+        const [u, c] = await Promise.all([
           adminApi.searchUsers(userQuery, userFilter, {
             minBalance: userMinBalance,
             minSpent: userMinSpent,
@@ -294,13 +316,14 @@ export function AdminApp(props: {
             offset: 0,
           }),
           adminApi.getCatalog(),
-          providersInfo ? Promise.resolve(providersInfo) : adminApi.getProviders(),
         ]);
         setUsersList(u.users);
         setUsersTotalMatched(u.totalMatched ?? u.users.length);
         setUserSummary(u.summary ?? null);
         setProducts(c.products);
-        setProvidersInfo(p);
+        if (!providersInfo) {
+          void adminApi.getProviders({ quick: true }).then(setProvidersInfo).catch(() => {});
+        }
       } else if (t === 'marketing') {
         const [pr, cp, c] = await Promise.all([
           adminApi.getPromos(),
@@ -312,18 +335,23 @@ export function AdminApp(props: {
         setCampaignTargets(cp.targetCounts);
         setProducts(c.products);
       } else if (t === 'settings') {
-        const [s, p, cd, ta, cl] = await Promise.all([
+        const [s, cd, ta, cl] = await Promise.all([
           adminApi.getSettings(),
-          adminApi.getProviders(),
           adminApi.getCards().catch(() => ({ cards: [] })),
           adminApi.getTelegramAdmins().catch(() => ({ admins: [] })),
           adminApi.getSetupChecklist().catch(() => null),
         ]);
         setSettingsObj(s.settings);
-        setProvidersInfo(p);
         setCardsList(cd.cards);
         setTelegramAdmins(ta.admins);
         if (cl) setSetupChecklist(cl.checklist);
+        void adminApi
+          .getProviders({ quick: true })
+          .then((quickP) => {
+            setProvidersInfo((prev) => prev ?? quickP);
+            return adminApi.getProviders().then(setProvidersInfo);
+          })
+          .catch(() => {});
       } else if (t === 'security') {
         const [me, sessRes, attRes] = await Promise.all([
           adminApi.me(),
@@ -409,7 +437,20 @@ export function AdminApp(props: {
 
       <aside class={`sidebar ${drawerOpen ? 'sidebar-open' : ''}`} aria-label={uiCopy.panelTitle}>
         <div class="sidebar-brand">
-          <span>{uiCopy.panelTitle}</span>
+          <div class="brand-title-row">
+            <span class="brand-emblem">
+              <img src={brandEmblemImg} alt="" class="brand-emblem-img" />
+            </span>
+            <span class="brand-title-text">{uiCopy.panelTitle}</span>
+            <button
+              type="button"
+              class="btn btn-sm sidebar-close-btn"
+              onClick={() => setDrawerOpen(false)}
+              aria-label={uiCopy.common.closeModal}
+            >
+              ×
+            </button>
+          </div>
           <div class="row-wrap">
             <bdi dir="ltr" class="badge mono">{adminState.username}</bdi>
             <button
@@ -440,7 +481,10 @@ export function AdminApp(props: {
                     class={`nav-item ${tab === itemKey ? 'nav-item-active' : ''}`}
                     onClick={() => selectTab(itemKey)}
                   >
-                    <span>{uiCopy.tabs[itemKey]}</span>
+                    <span class="nav-item-main">
+                      <Icon name={itemKey} size="sm" />
+                      <span>{uiCopy.tabs[itemKey]}</span>
+                    </span>
                     {countBadge > 0 && <span class="nav-badge num">{fmtNum(countBadge, loc)}</span>}
                   </button>
                 );
@@ -458,12 +502,15 @@ export function AdminApp(props: {
               class="btn btn-sm menu-trigger"
               onClick={() => setDrawerOpen((prev) => !prev)}
             >
-              {uiCopy.navGroups.menuToggle}
+              <Icon name="menu" size="sm" />
+              <span>{uiCopy.navGroups.menuToggle}</span>
             </button>
+            <Icon name={tab} size="md" />
             <strong class="topbar-title">{uiCopy.tabs[tab]}</strong>
           </div>
 
           <div class="topbar-search-wrap">
+            <Icon name="search" size="sm" className="topbar-search-icon" />
             <input
               type="text"
               class="topbar-search-input"
@@ -490,7 +537,13 @@ export function AdminApp(props: {
                       setDrawerUserId(u.id);
                     }}
                   >
-                    <span>{u.username ? `@${u.username}` : u.firstName || `#${u.id}`}</span>
+                    <span>
+                      {u.username ? (
+                        <bdi dir="ltr">{`@${u.username}`}</bdi>
+                      ) : (
+                        u.firstName || `#${u.id}`
+                      )}
+                    </span>
                     <span class="badge num">#{u.id} — {fmtNum(u.walletBalance, loc)}</span>
                   </button>
                 ))}
@@ -498,7 +551,7 @@ export function AdminApp(props: {
             )}
           </div>
 
-          <div class="row-wrap">
+          <div class="row-wrap topbar-actions">
             <button
               type="button"
               class="btn btn-sm"
@@ -514,6 +567,7 @@ export function AdminApp(props: {
                 })
               }
             >
+              <Icon name="globe" size="xs" />
               <bdi class="mono">{uiCopy.settings.langSwitchBtn}</bdi>
             </button>
             <button
@@ -521,7 +575,8 @@ export function AdminApp(props: {
               class="btn btn-sm"
               onClick={() => setDarkMode((prev) => !prev)}
             >
-              {darkMode ? uiCopy.settings.themeLightBtn : uiCopy.settings.themeDarkBtn}
+              <Icon name={darkMode ? 'sun' : 'moon'} size="xs" />
+              <span>{darkMode ? uiCopy.settings.themeLightBtn : uiCopy.settings.themeDarkBtn}</span>
             </button>
             <button
               type="button"
@@ -529,7 +584,8 @@ export function AdminApp(props: {
               disabled={busyKey !== null}
               onClick={() => void loadTab(tab)}
             >
-              {uiCopy.common.refresh}
+              <Icon name="refresh" size="xs" />
+              <span>{uiCopy.common.refresh}</span>
             </button>
             <button
               type="button"
@@ -539,7 +595,8 @@ export function AdminApp(props: {
                 props.onLogout();
               }}
             >
-              {uiCopy.logout}
+              <Icon name="logout" size="xs" />
+              <span>{uiCopy.logout}</span>
             </button>
           </div>
         </header>
@@ -667,9 +724,7 @@ export function AdminApp(props: {
                   setUsersTotalMatched(u.totalMatched ?? usersList.length + u.users.length);
                 })
               }
-              onSelectUser={async (id) => {
-                setSelectedUser(await adminApi.getUserDetail(id));
-              }}
+              onSelectUser={openUserModalById}
               onCloseUserModal={() => setSelectedUser(null)}
               onOpenUserConfigs={(uid) => {
                 setSubsUserIdFilter(uid);
@@ -717,6 +772,10 @@ export function AdminApp(props: {
               onRunAction={runAction}
               onReload={() => loadTab('marketing')}
             />
+          )}
+
+          {tab === 'settings' && !settingsObj && (
+            <div class="card muted">{uiCopy.statusFeedback.loading}</div>
           )}
 
           {tab === 'settings' && settingsObj && (

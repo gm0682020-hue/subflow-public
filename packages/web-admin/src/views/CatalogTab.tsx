@@ -5,8 +5,9 @@ import {
   type AdminUiCopy,
   type ProviderCapabilityItem,
 } from '../api/client.js';
-import { Field, fmtNum, normalizeDigitsInput } from '../components/Field.js';
+import { Field, fmtNum, fmtPercent, normalizeDigitsInput } from '../components/Field.js';
 import { HelpTip } from '../components/HelpTip.js';
+import { Icon } from '../components/Icon.js';
 import { Modal } from '../components/Modal.js';
 
 interface ProductFormState {
@@ -235,19 +236,60 @@ export function CatalogTab(props: {
   };
 
   const openCreateVariant = (product: AdminProduct) => {
+    const defaultDays = 30;
+    const defaultGb = 10;
+    const formulaPrice =
+      product.customBasePriceToman +
+      defaultDays * product.customPricePerDayToman +
+      defaultGb * product.customPricePerGbToman;
     setVarForm({
       editId: 0,
       productId: product.id,
-      name: '',
-      trafficGb: '10',
-      durationDays: '30',
-      priceToman: '50000',
+      name: `${defaultGb} ${uiCopy.catalog.gbUnit} — ${defaultDays} ${uiCopy.catalog.dayUnit}`,
+      trafficGb: String(defaultGb),
+      durationDays: String(defaultDays),
+      priceToman: String(formulaPrice > 0 ? formulaPrice : 50000),
       costPriceToman: '0',
       isActive: true,
       idsRaw: '',
     });
     setVarModalOpen(true);
   };
+
+  const handleCreateStandardPresets = (product: AdminProduct) =>
+    props.onRunAction(
+      `cat-presets-${product.id}`,
+      async () => {
+        const specs = [
+          { gb: 10, days: 30 },
+          { gb: 20, days: 30 },
+          { gb: 50, days: 30 },
+          { gb: 100, days: 30 },
+        ];
+        const existingGbs = new Set(
+          product.variants.filter((v) => v.durationDays === 30).map((v) => v.trafficGb),
+        );
+        for (const s of specs) {
+          if (existingGbs.has(s.gb)) continue;
+          const formulaPrice =
+            product.customBasePriceToman +
+            s.days * product.customPricePerDayToman +
+            s.gb * product.customPricePerGbToman;
+          const priceToman = formulaPrice > 0 ? formulaPrice : s.gb * 5000;
+          await adminApi.createVariant({
+            productId: product.id,
+            name: `${s.gb} ${uiCopy.catalog.gbUnit} — ${s.days} ${uiCopy.catalog.dayUnit}`,
+            trafficGb: s.gb,
+            durationDays: s.days,
+            priceToman,
+            costPriceToman: 0,
+            upstreamParams: {},
+          });
+        }
+        await props.onReload();
+      },
+      uiCopy.statusFeedback.savedOk,
+    );
 
   const openEditVariant = (product: AdminProduct, v: AdminProduct['variants'][number]) => {
     const up = v.upstreamParams ?? {};
@@ -461,7 +503,18 @@ export function CatalogTab(props: {
                   disabled={props.busyKey !== null}
                   onClick={() => openCreateVariant(p)}
                 >
-                  {uiCopy.catalog.addVariant}
+                  <Icon name="plus" size="xs" />
+                  <span>{uiCopy.catalog.addVariant}</span>
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  disabled={props.busyKey !== null}
+                  title={uiCopy.catalog.quickPresetsTitle}
+                  onClick={() => void handleCreateStandardPresets(p)}
+                >
+                  <Icon name="zap" size="xs" />
+                  <span>{uiCopy.catalog.quickPresetsBtn}</span>
                 </button>
                 <button
                   type="button"
@@ -534,6 +587,7 @@ export function CatalogTab(props: {
                       <th>{uiCopy.catalog.durationDays}</th>
                       <th>{uiCopy.catalog.priceToman}</th>
                       <th>{uiCopy.catalog.costPriceLabel}</th>
+                      <th>{uiCopy.catalog.profitCol ?? uiCopy.metrics.pnlNetMargin}</th>
                       <th>{uiCopy.common.active}</th>
                       <th>{uiCopy.subscriptions.colActions}</th>
                     </tr>
@@ -552,6 +606,19 @@ export function CatalogTab(props: {
                               <span class="badge badge-warn">{uiCopy.catalog.zeroCostWarningBadge}</span>
                             )}
                           </div>
+                        </td>
+                        <td class="num">
+                          {(() => {
+                            const cost = v.costPriceToman ?? 0;
+                            const net = v.priceToman - cost;
+                            const pct = v.priceToman > 0 ? (net / v.priceToman) * 100 : 0;
+                            if (cost <= 0) return <span class="muted">—</span>;
+                            return (
+                              <span class={`badge ${net > 0 ? 'badge-ok' : net === 0 ? 'badge-warn' : 'badge-err'}`}>
+                                {`${fmtNum(net, loc)} ${uiCopy.toman} (${fmtPercent(pct, loc, 0)})`}
+                              </span>
+                            );
+                          })()}
                         </td>
                         <td>
                           <span class={`badge ${v.isActive ? 'badge-ok' : 'badge-warn'}`}>
@@ -949,101 +1016,123 @@ export function CatalogTab(props: {
             </Field>
           </div>
 
-          <div class="grid grid-3">
-            <Field label={uiCopy.catalog.minDays}>
-              <input
-                class="input"
-                dir="ltr"
-                value={prodForm.minDays}
-                onInput={(e) => setProdForm({ ...prodForm, minDays: (e.target as HTMLInputElement).value })}
-              />
-            </Field>
-            <Field label={uiCopy.catalog.maxDays}>
-              <input
-                class="input"
-                dir="ltr"
-                value={prodForm.maxDays}
-                onInput={(e) => setProdForm({ ...prodForm, maxDays: (e.target as HTMLInputElement).value })}
-              />
-            </Field>
-            <Field label={uiCopy.catalog.daysStep}>
-              <input
-                class="input"
-                dir="ltr"
-                value={prodForm.daysStep}
-                onInput={(e) => setProdForm({ ...prodForm, daysStep: (e.target as HTMLInputElement).value })}
-              />
-            </Field>
-            <Field label={uiCopy.catalog.minGb}>
-              <input
-                class="input"
-                dir="ltr"
-                value={prodForm.minGb}
-                onInput={(e) => setProdForm({ ...prodForm, minGb: (e.target as HTMLInputElement).value })}
-              />
-            </Field>
-            <Field label={uiCopy.catalog.maxGb}>
-              <input
-                class="input"
-                dir="ltr"
-                value={prodForm.maxGb}
-                onInput={(e) => setProdForm({ ...prodForm, maxGb: (e.target as HTMLInputElement).value })}
-              />
-            </Field>
-            <Field label={uiCopy.catalog.gbStep}>
-              <input
-                class="input"
-                dir="ltr"
-                value={prodForm.gbStep}
-                onInput={(e) => setProdForm({ ...prodForm, gbStep: (e.target as HTMLInputElement).value })}
-              />
-            </Field>
-            <Field label={uiCopy.catalog.basePrice}>
-              <input
-                class="input"
-                dir="ltr"
-                value={prodForm.customBasePriceToman}
-                onInput={(e) =>
-                  setProdForm({ ...prodForm, customBasePriceToman: (e.target as HTMLInputElement).value })
-                }
-              />
-            </Field>
-            <Field label={uiCopy.catalog.dayPrice}>
-              <input
-                class="input"
-                dir="ltr"
-                value={prodForm.customPricePerDayToman}
-                onInput={(e) =>
-                  setProdForm({ ...prodForm, customPricePerDayToman: (e.target as HTMLInputElement).value })
-                }
-              />
-            </Field>
-            <Field label={uiCopy.catalog.gbPrice}>
-              <input
-                class="input"
-                dir="ltr"
-                value={prodForm.customPricePerGbToman}
-                onInput={(e) =>
-                  setProdForm({ ...prodForm, customPricePerGbToman: (e.target as HTMLInputElement).value })
-                }
-              />
-            </Field>
-          </div>
+          {prodForm.pricingMode !== 'fixed_variants' && (
+            <div class="step-card">
+              <div class="step-card-header">
+                <Icon name="sliders" size="sm" />
+                <strong>{uiCopy.catalog.customSectionTitle ?? uiCopy.catalog.pricingCustom}</strong>
+              </div>
+              <div class="grid grid-3">
+                <Field label={uiCopy.catalog.minDays}>
+                  <input
+                    class="input"
+                    dir="ltr"
+                    value={prodForm.minDays}
+                    onInput={(e) => setProdForm({ ...prodForm, minDays: (e.target as HTMLInputElement).value })}
+                  />
+                </Field>
+                <Field label={uiCopy.catalog.maxDays}>
+                  <input
+                    class="input"
+                    dir="ltr"
+                    value={prodForm.maxDays}
+                    onInput={(e) => setProdForm({ ...prodForm, maxDays: (e.target as HTMLInputElement).value })}
+                  />
+                </Field>
+                <Field label={uiCopy.catalog.daysStep}>
+                  <input
+                    class="input"
+                    dir="ltr"
+                    value={prodForm.daysStep}
+                    onInput={(e) => setProdForm({ ...prodForm, daysStep: (e.target as HTMLInputElement).value })}
+                  />
+                </Field>
+                <Field label={uiCopy.catalog.minGb}>
+                  <input
+                    class="input"
+                    dir="ltr"
+                    value={prodForm.minGb}
+                    onInput={(e) => setProdForm({ ...prodForm, minGb: (e.target as HTMLInputElement).value })}
+                  />
+                </Field>
+                <Field label={uiCopy.catalog.maxGb}>
+                  <input
+                    class="input"
+                    dir="ltr"
+                    value={prodForm.maxGb}
+                    onInput={(e) => setProdForm({ ...prodForm, maxGb: (e.target as HTMLInputElement).value })}
+                  />
+                </Field>
+                <Field label={uiCopy.catalog.gbStep}>
+                  <input
+                    class="input"
+                    dir="ltr"
+                    value={prodForm.gbStep}
+                    onInput={(e) => setProdForm({ ...prodForm, gbStep: (e.target as HTMLInputElement).value })}
+                  />
+                </Field>
+                <Field label={uiCopy.catalog.basePrice}>
+                  <input
+                    class="input"
+                    dir="ltr"
+                    value={prodForm.customBasePriceToman}
+                    onInput={(e) =>
+                      setProdForm({ ...prodForm, customBasePriceToman: (e.target as HTMLInputElement).value })
+                    }
+                  />
+                </Field>
+                <Field label={uiCopy.catalog.dayPrice}>
+                  <input
+                    class="input"
+                    dir="ltr"
+                    value={prodForm.customPricePerDayToman}
+                    onInput={(e) =>
+                      setProdForm({ ...prodForm, customPricePerDayToman: (e.target as HTMLInputElement).value })
+                    }
+                  />
+                </Field>
+                <Field label={uiCopy.catalog.gbPrice}>
+                  <input
+                    class="input"
+                    dir="ltr"
+                    value={prodForm.customPricePerGbToman}
+                    onInput={(e) =>
+                      setProdForm({ ...prodForm, customPricePerGbToman: (e.target as HTMLInputElement).value })
+                    }
+                  />
+                </Field>
+              </div>
+              {(() => {
+                const sampleBase = Number(normalizeDigitsInput(prodForm.customBasePriceToman)) || 0;
+                const sampleDay = Number(normalizeDigitsInput(prodForm.customPricePerDayToman)) || 0;
+                const sampleGb = Number(normalizeDigitsInput(prodForm.customPricePerGbToman)) || 0;
+                const sampleTotal = sampleBase + 30 * sampleDay + 20 * sampleGb;
+                return (
+                  <div class="calc-preview-bar">
+                    <div class="row-wrap">
+                      <span>{uiCopy.catalog.sampleQuoteLabel ?? ''}</span>
+                      <strong class="num">{`${fmtNum(sampleTotal, loc)} ${uiCopy.toman}`}</strong>
+                    </div>
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      onClick={() =>
+                        setProdForm({
+                          ...prodForm,
+                          customBasePriceToman: '0',
+                          customPricePerDayToman: '0',
+                        })
+                      }
+                    >
+                      {uiCopy.catalog.applyNoDailyFormulaBtn}
+                    </button>
+                  </div>
+                );
+              })()}
+            </div>
+          )}
 
           <div class="row-wrap">
-            <button
-              type="button"
-              class="btn btn-sm"
-              onClick={() =>
-                setProdForm({
-                  ...prodForm,
-                  customBasePriceToman: '0',
-                  customPricePerDayToman: '0',
-                })
-              }
-            >
-              {uiCopy.catalog.applyNoDailyFormulaBtn}
-            </button>
             <label class="checkbox-row">
               <input
                 type="checkbox"
@@ -1067,8 +1156,39 @@ export function CatalogTab(props: {
             </label>
           </div>
 
-          <div class="stack-xs">
-            <strong>{optionPickerLabel}</strong>
+          <div class="step-card">
+            <div class="row-between">
+              <strong>{optionPickerLabel}</strong>
+              <div class="row-wrap">
+                {availOptions.length > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      onClick={() =>
+                        setProdForm({
+                          ...prodForm,
+                          selectedOptionIds: availOptions.map((o) => Number(o.id)).filter((n) => Number.isInteger(n)),
+                        })
+                      }
+                    >
+                      {uiCopy.catalog.selectAllOptionsBtn ?? uiCopy.common.apply}
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      onClick={() => setProdForm({ ...prodForm, selectedOptionIds: [] })}
+                    >
+                      {uiCopy.catalog.clearOptionsBtn ?? uiCopy.common.clearSelection}
+                    </button>
+                  </>
+                )}
+                <button type="button" class="btn btn-sm" onClick={() => void props.onReload()}>
+                  <Icon name="refresh" size="xs" />
+                  <span>{uiCopy.catalog.reloadOptionsBtn ?? uiCopy.common.refresh}</span>
+                </button>
+              </div>
+            </div>
             {availOptions.length === 0 ? (
               <span class="muted">{uiCopy.catalog.noOptionsHint}</span>
             ) : (
@@ -1331,6 +1451,58 @@ export function CatalogTab(props: {
               />
             </Field>
           </div>
+          {(() => {
+            const sell = Number(normalizeDigitsInput(varForm.priceToman)) || 0;
+            const cost = Number(normalizeDigitsInput(varForm.costPriceToman)) || 0;
+            const days = Number(normalizeDigitsInput(varForm.durationDays)) || 0;
+            const gb = Number(normalizeDigitsInput(varForm.trafficGb)) || 0;
+            const net = sell - cost;
+            const marginPct = sell > 0 ? (net / sell) * 100 : 0;
+            const formulaSell = varProd
+              ? varProd.customBasePriceToman +
+                days * varProd.customPricePerDayToman +
+                gb * varProd.customPricePerGbToman
+              : 0;
+            return (
+              <div class="calc-preview-bar">
+                <div class="row-wrap">
+                  <span>{uiCopy.catalog.profitCol ?? uiCopy.metrics.pnlNetMargin}:</span>
+                  <strong class={`badge ${cost <= 0 ? '' : net > 0 ? 'badge-ok' : 'badge-err'}`}>
+                    {cost <= 0
+                      ? '—'
+                      : `${fmtNum(net, loc)} ${uiCopy.toman} (${fmtPercent(marginPct, loc, 0)})`}
+                  </strong>
+                </div>
+                <div class="row-wrap">
+                  {varProd && formulaSell > 0 && (
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      onClick={() => setVarForm({ ...varForm, priceToman: String(formulaSell) })}
+                    >
+                      {`${uiCopy.catalog.calcFromProductBtn ?? ''} (${fmtNum(formulaSell, loc)})`}
+                    </button>
+                  )}
+                  {cost > 0 &&
+                    [25, 50, 100].map((pct) => (
+                      <button
+                        key={pct}
+                        type="button"
+                        class="btn btn-sm"
+                        onClick={() =>
+                          setVarForm({
+                            ...varForm,
+                            priceToman: String(Math.round((cost * (100 + pct)) / 100 / 1000) * 1000),
+                          })
+                        }
+                      >
+                        {`${uiCopy.catalog.marginPresetBtnPrefix ?? ''}${fmtNum(pct, loc)}%`}
+                      </button>
+                    ))}
+                </div>
+              </div>
+            );
+          })()}
           {varOptions.length > 0 && (
             <div class="stack-xs">
               <div class="row-inline">

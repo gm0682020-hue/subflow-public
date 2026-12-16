@@ -3,7 +3,7 @@ import { InlineKeyboard, type Bot, type Context } from 'grammy';
 import { AppError } from '../core/domain/errors.js';
 import { scrubSecretString } from '../core/logging/logger.js';
 import { formatToman } from '../services/notifier.service.js';
-import { resolvePrePurchaseNotice } from '../services/settings.service.js';
+import { getCurrencyLabel, MAX_FAQ_ITEMS, resolveBotMenuLabels, resolvePrePurchaseNotice } from '../services/settings.service.js';
 import type { ResolvedTelegramAdmin } from '../services/telegram-admin.service.js';
 import type { BotState } from '../services/user.service.js';
 import {
@@ -23,7 +23,6 @@ import { showSubscriptionsView } from './handlers/subscriptions.js';
 import { showReferralView, showSupportView } from './handlers/support.js';
 import { handleTrialClaim } from './handlers/trial.js';
 import { promptTopupCardPayment, showWalletView } from './handlers/wallet.js';
-import { MAX_FAQ_ITEMS, resolveBotMenuLabels } from '../services/settings.service.js';
 import { ADMIN_MENU_LABEL, MENU_LABELS, normalizePersianMenuText } from './keyboards/menus.js';
 import { addStyledInlineButton } from './keyboards/styled.js';
 import type { AppServices } from './types.js';
@@ -159,7 +158,7 @@ async function handleAdminPromptMessage(
   if (state.action === 'underpay_receipt' && state.targetId) {
     const amount = Number(normalizeDigits(rawText));
     if (!Number.isInteger(amount) || amount <= 0) {
-      await ctx.reply('لطفاً مبلغ صحیح و مثبت به تومان وارد کنید (یا /cancel بزنید):');
+      await ctx.reply(`لطفاً مبلغ صحیح و مثبت به ${getCurrencyLabel(deps.settingsService.getAll())} وارد کنید (یا /cancel بزنید):`);
       return;
     }
     deps.userService.setBotState(actorTgId, null);
@@ -623,7 +622,7 @@ export function registerConversationAndMenuRouter(bot: Bot, deps: AppServices): 
       lastName: ctx.from.last_name ?? null,
     });
     if (user.isBanned === 1) {
-      await ctx.reply('حساب کاربری شما مسدود شده است.');
+      await ctx.reply(deps.settingsService.getAll().bot_texts.banned_notice || 'حساب کاربری شما مسدود شده است.');
       return;
     }
 
@@ -651,11 +650,12 @@ export function registerConversationAndMenuRouter(bot: Bot, deps: AppServices): 
         const minTopup = cfg.wallet_min_topup_toman ?? 10_000;
         const amount = Number(normalizeDigits(rawText));
         if (!Number.isInteger(amount) || amount < minTopup || amount > 100_000_000) {
+          const currency = getCurrencyLabel(cfg);
           const kb = new InlineKeyboard();
           addStyledInlineButton(kb, '⬅️ بازگشت', 'wallet:topup');
           addStyledInlineButton(kb, '❌ لغو', 'nav:cancel');
           await ctx.reply(
-            `لطفاً مبلغ معتبر بین ${minTopup.toLocaleString('fa-IR')} تا ۱۰۰٬۰۰۰٬۰۰۰ تومان وارد کنید:`,
+            `لطفاً مبلغ معتبر بین ${minTopup.toLocaleString('fa-IR')} تا ۱۰۰٬۰۰۰٬۰۰۰ ${currency} وارد کنید:`,
             { reply_markup: kb },
           );
           return;
@@ -739,6 +739,9 @@ export function registerConversationAndMenuRouter(bot: Bot, deps: AppServices): 
 
           const balance = deps.walletService.getBalance(user.id);
           const cfg = deps.settingsService.getAll();
+          const currency = getCurrencyLabel(cfg);
+          const walletEnabled = cfg.payment_wallet_enabled !== false;
+          const cardEnabled = cfg.payment_card_to_card_enabled !== false;
           const prod = deps.catalogService.getProductById(quote.productId);
           const preNotice = resolvePrePurchaseNotice(cfg, {
             product: prod,
@@ -748,17 +751,17 @@ export function registerConversationAndMenuRouter(bot: Bot, deps: AppServices): 
           const kb = new InlineKeyboard();
           const subPart = state.targetSubscriptionId ?? 0;
 
-          if (balance >= quote.amountToman) {
+          if (walletEnabled && balance >= quote.amountToman) {
             addStyledInlineButton(
               kb,
-              `✅ پرداخت با کیف پول (${formatToman(quote.amountToman)} ت)`,
+              `✅ پرداخت با کیف پول (${formatToman(quote.amountToman)} ${currency})`,
               `renew:cpay:wallet:${quote.productId}:${subPart}:${quote.days}:${quote.gb}:${quote.amountToman}`,
               'success',
             );
-          } else {
+          } else if (cardEnabled) {
             addStyledInlineButton(
               kb,
-              `💳 پرداخت (${formatToman(quote.amountToman)} ت)`,
+              `💳 پرداخت (${formatToman(quote.amountToman)} ${currency})`,
               `renew:cpay:card:${quote.productId}:${subPart}:${quote.days}:${quote.gb}:${quote.amountToman}`,
               'primary',
             );
@@ -771,11 +774,15 @@ export function registerConversationAndMenuRouter(bot: Bot, deps: AppServices): 
               `<b>پیش‌فاکتور تمدید بسته دلخواه</b>`,
               `مدت: ${quote.days} روز`,
               `حجم: ${quote.gb} گیگابایت`,
-              `مبلغ قابل پرداخت: <b>${formatToman(quote.amountToman)} تومان</b>`,
-              `موجودی کیف پول شما: ${formatToman(balance)} تومان`,
+              `مبلغ قابل پرداخت: <b>${formatToman(quote.amountToman)} ${escapeHtml(currency)}</b>`,
+              `موجودی کیف پول شما: ${formatToman(balance)} ${escapeHtml(currency)}`,
               ...(preNotice ? ['', `📌 <b>نکات پیش از پرداخت:</b>`, escapeHtml(preNotice)] : []),
               ...(footer ? ['', escapeHtml(footer)] : []),
-              ...(balance < quote.amountToman ? ['', 'موجودی کیف پول برای پرداخت آنی کافی نیست.'] : []),
+              ...(!walletEnabled && !cardEnabled
+                ? ['', escapeHtml(cfg.bot_texts.payment_methods_disabled || '⛔ روش پرداخت فعالی تنظیم نشده است.')]
+                : balance < quote.amountToman && cardEnabled
+                  ? ['', 'موجودی کیف پول برای پرداخت آنی کافی نیست.']
+                  : []),
             ].join('\n'),
             { parse_mode: 'HTML', reply_markup: kb },
           );
@@ -950,12 +957,12 @@ export function registerConversationAndMenuRouter(bot: Bot, deps: AppServices): 
     }
 
     if (resolvedAction === 'GUIDE') {
-      await showGuidesOsPrompt((text, kb) => ctx.reply(text, { reply_markup: kb }));
+      await showGuidesOsPrompt((text, kb) => ctx.reply(text, { reply_markup: kb }), deps);
       return;
     }
 
     if (resolvedAction === 'APPS') {
-      await showAppsOsPrompt((text, kb) => ctx.reply(text, { reply_markup: kb }));
+      await showAppsOsPrompt((text, kb) => ctx.reply(text, { reply_markup: kb }), deps);
       return;
     }
 

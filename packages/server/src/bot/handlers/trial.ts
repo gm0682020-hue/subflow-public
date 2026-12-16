@@ -9,18 +9,19 @@ async function executeTrialClaim(
   deps: AppServices,
   preferredProviderKey?: string,
 ): Promise<void> {
+  const cfg = deps.settingsService.getAll();
   await replyFn('⏳ در حال بررسی و ساخت اشتراک آزمایشی...');
   const res = await deps.trialService.claimFreeTrial(userId, preferredProviderKey);
   if (res.outcome === 'disabled') {
     const kb = new InlineKeyboard();
     addStyledInlineButton(kb, '⬅️ بازگشت', 'trial:menu');
-    await replyFn('در حال حاضر تست رایگان غیرفعال یا سرویس موقتاً در دسترس نیست.', kb);
+    await replyFn(cfg.bot_texts.trial_disabled || 'در حال حاضر تست رایگان غیرفعال یا سرویس موقتاً در دسترس نیست.', kb);
     return;
   }
   if (res.outcome === 'already_claimed') {
     const kb = new InlineKeyboard();
     addStyledInlineButton(kb, '⬅️ بازگشت', 'trial:menu');
-    await replyFn('شما قبلاً تست رایگان این سرویس را دریافت کرده‌اید.', kb);
+    await replyFn(cfg.bot_texts.trial_already_claimed || 'شما قبلاً تست رایگان این سرویس را دریافت کرده‌اید.', kb);
     return;
   }
   if (res.outcome === 'provision_failed') {
@@ -34,7 +35,7 @@ async function executeTrialClaim(
   await deps.notifierService.deliverSubscriptionToUser(
     userId,
     res.subscription,
-    '✅ تست رایگان شما با موفقیت فعال شد.',
+    cfg.bot_texts.trial_success || '✅ تست رایگان شما با موفقیت فعال شد.',
   );
 }
 
@@ -53,7 +54,7 @@ export async function handleTrialClaim(
   if (!cfg.trial_enabled) {
     const kb = new InlineKeyboard();
     addStyledInlineButton(kb, '⬅️ بازگشت', 'nav:home');
-    await replyFn('در حال حاضر تست رایگان غیرفعال است.', kb);
+    await replyFn(cfg.bot_texts.trial_disabled || 'در حال حاضر تست رایگان غیرفعال است.', kb);
     return;
   }
 
@@ -105,7 +106,7 @@ export async function handleTrialClaim(
     }
     addStyledInlineButton(kb, '⬅️ بازگشت', 'nav:home');
     await replyFn(
-      'برای دریافت تست رایگان، سرویس مورد نظر را انتخاب کنید:',
+      cfg.bot_texts.trial_intro || 'برای دریافت تست رایگان، سرویس مورد نظر را انتخاب کنید:',
       kb,
     );
     return;
@@ -139,7 +140,7 @@ export function registerTrialHandlers(bot: Bot, deps: AppServices): void {
 
   bot.callbackQuery(/^trial:claimed:(\d+)$/, async (ctx) => {
     await ctx.answerCallbackQuery({
-      text: 'شما قبلاً تست رایگان این سرویس را دریافت کرده‌اید.',
+      text: deps.settingsService.getAll().bot_texts.trial_already_claimed || 'شما قبلاً تست رایگان این سرویس را دریافت کرده‌اید.',
       show_alert: true,
     });
   });

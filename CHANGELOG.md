@@ -5,6 +5,15 @@
 All notable changes to SubFlow are documented in this file.
 This project follows [Semantic Versioning](https://semver.org/).
 
+## [1.2.1] - 2026-12-16
+
+### Added
+- **Full Editable Telegram Bot Texts & Enforced Toggles:** Exposed 28+ customer-facing Telegram bot strings in `bot_texts` (`shop_prompt`, `forced_join_*`, `payment_methods_disabled`, `trial_*`, `wallet_*`, `renew_*`, `subscriptions_empty`, `apps_prompt`, `guides_prompt`, `delivery_default_caption`, `receipt_*`, `reminder_*`, `banned_notice`), added category pills, live search filtering, and 1-click Reset-to-Default (`↺`) buttons in Settings, enforced `forced_join_enabled` with a recheck callback + 15s TTL cache, enforced `payment_card_to_card_enabled` and `payment_wallet_enabled`, and replaced hardcoded currency labels with `currency_label`.
+- **Enterprise Visuals, Custom Artwork & Unified Workflows:** Integrated bespoke brand emblem, overview hero banner, and panel cluster illustrations (`src/assets/*`) with stroke SVG icons (`Icon.tsx`), unified `UsersTab` row clicks into the 5-tab `UserCommandDrawer` (with Telegram Admin promote/demote), added Catalog net-profit margin column, live margin calculator + preset pills, custom builder sample quote, 1-click 30d preset plans, Select All/Clear/Reload panel options, and 3-step numbered Panel setup cards.
+
+### Fixed
+- **RTL/BiDi, Progress Bars & Non-Blocking Admin Loading:** Fixed `<SvgProgressBar />` `preserveAspectRatio="none"` edge-to-edge rendering, isolated `@username` / `#id` and traffic `UsagePair` (`X از Y گیگ`) from RTL BiDi reversal, fixed `byProvider` progress bar to track traffic utilization, consolidated `UsersTab` columns to prevent clipping, added non-blocking cached/timed `/api/admin/providers` loading, fixed mobile sidebar offscreen hiding + close button, and added `--manual` / `--force` support to `infra/scripts/apply-update.sh`.
+
 ## [1.2.0] - 2026-12-16
 
 ### Added

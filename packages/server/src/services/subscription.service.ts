@@ -6,7 +6,7 @@ import type { AppDatabase } from '../db/index.js';
 import { auditLogs, orders, products, subscriptions, users } from '../db/schema.js';
 import type { ProviderRegistry } from '../providers/registry.js';
 import type { ProviderLiveStatus } from '../providers/types.js';
-import type { SettingsService } from './settings.service.js';
+import { renderCheckoutTemplate, type SettingsService } from './settings.service.js';
 import { runWithMessageKind } from './user-message.service.js';
 
 export interface SubscriptionView {
@@ -33,6 +33,10 @@ interface CacheEntry {
 }
 
 const LIVE_CACHE_TTL_MS = 20_000;
+
+function escapeHtmlBasic(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
 
 export class SubscriptionService {
   private readonly liveCache = new Map<string, CacheEntry>();
@@ -376,10 +380,16 @@ export class SubscriptionService {
       if (sub.cachedExpiresAt && sub.cachedExpiresAt > now) {
         const remainingMs = sub.cachedExpiresAt - now;
         if (remainingMs <= h24 && !sub.expiry24hNotifiedAt) {
+          const tpl24h =
+            cfg?.bot_texts.reminder_expiry_24h ||
+            '⏳ یادآوری انقضای اشتراک\n\nکمتر از {hours} ساعت تا پایان اعتبار اشتراک {username} باقی مانده است. برای جلوگیری از قطع اتصال، از دکمه زیر تمدید کنید.';
           const ok = await this.sendUserReminderSafely(
             bot,
             sub.userId,
-            `⏳ <b>یادآوری انقضای اشتراک</b>\n\nکمتر از <b>${lowHours.toLocaleString('fa-IR')} ساعت</b> تا پایان اعتبار اشتراک <code>${sub.upstreamId}</code> باقی مانده است. برای جلوگیری از قطع اتصال، از دکمه زیر تمدید کنید.`,
+            renderCheckoutTemplate(escapeHtmlBasic(tpl24h), {
+              hours: `<b>${lowHours.toLocaleString('fa-IR')}</b>`,
+              username: `<code>${escapeHtmlBasic(sub.upstreamId)}</code>`,
+            }),
             kb,
           );
           if (ok) {
@@ -395,10 +405,15 @@ export class SubscriptionService {
               .run();
           }
         } else if (remainingMs > h24 && remainingMs <= h72 && !sub.expiry3dNotifiedAt) {
+          const tpl3d =
+            cfg?.bot_texts.reminder_expiry_3d ||
+            '⏳ یادآوری انقضای اشتراک\n\nکمتر از ۳ روز تا پایان اعتبار اشتراک {username} باقی مانده است.';
           const ok = await this.sendUserReminderSafely(
             bot,
             sub.userId,
-            `⏳ <b>یادآوری انقضای اشتراک</b>\n\nکمتر از <b>۳ روز</b> تا پایان اعتبار اشتراک <code>${sub.upstreamId}</code> باقی مانده است.`,
+            renderCheckoutTemplate(escapeHtmlBasic(tpl3d), {
+              username: `<code>${escapeHtmlBasic(sub.upstreamId)}</code>`,
+            }),
             kb,
           );
           if (ok) {
@@ -422,10 +437,16 @@ export class SubscriptionService {
         const threshold = Math.max(lowGbBytes, Math.floor((sub.cachedTotalBytes * lowPct) / 100));
         if (remainingBytes <= threshold) {
           const remGb = Math.max(0, Math.round((remainingBytes / (1024 * 1024 * 1024)) * 100) / 100);
+          const tplLow =
+            cfg?.bot_texts.reminder_low_traffic ||
+            '📉 هشدار کاهش حجم\n\nحجم باقی‌مانده اشتراک {username} به {remainingGb} گیگابایت رسیده است. در صورت نیاز می‌توانید هم‌اکنون تمدید کنید.';
           const ok = await this.sendUserReminderSafely(
             bot,
             sub.userId,
-            `📉 <b>هشدار کاهش حجم</b>\n\nحجم باقی‌مانده اشتراک <code>${sub.upstreamId}</code> به <b>${remGb} گیگابایت</b> رسیده است. در صورت نیاز می‌توانید هم‌اکنون تمدید کنید.`,
+            renderCheckoutTemplate(escapeHtmlBasic(tplLow), {
+              username: `<code>${escapeHtmlBasic(sub.upstreamId)}</code>`,
+              remainingGb: `<b>${remGb}</b>`,
+            }),
             kb,
           );
           if (ok) {
@@ -480,10 +501,13 @@ export class SubscriptionService {
           .text('🛒 مشاهده تعرفه‌ها و خرید', 'nav:buy')
           .row()
           .text('💬 پشتیبانی', 'nav:support');
+        const tplTrial =
+          cfg?.bot_texts.reminder_trial_expired ||
+          '✨ اشتراک تست شما به پایان رسید\n\nامیدواریم از کیفیت سرویس راضی بوده باشید. برای خرید اشتراک کامل با حجم و زمان دلخواه می‌توانید از دکمه زیر اقدام کنید یا با پشتیبانی در ارتباط باشید.';
         const ok = await this.sendUserReminderSafely(
           bot,
           sub.userId,
-          `✨ <b>اشتراک تست شما به پایان رسید</b>\n\nامیدواریم از کیفیت سرویس راضی بوده باشید. برای خرید اشتراک کامل با حجم و زمان دلخواه می‌توانید از دکمه زیر اقدام کنید یا با پشتیبانی در ارتباط باشید.`,
+          escapeHtmlBasic(tplTrial),
           trialKb,
         );
         if (ok) {

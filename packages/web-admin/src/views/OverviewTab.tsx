@@ -7,8 +7,11 @@ import {
   type ComprehensiveAnalytics,
   type SetupChecklistPayload,
 } from '../api/client.js';
+import brandEmblemImg from '../assets/brand-emblem.png';
+import overviewHeroImg from '../assets/overview-hero.webp';
 import { BarSeriesChart, LineAreaChart } from '../components/Charts.js';
 import { fmtNum, fmtPercent, fmtTime, UserLink } from '../components/Field.js';
+import { Icon } from '../components/Icon.js';
 
 export function OverviewTab(props: {
   uiCopy: AdminUiCopy;
@@ -33,10 +36,9 @@ export function OverviewTab(props: {
 
   const load = async (ex = excludeAdmins, win = windowKey) => {
     try {
-      const [mRes, aRes, pRes, rRes, cRes] = await Promise.all([
+      const [mRes, aRes, rRes, cRes] = await Promise.all([
         adminApi.getMetrics(ex),
         adminApi.getComprehensiveAnalytics(win, ex),
-        adminApi.getProviders().catch(() => null),
         adminApi.getReceipts('pending').catch(() => ({ receipts: [] })),
         adminApi.getSetupChecklist().catch(() => null),
       ]);
@@ -44,15 +46,18 @@ export function OverviewTab(props: {
       setFailedOrders(mRes.failedOrders ?? []);
       setFailedArchiveCount(mRes.failedArchiveCount ?? 0);
       setAnalytics(aRes.analytics);
-      if (pRes) {
-        const nextHealth: Record<string, { ok: boolean; latencyMs: number }> = {};
-        for (const [k, v] of Object.entries(pRes.health)) {
-          nextHealth[k] = { ok: v.ok, latencyMs: v.latencyMs };
-        }
-        setProviderHealth(nextHealth);
-      }
       setPendingReceipts((rRes.receipts ?? []).slice(0, 6));
       if (cRes) setChecklist(cRes.checklist);
+      void adminApi
+        .getProviders()
+        .then((pRes) => {
+          const nextHealth: Record<string, { ok: boolean; latencyMs: number }> = {};
+          for (const [k, v] of Object.entries(pRes.health)) {
+            nextHealth[k] = { ok: v.ok, latencyMs: v.latencyMs };
+          }
+          setProviderHealth(nextHealth);
+        })
+        .catch(() => {});
     } catch (err) {
       props.onStatus(err instanceof Error ? err.message : 'Failed to load dashboard', true);
     }
@@ -78,6 +83,47 @@ export function OverviewTab(props: {
 
   return (
     <div class="stack-md">
+      <section class="hero-banner">
+        <div class="hero-banner-content">
+          <div class="brand-title-row">
+            <img src={brandEmblemImg} alt="" class="hero-emblem-img" />
+            <div class="stack-xs">
+              <h2 class="hero-banner-title">{mCopy.overviewIntroTitle}</h2>
+              <p class="hero-banner-sub">{mCopy.overviewIntroText}</p>
+            </div>
+          </div>
+          <div class="row-wrap">
+            <button
+              type="button"
+              class="btn btn-sm btn-primary"
+              onClick={() => props.onNavigate?.('receipts')}
+            >
+              <Icon name="receipts" size="xs" />
+              <span>{props.uiCopy.tabs.receipts}</span>
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm"
+              onClick={() => props.onNavigate?.('catalog')}
+            >
+              <Icon name="catalog" size="xs" />
+              <span>{props.uiCopy.tabs.catalog}</span>
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm"
+              onClick={() => props.onNavigate?.('panels')}
+            >
+              <Icon name="panels" size="xs" />
+              <span>{props.uiCopy.tabs.panels}</span>
+            </button>
+          </div>
+        </div>
+        <div class="hero-banner-media">
+          <img src={overviewHeroImg} alt="" class="hero-banner-img" />
+        </div>
+      </section>
+
       {checklist && !checklist.isReady && (
         <div class="alert-banner row-between">
           <div class="stack-xs">
@@ -175,7 +221,10 @@ export function OverviewTab(props: {
       {metrics && (
         <div class="metrics-grid">
           <div class="kpi card-accent-top">
-            <span class="kpi-label">{mCopy.activeSubscriptions}</span>
+            <div class="kpi-head">
+              <span class="kpi-label">{mCopy.activeSubscriptions}</span>
+              <span class="kpi-icon"><Icon name="subscriptions" size="sm" /></span>
+            </div>
             <strong class="num">{fmtNum(metrics.activeSubscriptions, locale)}</strong>
             <div class="row-wrap muted num">
               <span class="badge badge-warn">
@@ -188,7 +237,10 @@ export function OverviewTab(props: {
           </div>
 
           <div class="kpi card-success-top">
-            <span class="kpi-label">{mCopy.totalRevenue}</span>
+            <div class="kpi-head">
+              <span class="kpi-label">{mCopy.totalRevenue}</span>
+              <span class="kpi-icon kpi-icon-success"><Icon name="wallet" size="sm" /></span>
+            </div>
             <strong class="num">{fmtNum(metrics.totalRevenueToman, locale)} {props.uiCopy.toman}</strong>
             <span class="kpi-sub num">
               {mCopy.last24hRevenue}: {fmtNum(metrics.revenueBreakdown?.todayRevenueToman ?? 0, locale)} {props.uiCopy.toman}
@@ -196,7 +248,12 @@ export function OverviewTab(props: {
           </div>
 
           <div class={`kpi ${(metrics.provisionalPendingCount ?? 0) > 0 ? 'card-warn-top' : ''}`}>
-            <span class="kpi-label">{mCopy.pendingReceipts}</span>
+            <div class="kpi-head">
+              <span class="kpi-label">{mCopy.pendingReceipts}</span>
+              <span class={`kpi-icon ${(metrics.provisionalPendingCount ?? 0) > 0 ? 'kpi-icon-warn' : 'kpi-icon-info'}`}>
+                <Icon name="receipts" size="sm" />
+              </span>
+            </div>
             <strong class="num">{fmtNum(metrics.pendingReceipts, locale)}</strong>
             <div class="row-wrap num">
               {(metrics.provisionalPendingCount ?? 0) > 0 && (
@@ -213,7 +270,10 @@ export function OverviewTab(props: {
           </div>
 
           <div class="kpi">
-            <span class="kpi-label">{mCopy.totalUsers}</span>
+            <div class="kpi-head">
+              <span class="kpi-label">{mCopy.totalUsers}</span>
+              <span class="kpi-icon kpi-icon-info"><Icon name="users" size="sm" /></span>
+            </div>
             <strong class="num">{fmtNum(metrics.totalUsers, locale)}</strong>
             <span class="kpi-sub num">
               {mCopy.payingUsers}: {fmtNum(metrics.payingUsersCount, locale)} ({fmtPercent(metrics.totalUsers > 0 ? (metrics.payingUsersCount / metrics.totalUsers) * 100 : 0, locale, 1)})

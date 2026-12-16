@@ -1,5 +1,6 @@
 import { InlineKeyboard, type Bot } from 'grammy';
 import { formatToman } from '../../services/notifier.service.js';
+import { getCurrencyLabel } from '../../services/settings.service.js';
 import { addStyledInlineButton } from '../keyboards/styled.js';
 import { safeEditMessageText } from '../safe-edit.js';
 import type { AppServices } from '../types.js';
@@ -17,22 +18,28 @@ export async function showWalletView(
   const balance = deps.walletService.getBalance(userId);
   const txs = deps.walletService.listTransactions(userId, 5, 0);
 
+  const cfg = deps.settingsService.getAll();
+  const currency = getCurrencyLabel(cfg);
   const lines = [
     `💳 <b>کیف پول</b>`,
-    `<b>موجودی فعلی:</b> ${formatToman(balance)} تومان`,
+    `<b>موجودی فعلی:</b> ${formatToman(balance)} ${escapeHtml(currency)}`,
   ];
 
   if (txs.length > 0) {
     lines.push('', '<b>تراکنش‌های اخیر:</b>');
     for (const tx of txs) {
       const sign = tx.amountToman >= 0 ? '+' : '';
-      lines.push(`• ${sign}${formatToman(tx.amountToman)} ت — ${escapeHtml(tx.note ?? tx.type)}`);
+      lines.push(`• ${sign}${formatToman(tx.amountToman)} ${escapeHtml(currency)} — ${escapeHtml(tx.note ?? tx.type)}`);
     }
+  } else {
+    lines.push('', escapeHtml(cfg.bot_texts.wallet_empty_transactions || 'هنوز تراکنشی ثبت نشده است.'));
   }
 
   const kb = new InlineKeyboard();
-  addStyledInlineButton(kb, '💳 شارژ کیف پول', 'wallet:topup', 'success');
-  kb.row();
+  if (cfg.payment_card_to_card_enabled !== false) {
+    addStyledInlineButton(kb, '💳 شارژ کیف پول', 'wallet:topup', 'success');
+    kb.row();
+  }
   addStyledInlineButton(kb, '⬅️ بازگشت', 'nav:home');
 
   await replyFn(lines.join('\n'), kb);
@@ -54,10 +61,21 @@ export function registerWalletHandlers(bot: Bot, deps: AppServices): void {
     await ctx.answerCallbackQuery();
     deps.userService.setBotState(ctx.from.id, null);
     const cfg = deps.settingsService.getAll();
+    if (cfg.payment_card_to_card_enabled === false) {
+      const kb = new InlineKeyboard();
+      addStyledInlineButton(kb, '⬅️ بازگشت', 'wallet:view');
+      await safeEditMessageText(
+        ctx,
+        cfg.bot_texts.payment_methods_disabled ||
+          '⛔ در حال حاضر شارژ کارت‌به‌کارت غیرفعال است. لطفاً با پشتیبانی تماس بگیرید.',
+        { reply_markup: kb },
+      );
+      return;
+    }
     const presets = cfg.wallet_topup_presets?.length
       ? cfg.wallet_topup_presets
       : [100_000, 200_000, 500_000, 1_000_000];
-    const currencyLabel = cfg.currency_label?.trim() || 'تومان';
+    const currencyLabel = getCurrencyLabel(cfg);
     const kb = new InlineKeyboard();
     presets.forEach((amt, idx) => {
       addStyledInlineButton(kb, `${formatToman(amt)} ${currencyLabel}`, `wallet:amt:${amt}`, 'primary');
@@ -68,7 +86,9 @@ export function registerWalletHandlers(bot: Bot, deps: AppServices): void {
     kb.row();
     addStyledInlineButton(kb, '⬅️ بازگشت', 'wallet:view');
 
-    await safeEditMessageText(ctx, 'مبلغ شارژ کیف پول را انتخاب کنید:', { reply_markup: kb });
+    await safeEditMessageText(ctx, cfg.bot_texts.wallet_topup_prompt || 'مبلغ شارژ کیف پول را انتخاب کنید:', {
+      reply_markup: kb,
+    });
   });
 
   bot.callbackQuery(/^wallet:amt:(\d+|custom)$/, async (ctx) => {
@@ -122,6 +142,18 @@ export async function promptTopupCardPayment(
   backCallback = 'wallet:topup',
 ): Promise<void> {
   const cfg = deps.settingsService.getAll();
+  const currency = getCurrencyLabel(cfg);
+  if (cfg.payment_card_to_card_enabled === false) {
+    deps.userService.setBotState(userId, null);
+    const kb = new InlineKeyboard();
+    addStyledInlineButton(kb, '⬅️ بازگشت', backCallback);
+    await sendFn(
+      cfg.bot_texts.payment_methods_disabled ||
+        '⛔ در حال حاضر شارژ کارت‌به‌کارت غیرفعال است. لطفاً با پشتیبانی تماس بگیرید.',
+      kb,
+    );
+    return;
+  }
   const card = deps.cardPoolService
     ? deps.cardPoolService.selectCardForTicket()
     : cfg.payment_card_number.trim()
@@ -153,14 +185,14 @@ export async function promptTopupCardPayment(
     ? [
         cfg.bot_texts.card_instructions,
         '',
-        `<b>مبلغ دقیق:</b> ${formatToman(amountToman)} تومان`,
+        `<b>مبلغ دقیق:</b> ${formatToman(amountToman)} ${escapeHtml(currency)}`,
         `<b>شماره کارت:</b> <code>${escapeHtml(card.cardNumber)}</code>`,
         `<b>به نام:</b> ${escapeHtml(card.cardHolder)}`,
         '',
         escapeHtml(cfg.bot_texts.card_submit_receipt_hint),
       ]
     : [
-        `<b>مبلغ شارژ:</b> ${formatToman(amountToman)} تومان`,
+        `<b>مبلغ شارژ:</b> ${formatToman(amountToman)} ${escapeHtml(currency)}`,
         '',
         '⚠️ در حال حاضر شماره کارت فعالی در سیستم ثبت نشده است.',
         'برای دریافت شماره کارت موقت با پشتیبانی هماهنگ کرده و سپس تصویر رسید را ارسال کنید.',

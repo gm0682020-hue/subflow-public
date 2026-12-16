@@ -1,4 +1,4 @@
-import { Bot } from 'grammy';
+import { Bot, InlineKeyboard } from 'grammy';
 import { Agent, fetch as undiciFetch, type Dispatcher } from 'undici';
 import { SlidingWindowCounter } from '../api/middleware/rate-limit.js';
 import { logger } from '../core/logging/logger.js';
@@ -132,16 +132,50 @@ export function bindBotHandlers(bot: Bot, deps: AppServices): void {
       if (ctx.chat?.type === 'private') {
         const existingUser = deps.userService.getById(fromId);
         if (existingUser?.isBanned === 1) {
+          const bannedMsg =
+            deps.settingsService.getAll().bot_texts.banned_notice ||
+            '⛔️ دسترسی شما به ربات توسط مدیریت مسدود شده است.';
           if (ctx.callbackQuery) {
-            await ctx
-              .answerCallbackQuery('دسترسی شما به ربات توسط مدیریت مسدود شده است.')
-              .catch(() => {});
+            await ctx.answerCallbackQuery(bannedMsg).catch(() => {});
           } else if (ctx.message) {
-            await ctx
-              .reply('⛔️ دسترسی شما به ربات توسط مدیریت مسدود شده است.')
-              .catch(() => {});
+            await ctx.reply(bannedMsg).catch(() => {});
           }
           return;
+        }
+
+        const cbData = ctx.callbackQuery?.data;
+        const msgText = ctx.message?.text?.trim() ?? '';
+        const skipForcedGate = cbData === 'forced_join:recheck' || msgText === '/cancel';
+        if (!skipForcedGate && (ctx.message || ctx.callbackQuery)) {
+          if (msgText.startsWith('/start')) {
+            const parts = msgText.split(/\s+/);
+            const startPayload = parts[1]?.trim() ?? '';
+            const ensured = deps.userService.upsertTelegramUser({
+              id: fromId,
+              username: ctx.from?.username ?? null,
+              firstName: ctx.from?.first_name ?? null,
+              lastName: ctx.from?.last_name ?? null,
+            });
+            if (startPayload) {
+              deps.userService.attributeReferral(ensured.id, startPayload);
+            }
+          }
+          const fj = await deps.channelService.checkForcedJoinMembership(fromId);
+          if (fj.required && !fj.isMember) {
+            const cfg = deps.settingsService.getAll();
+            const kb = new InlineKeyboard();
+            if (fj.inviteUrl) {
+              kb.url(cfg.bot_texts.forced_join_button || '📢 عضویت در کانال', fj.inviteUrl).row();
+            }
+            kb.text(cfg.bot_texts.forced_join_verify_button || '✅ عضو شدم / بررسی مجدد', 'forced_join:recheck');
+            const gateText = cfg.bot_texts.forced_join_prompt ||
+              '🔒 برای استفاده از خدمات ربات، لطفاً ابتدا در کانال رسمی ما عضو شوید و سپس دکمه بررسی را بزنید.';
+            if (ctx.callbackQuery) {
+              await ctx.answerCallbackQuery('ابتدا عضو کانال شوید.').catch(() => {});
+            }
+            await ctx.reply(gateText, { reply_markup: kb }).catch(() => {});
+            return;
+          }
         }
       }
       const userKey = `tg:${fromId}`;

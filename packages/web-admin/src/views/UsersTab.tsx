@@ -8,6 +8,7 @@ import {
   type TelegramAdminEntry,
 } from '../api/client.js';
 import { Field, fmtNum, fmtTime, normalizeDigitsInput, UserLink } from '../components/Field.js';
+import { Icon } from '../components/Icon.js';
 import { Modal } from '../components/Modal.js';
 
 export type UserFilterType =
@@ -234,29 +235,47 @@ export function UsersTab(props: {
 
       {props.userSummary && (
         <div class="kpi-strip">
-          <div class="card kpi">
-            <span class="muted">{uiCopy.metrics.totalUsers}</span>
-            <strong>{fmtNum(props.userSummary.totalUsers, loc)}</strong>
+          <div class="kpi card-accent-top">
+            <div class="kpi-head">
+              <span class="kpi-label">{uiCopy.metrics.totalUsers}</span>
+              <span class="kpi-icon"><Icon name="users" size="sm" /></span>
+            </div>
+            <strong class="num">{fmtNum(props.userSummary.totalUsers, loc)}</strong>
           </div>
-          <div class="card kpi">
-            <span class="muted">{uiCopy.users.filterActiveSubs}</span>
-            <strong>{fmtNum(props.userSummary.activeSubUsers, loc)}</strong>
+          <div class="kpi card-success-top">
+            <div class="kpi-head">
+              <span class="kpi-label">{uiCopy.users.filterActiveSubs}</span>
+              <span class="kpi-icon kpi-icon-success"><Icon name="subscriptions" size="sm" /></span>
+            </div>
+            <strong class="num">{fmtNum(props.userSummary.activeSubUsers, loc)}</strong>
           </div>
-          <div class="card kpi">
-            <span class="muted">{uiCopy.metrics.payingUsers}</span>
-            <strong>{fmtNum(props.userSummary.payingUsers, loc)}</strong>
+          <div class="kpi">
+            <div class="kpi-head">
+              <span class="kpi-label">{uiCopy.metrics.payingUsers}</span>
+              <span class="kpi-icon kpi-icon-info"><Icon name="orders" size="sm" /></span>
+            </div>
+            <strong class="num">{fmtNum(props.userSummary.payingUsers, loc)}</strong>
           </div>
-          <div class="card kpi">
-            <span class="muted">{uiCopy.users.filterBanned}</span>
-            <strong>{fmtNum(props.userSummary.bannedUsers, loc)}</strong>
+          <div class="kpi">
+            <div class="kpi-head">
+              <span class="kpi-label">{uiCopy.users.filterBanned}</span>
+              <span class="kpi-icon kpi-icon-danger"><Icon name="alert" size="sm" /></span>
+            </div>
+            <strong class="num">{fmtNum(props.userSummary.bannedUsers, loc)}</strong>
           </div>
-          <div class="card kpi">
-            <span class="muted">{uiCopy.users.filterBotBlocked}</span>
-            <strong>{fmtNum(props.userSummary.botBlockedUsers, loc)}</strong>
+          <div class="kpi">
+            <div class="kpi-head">
+              <span class="kpi-label">{uiCopy.users.filterBotBlocked}</span>
+              <span class="kpi-icon kpi-icon-warn"><Icon name="alert" size="sm" /></span>
+            </div>
+            <strong class="num">{fmtNum(props.userSummary.botBlockedUsers, loc)}</strong>
           </div>
-          <div class="card kpi">
-            <span class="muted">{uiCopy.metrics.walletLiability}</span>
-            <strong>{`${fmtNum(props.userSummary.totalWalletLiabilityToman, loc)} ${uiCopy.toman}`}</strong>
+          <div class="kpi card-accent-top">
+            <div class="kpi-head">
+              <span class="kpi-label">{uiCopy.metrics.walletLiability}</span>
+              <span class="kpi-icon kpi-icon-info"><Icon name="wallet" size="sm" /></span>
+            </div>
+            <strong class="num">{`${fmtNum(props.userSummary.totalWalletLiabilityToman, loc)} ${uiCopy.toman}`}</strong>
           </div>
         </div>
       )}
@@ -442,7 +461,6 @@ export function UsersTab(props: {
                 <th>{uiCopy.users.colWallet}</th>
                 <th>{uiCopy.users.colOrdersSpent}</th>
                 <th>{uiCopy.users.colSubsTrial}</th>
-                <th>{uiCopy.users.colTrust}</th>
                 <th>{uiCopy.users.colStatus}</th>
                 <th>{uiCopy.subscriptions.colActions}</th>
               </tr>
@@ -485,6 +503,9 @@ export function UsersTab(props: {
                   </td>
                   <td>
                     <div class="row-wrap">
+                      {u.isTelegramAdmin && <span class="badge badge-ok">{uiCopy.users.tgAdminBadge}</span>}
+                      {u.isBanned === 1 && <span class="badge badge-err">{uiCopy.users.ban}</span>}
+                      {u.botBlockedAt && <span class="badge badge-warn">{uiCopy.users.filterBotBlocked}</span>}
                       {u.instantDeliveryBlocked ? (
                         <span class="badge badge-err">{uiCopy.users.instantBlockedBadge}</span>
                       ) : (
@@ -495,13 +516,6 @@ export function UsersTab(props: {
                           {fmtNum(u.rejectedReceiptsCount ?? 0, loc)} {uiCopy.receipts.rejected}
                         </span>
                       )}
-                    </div>
-                  </td>
-                  <td>
-                    <div class="row-wrap">
-                      {u.isTelegramAdmin && <span class="badge badge-ok">{uiCopy.users.tgAdminBadge}</span>}
-                      {u.isBanned === 1 && <span class="badge badge-err">{uiCopy.users.ban}</span>}
-                      {u.botBlockedAt && <span class="badge badge-warn">{uiCopy.users.filterBotBlocked}</span>}
                     </div>
                   </td>
                   <td>
@@ -527,7 +541,7 @@ export function UsersTab(props: {
               ))}
               {props.usersList.length === 0 && (
                 <tr>
-                  <td colSpan={8}>
+                  <td colSpan={7}>
                     <div class="empty-box">{uiCopy.users.emptyList}</div>
                   </td>
                 </tr>

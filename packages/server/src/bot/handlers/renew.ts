@@ -9,6 +9,7 @@ import { safeEditMessageText } from '../safe-edit.js';
 import type { AppServices } from '../types.js';
 import {
   buildWalletConfirmMessageText,
+  getCurrencyLabel,
   renderCheckoutTemplate,
   resolvePrePurchaseNotice,
   shouldConfirmWalletCheckout,
@@ -34,7 +35,10 @@ export async function showRenewSubscriptions(
     (s) => !s.isTrial,
   );
   if (subs.length === 0) {
-    await replyFn('اشتراک قابل تمدیدی ندارید. ابتدا از بخش «خرید اشتراک» اقدام کنید.');
+    await replyFn(
+      cfg.bot_texts.renew_empty_subscriptions ||
+        'اشتراک قابل تمدیدی ندارید. ابتدا از بخش «خرید اشتراک» اقدام کنید.',
+    );
     return;
   }
 
@@ -43,7 +47,7 @@ export async function showRenewSubscriptions(
     addStyledInlineButton(kb, `${s.label} (${s.upstreamId})`, `renew:sub:${s.id}`, 'primary');
     kb.row();
   }
-  await replyFn('اشتراکی که می‌خواهید تمدید کنید را انتخاب نمایید:', kb);
+  await replyFn(cfg.bot_texts.renew_select_subscription || 'اشتراکی که می‌خواهید تمدید کنید را انتخاب نمایید:', kb);
 }
 
 async function renderRenewOptions(
@@ -99,10 +103,11 @@ async function finalizeBotWalletRenew(
   deps: AppServices,
 ): Promise<void> {
   if (res.outcome === 'completed') {
+    const cfg = deps.settingsService.getAll();
     await deps.notifierService.deliverSubscriptionToUser(
       userId,
       res.subscription,
-      '✅ اشتراک شما با موفقیت تمدید شد.',
+      cfg.bot_texts.renew_success || '✅ اشتراک شما با موفقیت تمدید شد.',
       res.order.id,
     );
     return;
@@ -216,12 +221,15 @@ export function registerRenewHandlers(bot: Bot, deps: AppServices): void {
     }
 
     const cfg = deps.settingsService.getAll();
+    const currency = getCurrencyLabel(cfg);
+    const walletEnabled = cfg.payment_wallet_enabled !== false;
+    const cardEnabled = cfg.payment_card_to_card_enabled !== false;
     const prod = deps.catalogService.getProductById(variant.productId);
     const preNotice = resolvePrePurchaseNotice(cfg, { product: prod, providerKey: variant.providerKey });
     const footer = cfg.bot_texts.checkout_summary_footer?.trim();
     const balance = deps.walletService.getBalance(ctx.from.id);
     const kb = new InlineKeyboard();
-    if (balance >= variant.priceToman) {
+    if (walletEnabled && balance >= variant.priceToman) {
       addStyledInlineButton(
         kb,
         'تمدید با کیف پول (آنی)',
@@ -229,32 +237,37 @@ export function registerRenewHandlers(bot: Bot, deps: AppServices): void {
         'success',
       );
       kb.row();
-    } else {
+    } else if (cardEnabled && balance < variant.priceToman) {
       const shortfall = calculateShortfallTopupToman(variant.priceToman, balance);
       if (shortfall > 0) {
         addStyledInlineButton(
           kb,
-          `شارژ کسری کیف پول (${formatToman(shortfall)} ت)`,
+          `شارژ کسری کیف پول (${formatToman(shortfall)} ${currency})`,
           `wallet:shortfall:${shortfall}`,
           'primary',
         );
         kb.row();
       }
     }
-    addStyledInlineButton(
-      kb,
-      'تمدید کارت به کارت',
-      `renew:pay:card:${sub.id}:${variant.id}:${variant.priceToman}:${ack}`,
-      'primary',
-    );
+    if (cardEnabled) {
+      addStyledInlineButton(
+        kb,
+        'تمدید کارت به کارت',
+        `renew:pay:card:${sub.id}:${variant.id}:${variant.priceToman}:${ack}`,
+        'primary',
+      );
+    }
 
     const text = [
       `<b>تمدید اشتراک:</b> ${escapeHtml(sub.label)}`,
       `<b>تعرفه:</b> ${escapeHtml(variant.productName)} — ${escapeHtml(variant.name)}`,
-      `<b>مبلغ:</b> ${formatToman(variant.priceToman)} تومان`,
-      `<b>موجودی کیف پول:</b> ${formatToman(balance)} تومان`,
+      `<b>مبلغ:</b> ${formatToman(variant.priceToman)} ${escapeHtml(currency)}`,
+      `<b>موجودی کیف پول:</b> ${formatToman(balance)} ${escapeHtml(currency)}`,
       ...(preNotice ? ['', `📌 <b>نکات پیش از پرداخت:</b>`, escapeHtml(preNotice)] : []),
       ...(footer ? ['', escapeHtml(footer)] : []),
+      ...(!walletEnabled && !cardEnabled
+        ? ['', escapeHtml(cfg.bot_texts.payment_methods_disabled || '⛔ روش پرداخت فعالی تنظیم نشده است.')]
+        : []),
     ].join('\n');
 
     await safeEditMessageText(ctx, text, { parse_mode: 'HTML', reply_markup: kb });
@@ -315,6 +328,13 @@ export function registerRenewHandlers(bot: Bot, deps: AppServices): void {
     const ack = ctx.match[4] === '1';
 
     const cfg = deps.settingsService.getAll();
+    if (cfg.payment_wallet_enabled === false) {
+      await ctx.answerCallbackQuery({
+        text: cfg.bot_texts.payment_methods_disabled || 'پرداخت با کیف پول موقتاً غیرفعال است.',
+        show_alert: true,
+      });
+      return;
+    }
     const sub = deps.subscriptionService.getByIdForUser(subId, userId);
     const variant = deps.catalogService.getVariantById(variantId);
     const prod = variant ? deps.catalogService.getProductById(variant.productId) : null;
@@ -396,6 +416,13 @@ export function registerRenewHandlers(bot: Bot, deps: AppServices): void {
         return;
       }
       const cfg = deps.settingsService.getAll();
+      if (cfg.payment_card_to_card_enabled === false) {
+        await ctx.editMessageText(
+          cfg.bot_texts.payment_methods_disabled || 'پرداخت کارت‌به‌کارت موقتاً غیرفعال است.',
+        );
+        return;
+      }
+      const currency = getCurrencyLabel(cfg);
       const prod = deps.catalogService.getProductById(quote.productId);
       const preNotice = resolvePrePurchaseNotice(cfg, {
         product: prod,
@@ -423,7 +450,7 @@ export function registerRenewHandlers(bot: Bot, deps: AppServices): void {
         ...(preNotice ? [`📌 <b>نکات پیش از پرداخت:</b>`, escapeHtml(preNotice), ''] : []),
         escapeHtml(cfg.bot_texts.card_instructions),
         '',
-        `<b>مبلغ دقیق:</b> ${formatToman(quote.amountToman)} تومان`,
+        `<b>مبلغ دقیق:</b> ${formatToman(quote.amountToman)} ${escapeHtml(currency)}`,
         `<b>شماره کارت:</b> <code>${escapeHtml(cardNumber)}</code>`,
         `<b>به نام:</b> ${escapeHtml(cardHolder)}`,
         '',
@@ -497,6 +524,13 @@ export function registerRenewHandlers(bot: Bot, deps: AppServices): void {
 
     if (mode === 'wallet') {
       const cfg = deps.settingsService.getAll();
+      if (cfg.payment_wallet_enabled === false) {
+        await ctx.answerCallbackQuery({
+          text: cfg.bot_texts.payment_methods_disabled || 'پرداخت با کیف پول موقتاً غیرفعال است.',
+          show_alert: true,
+        });
+        return;
+      }
       const sub = deps.subscriptionService.getByIdForUser(subId, userId);
       const prod = deps.catalogService.getProductById(productId);
       const preNotice = resolvePrePurchaseNotice(cfg, {
@@ -563,6 +597,13 @@ export function registerRenewHandlers(bot: Bot, deps: AppServices): void {
         return;
       }
       const cfg = deps.settingsService.getAll();
+      if (cfg.payment_card_to_card_enabled === false) {
+        await ctx.editMessageText(
+          cfg.bot_texts.payment_methods_disabled || 'پرداخت کارت‌به‌کارت موقتاً غیرفعال است.',
+        );
+        return;
+      }
+      const currency = getCurrencyLabel(cfg);
       const prod = deps.catalogService.getProductById(productId);
       const preNotice = resolvePrePurchaseNotice(cfg, {
         product: prod,
@@ -588,7 +629,7 @@ export function registerRenewHandlers(bot: Bot, deps: AppServices): void {
         ...(preNotice ? [`📌 <b>نکات پیش از پرداخت:</b>`, escapeHtml(preNotice), ''] : []),
         escapeHtml(cfg.bot_texts.card_instructions),
         '',
-        `<b>مبلغ دقیق:</b> ${formatToman(quote.amountToman)} تومان`,
+        `<b>مبلغ دقیق:</b> ${formatToman(quote.amountToman)} ${escapeHtml(currency)}`,
         `<b>شماره کارت:</b> <code>${escapeHtml(cardNumber)}</code>`,
         `<b>به نام:</b> ${escapeHtml(cardHolder)}`,
         '',

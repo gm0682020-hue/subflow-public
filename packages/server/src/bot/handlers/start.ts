@@ -2,7 +2,12 @@ import crypto from 'node:crypto';
 import { InlineKeyboard, type Bot, type Context } from 'grammy';
 import { AppError } from '../../core/domain/errors.js';
 import { formatToman } from '../../services/notifier.service.js';
-import { resolveBotMenuLabels, type BotMenuLabelsMap } from '../../services/settings.service.js';
+import {
+  getCurrencyLabel,
+  renderCheckoutTemplate,
+  resolveBotMenuLabels,
+  type BotMenuLabelsMap,
+} from '../../services/settings.service.js';
 import {
   ADMIN_MENU_LABEL,
   MENU_LABELS,
@@ -26,16 +31,62 @@ export function registerStartHandler(bot: Bot, deps: AppServices): void {
     });
 
     if (user.isBanned === 1) {
-      await ctx.reply('حساب کاربری شما مسدود شده است.');
+      await ctx.reply(deps.settingsService.getAll().bot_texts.banned_notice || 'حساب کاربری شما مسدود شده است.');
       return;
     }
 
-    const startPayload = typeof ctx.match === 'string' ? ctx.match.trim() : '';
-    if (startPayload) {
-      deps.userService.attributeReferral(user.id, startPayload);
-    }
+    const sendWelcomeForUser = async () => {
+      const startPayload = typeof ctx.match === 'string' ? ctx.match.trim() : '';
+      if (startPayload) {
+        deps.userService.attributeReferral(user.id, startPayload);
+      }
 
-    deps.userService.setBotState(user.id, null);
+      deps.userService.setBotState(user.id, null);
+      const settings = deps.settingsService.getAll();
+      const isAdmin = Boolean(resolveTelegramAdminActor(ctx.from, deps));
+      const menuLabels = resolveBotMenuLabels(settings.bot_texts);
+      const shopLabel =
+        settings.bot_texts.shop_button_label?.trim() ||
+        settings.brand_name?.trim() ||
+        'فروشگاه SubFlow';
+
+      await ctx.reply(settings.bot_texts.welcome, {
+        reply_markup: buildMainMenuKeyboard(settings.bot_button_emoji_ids, isAdmin, menuLabels, {
+          trialEnabled: settings.trial_enabled,
+          referralEnabled: settings.referral_enabled,
+        }),
+      });
+
+      await ctx.reply(
+        settings.bot_texts.shop_prompt ||
+          'برای دسترسی سریع به نسخه وب‌اپلیکیشن فروشگاه روی دکمه زیر بزنید:',
+        {
+          reply_markup: {
+            inline_keyboard: [[{ text: shopLabel, web_app: { url: deps.miniappUrl } }]],
+          },
+        },
+      );
+    };
+
+    await sendWelcomeForUser();
+  });
+
+  bot.callbackQuery('forced_join:recheck', async (ctx) => {
+    const fj = await deps.channelService.checkForcedJoinMembership(ctx.from.id, { forceRefresh: true });
+    if (fj.required && !fj.isMember) {
+      await ctx.answerCallbackQuery({
+        text: 'عضویت شما هنوز در کانال تایید نشده است. ابتدا عضو شوید.',
+        show_alert: true,
+      });
+      return;
+    }
+    await ctx.answerCallbackQuery('✅ عضویت شما تایید شد.');
+    deps.userService.upsertTelegramUser({
+      id: ctx.from.id,
+      username: ctx.from.username ?? null,
+      firstName: ctx.from.first_name ?? null,
+      lastName: ctx.from.last_name ?? null,
+    });
     const settings = deps.settingsService.getAll();
     const isAdmin = Boolean(resolveTelegramAdminActor(ctx.from, deps));
     const menuLabels = resolveBotMenuLabels(settings.bot_texts);
@@ -43,21 +94,26 @@ export function registerStartHandler(bot: Bot, deps: AppServices): void {
       settings.bot_texts.shop_button_label?.trim() ||
       settings.brand_name?.trim() ||
       'فروشگاه SubFlow';
-
+    try {
+      await ctx.deleteMessage();
+    } catch {
+      // Ignore if message cannot be deleted
+    }
     await ctx.reply(settings.bot_texts.welcome, {
       reply_markup: buildMainMenuKeyboard(settings.bot_button_emoji_ids, isAdmin, menuLabels, {
         trialEnabled: settings.trial_enabled,
         referralEnabled: settings.referral_enabled,
       }),
     });
-
-    await ctx.reply('برای دسترسی سریع به نسخه وب‌اپلیکیشن فروشگاه روی دکمه زیر بزنید:', {
-      reply_markup: {
-        inline_keyboard: [
-          [{ text: shopLabel, web_app: { url: deps.miniappUrl } }],
-        ],
+    await ctx.reply(
+      settings.bot_texts.shop_prompt ||
+        'برای دسترسی سریع به نسخه وب‌اپلیکیشن فروشگاه روی دکمه زیر بزنید:',
+      {
+        reply_markup: {
+          inline_keyboard: [[{ text: shopLabel, web_app: { url: deps.miniappUrl } }]],
+        },
       },
-    });
+    );
   });
 
   bot.callbackQuery('nav:home', async (ctx) => {
@@ -193,9 +249,19 @@ export async function processReceiptPhotoSubmission(
       });
       deps.userService.setBotState(ctx.from.id, null);
       const instantTopup = deps.instantDeliveryService?.tryProvisionTopupImmediately(receipt.id);
+      const curCfg = deps.settingsService.getAll();
+      const currency = getCurrencyLabel(curCfg);
       const summary = instantTopup?.credited
-        ? `⚡ رسید شارژ کیف پول به مبلغ ${formatToman(state.amountToman)} تومان ثبت و اعتبار موقت در کیف پول شما اعمال شد (شماره رسید: #${receipt.id}).\nرسید شما در صف بررسی نهایی ادمین است.`
-        : `✅ رسید شارژ کیف پول به مبلغ ${formatToman(state.amountToman)} تومان ثبت شد (شماره رسید: #${receipt.id}).\nپس از بررسی ادمین به موجودی شما اضافه می‌شود.`;
+        ? renderCheckoutTemplate(
+            curCfg.bot_texts.receipt_instant_topup_submitted ||
+              '⚡ رسید شارژ کیف پول به مبلغ {amount} {currency} ثبت و اعتبار موقت در کیف پول شما اعمال شد (شماره رسید: #{receiptId}).\nرسید شما در صف بررسی نهایی ادمین است.',
+            { amount: formatToman(state.amountToman), currency, receiptId: receipt.id },
+          )
+        : renderCheckoutTemplate(
+            curCfg.bot_texts.receipt_pending_topup_submitted ||
+              '✅ رسید شارژ کیف پول به مبلغ {amount} {currency} ثبت شد (شماره رسید: #{receiptId}).\nپس از بررسی ادمین به موجودی شما اضافه می‌شود.',
+            { amount: formatToman(state.amountToman), currency, receiptId: receipt.id },
+          );
       try {
         await ctx.replyWithPhoto(fileId, { caption: summary });
       } catch {
@@ -231,9 +297,18 @@ export async function processReceiptPhotoSubmission(
       receiptId: receipt.id,
       notifyUser: true,
     });
+    const curCfg = deps.settingsService.getAll();
     const summary = instantRes?.provisioned
-      ? `⚡ رسید سفارش #${order.id} ثبت شد (شماره رسید: #${receipt.id}) و تحویل آنی موقت انجام شد.\nرسید در صف بررسی ادمین قرار گرفت.`
-      : `✅ رسید سفارش #${order.id} ثبت شد (شماره رسید: #${receipt.id}).\nپس از تایید ادمین، اشتراک به صورت خودکار فعال و ارسال می‌شود.`;
+      ? renderCheckoutTemplate(
+          curCfg.bot_texts.receipt_instant_order_submitted ||
+            '⚡ رسید سفارش #{orderId} ثبت شد (شماره رسید: #{receiptId}) و تحویل آنی موقت انجام شد.\nرسید در صف بررسی ادمین قرار گرفت.',
+          { orderId: order.id, receiptId: receipt.id },
+        )
+      : renderCheckoutTemplate(
+          curCfg.bot_texts.receipt_pending_submitted ||
+            '✅ رسید سفارش #{orderId} ثبت شد (شماره رسید: #{receiptId}).\nپس از تایید ادمین، اشتراک به صورت خودکار فعال و ارسال می‌شود.',
+          { orderId: order.id, receiptId: receipt.id },
+        );
     try {
       await ctx.replyWithPhoto(fileId, { caption: summary });
     } catch {

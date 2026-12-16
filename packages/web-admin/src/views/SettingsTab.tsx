@@ -11,9 +11,11 @@ import {
   type SystemUpdateStatus,
   type TelegramAdminEntry,
 } from '../api/client.js';
+import brandEmblemImg from '../assets/brand-emblem.png';
 import { SvgProgressBar } from '../components/Charts.js';
 import { Field, fmtNum } from '../components/Field.js';
 import { HelpTip } from '../components/HelpTip.js';
+import { Icon } from '../components/Icon.js';
 import { PanelApiWorkspace } from '../components/PanelApiWorkspace.js';
 
 type OsKey = 'android' | 'ios' | 'windows' | 'macos' | 'linux';
@@ -90,6 +92,7 @@ export function SettingsTab(props: {
   }, [props.initialSubtab]);
   const [savedSnapshot, setSavedSnapshot] = useState<string>(() => JSON.stringify(settingsObj));
   const [textQuery, setTextQuery] = useState('');
+  const [textCategory, setTextCategory] = useState<'all' | 'general' | 'checkout' | 'walletReceipts' | 'renewTrial' | 'menus'>('all');
   const [selectedOs, setSelectedOs] = useState<OsKey>('android');
   const [newFaqQuestion, setNewFaqQuestion] = useState('');
   const [newFaqAnswer, setNewFaqAnswer] = useState('');
@@ -333,7 +336,7 @@ export function SettingsTab(props: {
                 <div class="row-between">
                   <strong>{uiCopy.settings.checklistTitle}</strong>
                   <span class={`badge ${cl.isReady ? 'badge-ok' : 'badge-warn'}`}>
-                    {`${fmtNum(cl.completedCount, loc)} / ${fmtNum(cl.totalCount, loc)}`}
+                    <bdi dir="ltr">{`${fmtNum(cl.completedCount, loc)} / ${fmtNum(cl.totalCount, loc)}`}</bdi>
                   </span>
                 </div>
                 <SvgProgressBar percent={pct} />
@@ -394,7 +397,10 @@ export function SettingsTab(props: {
           })()}
 
           <div class="card stack-sm">
-            <strong>{uiCopy.settings.brandSectionTitle}</strong>
+            <div class="brand-title-row">
+              <img src={brandEmblemImg} alt="" class="hero-emblem-img" />
+              <strong>{uiCopy.settings.brandSectionTitle}</strong>
+            </div>
             <div class="metrics-grid">
               <Field label={uiCopy.settings.brandNameLabel}>
                 <input
@@ -2238,11 +2244,30 @@ export function SettingsTab(props: {
               onInput={(e) => setTextQuery((e.target as HTMLInputElement).value)}
             />
           </div>
+          {uiCopy.settings.botTextsCategories && (
+            <div class="subtabs">
+              {(['all', 'general', 'checkout', 'walletReceipts', 'renewTrial', 'menus'] as const).map((catKey) => (
+                <button
+                  key={catKey}
+                  type="button"
+                  class={`subtab-pill ${textCategory === catKey ? 'subtab-pill-active' : ''}`}
+                  onClick={() => setTextCategory(catKey)}
+                >
+                  {uiCopy.settings.botTextsCategories?.[catKey] ?? catKey}
+                </button>
+              ))}
+            </div>
+          )}
           {(() => {
             const bt = (settingsObj.bot_texts as Record<string, string>) ?? {};
             const updateBt = (k: string, v: string) =>
               props.onChangeSettings({ ...settingsObj, bot_texts: { ...bt, [k]: v } });
-            const matchText = (label: string, val?: string) => {
+            const matchText = (
+              label: string,
+              val?: string,
+              cat: 'general' | 'checkout' | 'walletReceipts' | 'renewTrial' | 'menus' = 'general',
+            ) => {
+              if (textCategory !== 'all' && textCategory !== cat) return false;
               const q = textQuery.trim().toLowerCase();
               if (!q) return true;
               return label.toLowerCase().includes(q) || (val ?? '').toLowerCase().includes(q);
@@ -2250,6 +2275,7 @@ export function SettingsTab(props: {
             return (
               <>
                 <div class="texts-grid">
+                  {matchText(uiCopy.settings.welcomeText, bt.welcome, 'general') && (
                   <Field label={uiCopy.settings.welcomeText} tip={uiCopy.settings.botTextExamples.welcome}>
                     <textarea
                       class="textarea"
@@ -2260,6 +2286,8 @@ export function SettingsTab(props: {
                     />
                     <span class="muted">{uiCopy.settings.botTextExamples.welcome}</span>
                   </Field>
+                  )}
+                  {matchText(uiCopy.settings.cardText, bt.card_instructions, 'walletReceipts') && (
                   <Field label={uiCopy.settings.cardText} tip={uiCopy.settings.botTextExamples.card}>
                     <textarea
                       class="textarea"
@@ -2272,6 +2300,8 @@ export function SettingsTab(props: {
                     />
                     <span class="muted">{uiCopy.settings.botTextExamples.card}</span>
                   </Field>
+                  )}
+                  {matchText(uiCopy.settings.cardReceiptHintText, bt.card_submit_receipt_hint, 'walletReceipts') && (
                   <Field
                     label={uiCopy.settings.cardReceiptHintText}
                     tip={uiCopy.settings.botTextExamples.cardReceiptHint}
@@ -2286,6 +2316,8 @@ export function SettingsTab(props: {
                     />
                     <span class="muted">{uiCopy.settings.botTextExamples.cardReceiptHint}</span>
                   </Field>
+                  )}
+                  {matchText(uiCopy.settings.buyServiceTitleText, bt.buy_choose_service_title, 'checkout') && (
                   <Field
                     label={uiCopy.settings.buyServiceTitleText}
                     tip={uiCopy.settings.botTextExamples.buyServiceTitle}
@@ -2300,6 +2332,8 @@ export function SettingsTab(props: {
                     />
                     <span class="muted">{uiCopy.settings.botTextExamples.buyServiceTitle}</span>
                   </Field>
+                  )}
+                  {matchText(uiCopy.settings.buyServiceIntroText, bt.buy_choose_service_intro, 'checkout') && (
                   <Field
                     label={uiCopy.settings.buyServiceIntroText}
                     tip={uiCopy.settings.botTextExamples.buyServiceIntro}
@@ -2315,6 +2349,8 @@ export function SettingsTab(props: {
                     />
                     <span class="muted">{uiCopy.settings.botTextExamples.buyServiceIntro}</span>
                   </Field>
+                  )}
+                  {matchText(uiCopy.settings.checkoutFooterText, bt.checkout_summary_footer, 'checkout') && (
                   <Field
                     label={uiCopy.settings.checkoutFooterText}
                     tip={uiCopy.settings.botTextExamples.checkoutFooter}
@@ -2330,6 +2366,8 @@ export function SettingsTab(props: {
                     />
                     <span class="muted">{uiCopy.settings.botTextExamples.checkoutFooter}</span>
                   </Field>
+                  )}
+                  {matchText(uiCopy.settings.walletConfirmPromptText, bt.wallet_confirm_prompt, 'checkout') && (
                   <Field
                     label={uiCopy.settings.walletConfirmPromptText}
                     tip={uiCopy.settings.botTextExamples.walletConfirmPrompt}
@@ -2345,6 +2383,8 @@ export function SettingsTab(props: {
                     />
                     <span class="muted">{uiCopy.settings.botTextExamples.walletConfirmPrompt}</span>
                   </Field>
+                  )}
+                  {matchText(uiCopy.settings.walletConfirmButtonText, bt.wallet_confirm_button, 'checkout') && (
                   <Field
                     label={uiCopy.settings.walletConfirmButtonText}
                     tip={uiCopy.settings.botTextExamples.walletConfirmButton}
@@ -2358,6 +2398,8 @@ export function SettingsTab(props: {
                       }
                     />
                   </Field>
+                  )}
+                  {matchText(uiCopy.settings.walletCancelButtonText, bt.wallet_cancel_button, 'checkout') && (
                   <Field
                     label={uiCopy.settings.walletCancelButtonText}
                     tip={uiCopy.settings.botTextExamples.walletCancelButton}
@@ -2371,6 +2413,8 @@ export function SettingsTab(props: {
                       }
                     />
                   </Field>
+                  )}
+                  {matchText(uiCopy.settings.orderProcessingText, bt.order_processing_message, 'checkout') && (
                   <Field
                     label={uiCopy.settings.orderProcessingText}
                     tip={uiCopy.settings.botTextExamples.orderProcessing}
@@ -2384,6 +2428,8 @@ export function SettingsTab(props: {
                       }
                     />
                   </Field>
+                  )}
+                  {matchText(uiCopy.settings.deliveryMultiplierNoteText, bt.delivery_multiplier_note, 'checkout') && (
                   <Field
                     label={uiCopy.settings.deliveryMultiplierNoteText}
                     tip={uiCopy.settings.botTextExamples.deliveryMultiplierNote}
@@ -2399,6 +2445,8 @@ export function SettingsTab(props: {
                     />
                     <span class="muted">{uiCopy.settings.botTextExamples.deliveryMultiplierNote}</span>
                   </Field>
+                  )}
+                  {matchText(uiCopy.settings.supportText, bt.support_message, 'general') && (
                   <Field label={uiCopy.settings.supportText} tip={uiCopy.settings.botTextExamples.support}>
                     <textarea
                       class="textarea"
@@ -2411,6 +2459,8 @@ export function SettingsTab(props: {
                     />
                     <span class="muted">{uiCopy.settings.botTextExamples.support}</span>
                   </Field>
+                  )}
+                  {matchText(uiCopy.settings.faqIntroText, bt.faq_intro, 'general') && (
                   <Field label={uiCopy.settings.faqIntroText} tip={uiCopy.settings.botTextExamples.faqIntro}>
                     <textarea
                       class="textarea"
@@ -2421,6 +2471,8 @@ export function SettingsTab(props: {
                     />
                     <span class="muted">{uiCopy.settings.botTextExamples.faqIntro}</span>
                   </Field>
+                  )}
+                  {matchText(uiCopy.settings.replacementWarningText, bt.replacement_renewal_warning, 'renewTrial') && (
                   <Field
                     label={uiCopy.settings.replacementWarningText}
                     tip={uiCopy.settings.botTextExamples.replacement}
@@ -2439,7 +2491,8 @@ export function SettingsTab(props: {
                     />
                     <span class="muted">{uiCopy.settings.botTextExamples.replacement}</span>
                   </Field>
-                  {matchText(uiCopy.settings.instantDeliveryNoticeLabel, bt.instant_delivery_notice) && (
+                  )}
+                  {matchText(uiCopy.settings.instantDeliveryNoticeLabel, bt.instant_delivery_notice, 'walletReceipts') && (
                     <Field label={uiCopy.settings.instantDeliveryNoticeLabel}>
                       <textarea
                         class="textarea"
@@ -2451,7 +2504,7 @@ export function SettingsTab(props: {
                       />
                     </Field>
                   )}
-                  {matchText(uiCopy.settings.receiptSoftRejectedNoticeLabel, bt.receipt_soft_rejected_notice) && (
+                  {matchText(uiCopy.settings.receiptSoftRejectedNoticeLabel, bt.receipt_soft_rejected_notice, 'walletReceipts') && (
                     <Field label={uiCopy.settings.receiptSoftRejectedNoticeLabel}>
                       <textarea
                         class="textarea"
@@ -2463,6 +2516,43 @@ export function SettingsTab(props: {
                       />
                     </Field>
                   )}
+                  {(uiCopy.settings.extraBotTexts ?? [])
+                    .filter((item) => matchText(item.label, bt[item.key], item.category))
+                    .map((item) => (
+                      <div key={item.key} class="text-card-item">
+                        <div class="field-label-row">
+                          <span class="field-label">{item.label}</span>
+                          <button
+                            type="button"
+                            class="btn btn-sm"
+                            title={uiCopy.settings.textsResetDefaultBtn}
+                            onClick={() => updateBt(item.key, item.example)}
+                          >
+                            <Icon name="rotate-ccw" size="xs" />
+                          </button>
+                        </div>
+                        {(item.rows ?? 1) > 1 ? (
+                          <textarea
+                            class="textarea"
+                            rows={item.rows}
+                            placeholder={item.example}
+                            value={bt[item.key] ?? ''}
+                            onInput={(e) =>
+                              updateBt(item.key, (e.target as HTMLTextAreaElement).value)
+                            }
+                          />
+                        ) : (
+                          <input
+                            class="input"
+                            placeholder={item.example}
+                            value={bt[item.key] ?? ''}
+                            onInput={(e) =>
+                              updateBt(item.key, (e.target as HTMLInputElement).value)
+                            }
+                          />
+                        )}
+                      </div>
+                    ))}
                 </div>
                 <div class="card stack-sm">
                   <Field label={uiCopy.settings.walletConfirmModeLabel}>
@@ -2556,19 +2646,25 @@ export function SettingsTab(props: {
                     </div>
                   </div>
                 )}
-                <strong>{uiCopy.settings.botMenuLabelsTitle}</strong>
-                <div class="grid">
-                  {uiCopy.settings.botMenuItems.map((item) => (
-                    <Field key={item.key} label={item.label} tip={item.example}>
-                      <input
-                        class="input"
-                        placeholder={item.example}
-                        value={bt[item.key] ?? ''}
-                        onInput={(e) => updateBt(item.key, (e.target as HTMLInputElement).value)}
-                      />
-                    </Field>
-                  ))}
-                </div>
+                {(textCategory === 'all' || textCategory === 'menus') && (
+                  <>
+                    <strong>{uiCopy.settings.botMenuLabelsTitle}</strong>
+                    <div class="grid">
+                      {uiCopy.settings.botMenuItems
+                        .filter((item) => matchText(item.label, bt[item.key], 'menus'))
+                        .map((item) => (
+                          <Field key={item.key} label={item.label} tip={item.example}>
+                            <input
+                              class="input"
+                              placeholder={item.example}
+                              value={bt[item.key] ?? ''}
+                              onInput={(e) => updateBt(item.key, (e.target as HTMLInputElement).value)}
+                            />
+                          </Field>
+                        ))}
+                    </div>
+                  </>
+                )}
                 <strong>{uiCopy.settings.botButtonEmojisTitle}</strong>
                 <span class="muted">{uiCopy.settings.botButtonEmojisHint}</span>
                 {(() => {

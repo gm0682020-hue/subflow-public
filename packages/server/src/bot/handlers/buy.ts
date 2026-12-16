@@ -5,6 +5,7 @@ import { handlePaidOrderProvisionFailure } from '../../services/order-failure.js
 import type { ProvisionResult } from '../../services/provisioning.service.js';
 import {
   buildWalletConfirmMessageText,
+  getCurrencyLabel,
   renderCheckoutTemplate,
   resolvePrePurchaseNotice,
   shouldConfirmWalletCheckout,
@@ -60,19 +61,23 @@ export async function renderPurchaseCheckoutSummary(
     awaitingPromoText: false,
   });
 
+  const cfg = deps.settingsService.getAll();
+  const currency = getCurrencyLabel(cfg);
+  const walletEnabled = cfg.payment_wallet_enabled !== false;
+  const cardEnabled = cfg.payment_card_to_card_enabled !== false;
   const balance = deps.walletService.getBalance(userId);
   const kb = new InlineKeyboard();
-  if (balance >= draft.amountToman) {
+  if (walletEnabled && balance >= draft.amountToman) {
     addStyledInlineButton(
       kb,
-      `✅ پرداخت با کیف پول (${formatToman(draft.amountToman)} ت)`,
+      `✅ پرداخت با کیف پول (${formatToman(draft.amountToman)} ${currency})`,
       'buy:paychoice:wallet',
       'success',
     );
-  } else {
+  } else if (cardEnabled) {
     addStyledInlineButton(
       kb,
-      `💳 پرداخت (${formatToman(draft.amountToman)} ت)`,
+      `💳 پرداخت (${formatToman(draft.amountToman)} ${currency})`,
       'buy:paychoice:card',
       'primary',
     );
@@ -122,12 +127,11 @@ export async function renderPurchaseCheckoutSummary(
   const promoLines: string[] = [];
   if (draft.promoCode && (draft.discountToman ?? 0) > 0) {
     promoLines.push(
-      `قیمت اصلی: ${formatToman(draft.originalAmountToman ?? draft.amountToman + (draft.discountToman ?? 0))} تومان`,
-      `🎁 تخفیف (${escapeHtml(draft.promoCode)}): -${formatToman(draft.discountToman ?? 0)} تومان`,
+      `قیمت اصلی: ${formatToman(draft.originalAmountToman ?? draft.amountToman + (draft.discountToman ?? 0))} ${escapeHtml(currency)}`,
+      `🎁 تخفیف (${escapeHtml(draft.promoCode)}): -${formatToman(draft.discountToman ?? 0)} ${escapeHtml(currency)}`,
     );
   }
 
-  const cfg = deps.settingsService.getAll();
   const preNotice = resolvePrePurchaseNotice(cfg, { product });
   const footer = cfg.bot_texts.checkout_summary_footer?.trim();
 
@@ -139,13 +143,15 @@ export async function renderPurchaseCheckoutSummary(
     ...breakdownLines,
     '',
     ...promoLines,
-    `مبلغ قابل پرداخت: <b>${formatToman(draft.amountToman)} تومان</b>`,
-    `موجودی کیف پول شما: ${formatToman(balance)} تومان`,
+    `مبلغ قابل پرداخت: <b>${formatToman(draft.amountToman)} ${escapeHtml(currency)}</b>`,
+    `موجودی کیف پول شما: ${formatToman(balance)} ${escapeHtml(currency)}`,
     ...(preNotice ? ['', `📌 <b>نکات پیش از خرید این سرویس:</b>`, escapeHtml(preNotice)] : []),
     ...(footer ? ['', escapeHtml(footer)] : []),
-    ...(balance < draft.amountToman
-      ? ['', 'موجودی کیف پول برای پرداخت آنی کافی نیست؛ برای پرداخت دکمه «💳 پرداخت» را بزنید.']
-      : []),
+    ...(!walletEnabled && !cardEnabled
+      ? ['', escapeHtml(cfg.bot_texts.payment_methods_disabled || '⛔ روش پرداخت فعالی تنظیم نشده است.')]
+      : balance < draft.amountToman && cardEnabled
+        ? ['', 'موجودی کیف پول برای پرداخت آنی کافی نیست؛ برای پرداخت دکمه «💳 پرداخت» را بزنید.']
+        : []),
   ].join('\n');
 
   await replyOrEditFn(text, kb);
@@ -223,6 +229,18 @@ async function executePurchaseCardPrompt(
   const cfg = deps.settingsService.getAll();
   const product = deps.catalogService.getProductById(quote.productId);
   const preNotice = resolvePrePurchaseNotice(cfg, { product, providerKey: quote.providerKey });
+  const currency = getCurrencyLabel(cfg);
+  if (cfg.payment_card_to_card_enabled === false) {
+    deps.userService.setBotState(userId, null);
+    const kb = new InlineKeyboard();
+    addStyledInlineButton(kb, '⬅️ بازگشت به پیش‌فاکتور', 'buy:back:preview');
+    await editFn(
+      cfg.bot_texts.payment_methods_disabled ||
+        '⛔ در حال حاضر پرداخت کارت‌به‌کارت غیرفعال است. لطفاً با پشتیبانی تماس بگیرید.',
+      kb,
+    );
+    return;
+  }
   const pickedCard = deps.cardPoolService
     ? deps.cardPoolService.selectCardForTicket()
     : cfg.payment_card_number.trim()
@@ -265,7 +283,7 @@ async function executePurchaseCardPrompt(
         ...(preNotice ? [`📌 <b>نکات پیش از خرید:</b>`, escapeHtml(preNotice), ''] : []),
         escapeHtml(cfg.bot_texts.card_instructions),
         '',
-        `<b>مبلغ دقیق:</b> ${formatToman(finalPayAmount)} تومان`,
+        `<b>مبلغ دقیق:</b> ${formatToman(finalPayAmount)} ${escapeHtml(currency)}`,
         ...(draft.desiredUsername
           ? [`<b>نام کاربری اشتراک:</b> \u2066<code>${escapeHtml(draft.desiredUsername)}</code>\u2069`]
           : []),
@@ -276,7 +294,7 @@ async function executePurchaseCardPrompt(
       ].join('\n')
     : [
         ...(preNotice ? [`📌 <b>نکات پیش از خرید:</b>`, escapeHtml(preNotice), ''] : []),
-        `<b>مبلغ سفارش:</b> ${formatToman(finalPayAmount)} تومان`,
+        `<b>مبلغ سفارش:</b> ${formatToman(finalPayAmount)} ${escapeHtml(currency)}`,
         ...(draft.desiredUsername
           ? [`<b>نام کاربری اشتراک:</b> \u2066<code>${escapeHtml(draft.desiredUsername)}</code>\u2069`]
           : []),
@@ -739,6 +757,13 @@ export function registerBuyHandlers(bot: Bot, deps: AppServices): void {
       }
 
       const cfg = deps.settingsService.getAll();
+      if (cfg.payment_wallet_enabled === false) {
+        await ctx.answerCallbackQuery({
+          text: cfg.bot_texts.payment_methods_disabled || 'پرداخت با کیف پول موقتاً غیرفعال است.',
+          show_alert: true,
+        });
+        return;
+      }
       const preNotice = resolvePrePurchaseNotice(cfg, { product });
       if (shouldConfirmWalletCheckout(cfg, preNotice)) {
         await ctx.answerCallbackQuery();
@@ -826,6 +851,14 @@ export function registerBuyHandlers(bot: Bot, deps: AppServices): void {
     }
 
     if (mode === 'wallet') {
+      const payCfg = deps.settingsService.getAll();
+      if (payCfg.payment_wallet_enabled === false) {
+        await ctx.answerCallbackQuery({
+          text: payCfg.bot_texts.payment_methods_disabled || 'پرداخت با کیف پول موقتاً غیرفعال است.',
+          show_alert: true,
+        });
+        return;
+      }
       if (inFlightPurchases.has(userId)) {
         await ctx.answerCallbackQuery({ text: 'سفارش شما در حال پردازش است؛ لطفاً چند لحظه صبر کنید.' });
         return;
@@ -887,6 +920,14 @@ export function registerBuyHandlers(bot: Bot, deps: AppServices): void {
     const expectedAmountToman = Number(ctx.match[6]);
 
     if (mode === 'wallet') {
+      const cpayCfg = deps.settingsService.getAll();
+      if (cpayCfg.payment_wallet_enabled === false) {
+        await ctx.answerCallbackQuery({
+          text: cpayCfg.bot_texts.payment_methods_disabled || 'پرداخت با کیف پول موقتاً غیرفعال است.',
+          show_alert: true,
+        });
+        return;
+      }
       if (inFlightPurchases.has(userId)) {
         await ctx.answerCallbackQuery({ text: 'سفارش شما در حال پردازش است؛ لطفاً چند لحظه صبر کنید.' });
         return;

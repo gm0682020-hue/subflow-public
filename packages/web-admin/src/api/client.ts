@@ -88,6 +88,7 @@ export interface AdminUiCopy {
     | 'exportCsv'
     | 'quickFindPlaceholder'
     | 'unitGb'
+    | 'unitOf'
     | 'unitDay'
     | 'unitHour'
     | 'compactThousand'
@@ -384,6 +385,9 @@ export interface AdminUiCopy {
     optionalSectionTitle: string;
     sanaeiOptionalTitle: string;
     adapterSummaries: Record<string, string>;
+    stepConnTitle?: string;
+    stepAdapterTitle?: string;
+    stepAdvancedTitle?: string;
   };
   receipts: {
     pending: string;
@@ -578,7 +582,17 @@ export interface AdminUiCopy {
     | 'deliveryMessageTip'
     | 'allowInstantDeliveryLabel'
     | 'duplicateVariantBtn'
-    | 'zeroCostWarningBadge',
+    | 'zeroCostWarningBadge'
+    | 'profitCol'
+    | 'selectAllOptionsBtn'
+    | 'clearOptionsBtn'
+    | 'reloadOptionsBtn'
+    | 'sampleQuoteLabel'
+    | 'calcFromProductBtn'
+    | 'quickPresetsTitle'
+    | 'quickPresetsBtn'
+    | 'marginPresetBtnPrefix'
+    | 'customSectionTitle',
     string
   >;
   users: {
@@ -906,6 +920,14 @@ export interface AdminUiCopy {
       replacement: string;
     };
     botMenuItems: Array<{ key: string; label: string; example: string }>;
+    botTextsCategories?: Record<'all' | 'general' | 'checkout' | 'walletReceipts' | 'renewTrial' | 'menus', string>;
+    extraBotTexts?: Array<{
+      key: string;
+      label: string;
+      example: string;
+      category: 'general' | 'checkout' | 'walletReceipts' | 'renewTrial';
+      rows?: number;
+    }>;
   };
   security: Record<
     | 'totpTitle'
@@ -2160,7 +2182,8 @@ export const adminApi = {
       failedArchiveCount: number;
     }>(`/metrics${qs}`);
   },
-  getProviders() {
+  getProviders(opts?: { quick?: boolean; fresh?: boolean }) {
+    const qs = opts?.quick ? '?quick=1' : opts?.fresh ? '?fresh=1' : '';
     return adminFetch<{
       providers: ProviderCapabilityItem[];
       health: Record<
@@ -2188,7 +2211,7 @@ export const adminApi = {
       >;
       extendedTelemetry?: Record<string, ProviderExtendedTelemetry | null>;
       controls?: Record<string, { killSwitch: boolean; timeoutMs: number; maxRetries: number }>;
-    }>('/providers');
+    }>(`/providers${qs}`);
   },
   getComprehensiveAnalytics(window: 'today' | '7d' | '30d' | 'all' = '30d', excludeAdmins = false) {
     return adminFetch<{ analytics: ComprehensiveAnalytics }>(

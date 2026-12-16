@@ -1,10 +1,17 @@
 import type { Bot } from 'grammy';
-import { scrubSecretString } from '../core/logging/logger.js';
+import { logger, scrubSecretString } from '../core/logging/logger.js';
 import type {
   ChannelConfig,
   ChannelKind,
   SettingsService,
 } from './settings.service.js';
+
+export interface ForcedJoinStatus {
+  required: boolean;
+  isMember: boolean;
+  inviteUrl: string | null;
+  chatTitle: string | null;
+}
 
 export interface ChannelVerificationResult {
   ok: boolean;
@@ -22,10 +29,110 @@ function formatJalaliNow(): string {
 }
 
 export class ChannelService {
+  private readonly forcedMemberCache = new Map<string, { isMember: boolean; checkedAt: number }>();
+  private readonly channelInviteCache = new Map<
+    string,
+    { inviteUrl: string | null; chatTitle: string | null; fetchedAt: number }
+  >();
+
   constructor(
     private readonly bot: Bot,
     private readonly settingsService: SettingsService,
   ) {}
+
+  invalidateForcedJoinCache(userId?: number): void {
+    if (userId === undefined) {
+      this.forcedMemberCache.clear();
+      return;
+    }
+    const suffix = `:${userId}`;
+    for (const k of this.forcedMemberCache.keys()) {
+      if (k.endsWith(suffix)) {
+        this.forcedMemberCache.delete(k);
+      }
+    }
+  }
+
+  private async resolveInviteMeta(
+    chatId: string,
+    fallbackTitle: string | null,
+  ): Promise<{ inviteUrl: string | null; chatTitle: string | null }> {
+    const trimmed = chatId.trim();
+    if (trimmed.startsWith('@')) {
+      const handle = trimmed.replace(/^@+/, '');
+      return { inviteUrl: `https://t.me/${handle}`, chatTitle: fallbackTitle ?? trimmed };
+    }
+    const now = Date.now();
+    const cached = this.channelInviteCache.get(trimmed);
+    if (cached && now - cached.fetchedAt < 300_000) {
+      return { inviteUrl: cached.inviteUrl, chatTitle: cached.chatTitle ?? fallbackTitle };
+    }
+    try {
+      const chat = await this.bot.api.getChat(trimmed);
+      const title =
+        'title' in chat && typeof chat.title === 'string'
+          ? chat.title
+          : 'username' in chat && typeof chat.username === 'string'
+            ? `@${chat.username}`
+            : fallbackTitle;
+      const inviteUrl =
+        'username' in chat && typeof chat.username === 'string' && chat.username
+          ? `https://t.me/${chat.username}`
+          : 'invite_link' in chat && typeof chat.invite_link === 'string' && chat.invite_link
+            ? chat.invite_link
+            : null;
+      this.channelInviteCache.set(trimmed, { inviteUrl, chatTitle: title, fetchedAt: now });
+      return { inviteUrl, chatTitle: title };
+    } catch {
+      return { inviteUrl: null, chatTitle: fallbackTitle };
+    }
+  }
+
+  async checkForcedJoinMembership(
+    userId: number,
+    opts: { forceRefresh?: boolean } = {},
+  ): Promise<ForcedJoinStatus> {
+    const all = this.settingsService.getAll();
+    const ch = all.forced_join_channel;
+    const chatId = ch.chatId.trim();
+    if (!all.forced_join_enabled || !ch.enabled || !chatId) {
+      return { required: false, isMember: true, inviteUrl: null, chatTitle: null };
+    }
+
+    const cacheKey = `${chatId}:${userId}`;
+    const now = Date.now();
+    if (!opts.forceRefresh) {
+      const cached = this.forcedMemberCache.get(cacheKey);
+      if (cached && cached.isMember && now - cached.checkedAt < 15_000) {
+        const meta = await this.resolveInviteMeta(chatId, ch.chatTitle);
+        return { required: true, isMember: true, ...meta };
+      }
+    }
+
+    try {
+      const member = await this.bot.api.getChatMember(chatId, userId);
+      const isMember =
+        member.status === 'creator' ||
+        member.status === 'administrator' ||
+        member.status === 'member' ||
+        (member.status === 'restricted' && member.is_member !== false);
+      if (isMember) {
+        this.forcedMemberCache.set(cacheKey, { isMember: true, checkedAt: now });
+      } else {
+        this.forcedMemberCache.delete(cacheKey);
+      }
+      const meta = await this.resolveInviteMeta(chatId, ch.chatTitle);
+      return { required: true, isMember, ...meta };
+    } catch (err) {
+      logger.warn('channel.forced_join', 'Forced join check failed; failing open to protect UX', {
+        chatId,
+        userId,
+        error: scrubSecretString(err instanceof Error ? err.message : String(err)),
+      });
+      const meta = await this.resolveInviteMeta(chatId, ch.chatTitle);
+      return { required: true, isMember: true, ...meta };
+    }
+  }
 
   getAlertTargets(): { primaryChatId: string | null; allChatIds: Array<string | number> } {
     const all = this.settingsService.getAll();
