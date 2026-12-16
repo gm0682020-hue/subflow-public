@@ -3,7 +3,8 @@
 > **Language / زبان:** **English** | [**🇮🇷 نسخه کامل فارسی (Persian Guide → README.fa.md)**](./README.fa.md)
 
 [![Persian Docs](https://img.shields.io/badge/Docs-%D9%81%D8%A7%D8%B1%D8%B3%DB%8C%20(README.fa.md)-0f766e)](./README.fa.md)
-[![Version v1.2.0](https://img.shields.io/badge/Release-v1.2.0-111827)](./CHANGELOG.md)
+[![Version v1.2.1](https://img.shields.io/badge/Release-v1.2.1-111827)](./CHANGELOG.md)
+[![Cloudflare Edition](https://img.shields.io/badge/Cloudflare-Workers%20%2B%20D1%20%7C%20subflow--cf-F38020?logo=cloudflare&logoColor=white)](./docs/CLOUDFLARE.md)
 [![Tracked Installs](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fgm0682020-hue%2Fsubflow-public%2Fmain%2Fdocs%2Fstats%2Finstalls.json&label=Installs)](#install-metrics)
 [![GitHub Downloads](https://img.shields.io/github/downloads/gm0682020-hue/subflow-public/total?color=0f766e&label=Release%20Downloads)](#install-metrics)
 [![Ubuntu 22 | 24 | 26](https://img.shields.io/badge/Ubuntu-22.04%20%7C%2024.04%20%7C%2026.04-E95420?logo=ubuntu&logoColor=white)](#quick-installation)
@@ -202,15 +203,31 @@ flowchart LR
 
 | Path | Responsibility |
 | :--- | :--- |
-| [`packages/server/`](./packages/server/) | Hono HTTP API, grammY bot, Drizzle SQLite WAL schema/migrations, provider adapters (`solidlayer`, `pasargad`, `sanaei`), `AssuranceService`, `/setup` router |
-| [`packages/web-miniapp/`](./packages/web-miniapp/) | Zero-leak Preact Telegram Mini App (`@subflow/web-miniapp`) |
-| [`packages/web-admin/`](./packages/web-admin/) | Hardened RTL Preact Web Admin Control Panel (`@subflow/web-admin`) |
+| [`packages/server/`](./packages/server/) | Hono HTTP API, grammY bot, Drizzle SQLite WAL schema/migrations (`0000`–`0014`), provider adapters (`solidlayer`, `pasargad`, `sanaei`, `custom_http`), `AssuranceService`, `/setup` router, Cloudflare D1 Bridge |
+| [`packages/cf-worker/`](./packages/cf-worker/) | Cloudflare Workers + D1 edge panel runtime (`@subflow/cf-worker`) serving `@subflow/web-admin`, `@subflow/web-miniapp`, and shared admin APIs |
+| [`packages/web-miniapp/`](./packages/web-miniapp/) | Zero-leak Preact Telegram Mini App (`@subflow/web-miniapp`) with offline `Vazirmatn` font |
+| [`packages/web-admin/`](./packages/web-admin/) | Hardened 6-group RTL/LTR Preact Web Admin Control Panel (`@subflow/web-admin`) with 360° User Drawer, Financial Reports, custom SVG artwork, and Migration Bridge |
 | [`tools/configure/`](./tools/configure/) | Interactive terminal onboarding + live Telegram/SolidLayer/PasarGuard/3x-ui probe wizard |
 | [`tools/provision/`](./tools/provision/) | Cloudflare DNS, Strict SSL, Cache Rules, Tunnel (`cloudflared`), and Nginx blueprint generator |
 | [`tools/doctor/`](./tools/doctor/) | Non-destructive diagnostics (env validation, SQLite integrity, disk/RAM, upstream probes) |
 | [`scripts/`](./scripts/) | Universal Ubuntu/Debian/macOS installer (`install.sh`), Windows installer (`install.ps1`), and CLI wrappers |
-| [`infra/`](./infra/) | Nginx strict-CSP configs, systemd units/timers, SQLite online `.backup`, watchdog & `scan-secrets-and-bundles.sh` |
-| [`docs/`](./docs/) | Bilingual guides: Install ([EN](./docs/INSTALL.md) / [FA](./docs/fa/INSTALL.fa.md)), Networking ([EN](./docs/NETWORKING.md) / [FA](./docs/fa/NETWORKING.fa.md)), Admin ([EN](./docs/ADMIN_GUIDE.md) / [FA](./docs/fa/ADMIN_GUIDE.fa.md)), Security ([EN](./SECURITY.md) / [FA](./docs/fa/SECURITY.fa.md)) |
+| [`infra/`](./infra/) | Nginx strict-CSP configs, systemd units/timers, SQLite online `.backup`, watchdog, `scan-secrets-and-bundles.sh`, and [`infra/cloudflare/`](./infra/cloudflare/) installer/switcher scripts |
+| [`docs/`](./docs/) | Bilingual guides: Install ([EN](./docs/INSTALL.md) / [FA](./docs/fa/INSTALL.fa.md)), Cloudflare ([EN](./docs/CLOUDFLARE.md) / [FA](./docs/fa/CLOUDFLARE.fa.md)), Networking ([EN](./docs/NETWORKING.md) / [FA](./docs/fa/NETWORKING.fa.md)), Admin ([EN](./docs/ADMIN_GUIDE.md) / [FA](./docs/fa/ADMIN_GUIDE.fa.md)), Security ([EN](./SECURITY.md) / [FA](./docs/fa/SECURITY.fa.md)) |
+
+### Release Highlights (`v1.2.1`)
+
+- **Default Instant Delivery & Non-Negative Fraud Clawback (`0014`):** Provisions purchases and renewals immediately upon receipt submission, stores pre-renewal checkpoints (`renewalCheckpointJson`), supports **Auto-Revoke** (with non-negative `fraud_clawback`) or **Soft Reject**, defers referral commissions until approval, and blocks duplicate SHA-256 receipts.
+- **360-Degree User Command Drawer (`Ctrl+K`):** Click any user badge across Receipts, Orders, Subscriptions, Transactions, Users, Overview, or Financial Reports to approve/reject receipts, toggle/reset/resend configs, rollback renewals, adjust wallet balances, promote/demote Telegram admins, or send direct DMs.
+- **Redesigned 6-Group Enterprise UI & Full Bot Texts:** Bundles offline `Vazirmatn` (`400–700`, `tabular-nums`), custom artwork, BiDi-safe LTR SVG charts, dedicated Financial Reports, 28+ editable `bot_texts` templates with live search & 1-click reset, enforced `forced_join_enabled` + payment toggles, and hardened `/setup`.
+
+### Cloudflare Workers + D1 & Bidirectional VPS Switcher
+
+SubFlow ships with both an embedded **`@subflow/cf-worker`** Workers + D1 edge panel and one-command VPS ↔ Cloudflare migration tools ([full runbook](./docs/CLOUDFLARE.md)):
+
+- **One-Command Cloudflare Install:** `npm run cf:install` (or `./infra/cloudflare/install.sh` / `.\infra\cloudflare\install.ps1`) builds workspaces, creates/targets a D1 database, translates local SQLite + receipts (or initializes `0000`–`0014` fresh), deploys Workers Static Assets + `@subflow/cf-worker`, and configures secrets.
+- **One-Command Environment Switcher:** `npm run cf:switch -- --to cloudflare` or `npm run cf:switch -- --to vps` syncs full SQLite/D1 state plus receipt binaries cleanly.
+- **In-Panel Cloudflare ↔ VPS Migration Bridge:** Export/import D1 SQL snapshots or push/pull directly against Cloudflare D1 from **Web Admin → Audit & Logs → Database & Backups**.
+- **Need Full Edge Telegram Bot + Durable Objects?** Use the dedicated native Cloudflare port at [**`gm0682020-hue/subflow-cf`**](https://github.com/gm0682020-hue/subflow-cf) with full Durable Object SQLite + Telegram webhook + `@subflow/compat` support.
 
 ---
 

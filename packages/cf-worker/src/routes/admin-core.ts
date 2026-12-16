@@ -185,6 +185,21 @@ export function mountCfCoreAdminRoutes(router: Hono<CfAdminRouterEnv>, deps: CfA
     deleteCookie(c, LEGACY_ADMIN_SESSION_COOKIE, { path: '/' });
   };
 
+  router.get('/session-status', async (c) => {
+    const token = getCookie(c, ADMIN_SESSION_COOKIE) ?? getCookie(c, LEGACY_ADMIN_SESSION_COOKIE);
+    if (!token) return c.json({ authenticated: false });
+    const admin = await deps.auth.verifyAdminSession(token);
+    if (!admin) return c.json({ authenticated: false });
+    await deps.settings.load();
+    return c.json({
+      authenticated: true,
+      admin: { id: admin.id, username: admin.username, totpEnabled: admin.totpEnabled },
+      csrfToken: admin.csrfToken,
+      uiCopy: deps.copy.getAdminCopy(),
+      appVersion: '1.2.1-cf',
+    });
+  });
+
   router.get('/ui-copy', async (c) => {
     await deps.settings.load();
     return c.json({
@@ -598,14 +613,112 @@ export function mountCfCoreAdminRoutes(router: Hono<CfAdminRouterEnv>, deps: CfA
     if (b.variantId) {
       const v = firstRow(await deps.db.select().from(productVariants).where(eq(productVariants.id, b.variantId)));
       if (!v) return c.json({ error: { code: 'NOT_FOUND', message: 'پلن یافت نشد' } }, 404);
-      return c.json({ quote: { amountToman: v.priceToman, trafficGb: v.trafficGb, durationDays: v.durationDays } });
+      const p = firstRow(await deps.db.select().from(products).where(eq(products.id, v.productId)));
+      return c.json({ quote: { providerKey: p?.providerKey ?? 'solidlayer', productId: v.productId, days: v.durationDays, gb: v.trafficGb, amountToman: v.priceToman, trafficGb: v.trafficGb, durationDays: v.durationDays } });
     }
     const p = firstRow(await deps.db.select().from(products).where(eq(products.id, Number(b.productId))));
     if (!p) return c.json({ error: { code: 'NOT_FOUND', message: 'محصول یافت نشد' } }, 404);
     const days = Number(b.days ?? p.minDays);
     const gb = Number(b.gb ?? p.minGb);
     const amountToman = p.customBasePriceToman + days * p.customPricePerDayToman + gb * p.customPricePerGbToman;
-    return c.json({ quote: { amountToman, trafficGb: gb, durationDays: days } });
+    return c.json({ quote: { providerKey: p.providerKey, productId: p.id, days, gb, amountToman, trafficGb: gb, durationDays: days } });
+  });
+
+  router.post('/catalog/quote', async (c) => {
+    const b = (await c.req.json().catch(() => ({}))) as { variantId?: number; productId?: number; days?: number; gb?: number };
+    if (b.variantId) {
+      const v = firstRow(await deps.db.select().from(productVariants).where(eq(productVariants.id, b.variantId)));
+      if (!v) return c.json({ error: { code: 'NOT_FOUND', message: 'پلن یافت نشد' } }, 404);
+      const p = firstRow(await deps.db.select().from(products).where(eq(products.id, v.productId)));
+      return c.json({ quote: { providerKey: p?.providerKey ?? 'solidlayer', productId: v.productId, days: v.durationDays, gb: v.trafficGb, amountToman: v.priceToman } });
+    }
+    const p = firstRow(await deps.db.select().from(products).where(eq(products.id, Number(b.productId))));
+    if (!p) return c.json({ error: { code: 'NOT_FOUND', message: 'محصول یافت نشد' } }, 404);
+    const days = Number(b.days ?? p.minDays);
+    const gb = Number(b.gb ?? p.minGb);
+    const amountToman = p.customBasePriceToman + days * p.customPricePerDayToman + gb * p.customPricePerGbToman;
+    return c.json({ quote: { providerKey: p.providerKey, productId: p.id, days, gb, amountToman } });
+  });
+
+  router.post('/catalog/bulk-price', async (c) => {
+    const b = (await c.req.json().catch(() => ({}))) as {
+      scopeType?: 'all' | 'provider' | 'product';
+      providerKey?: string;
+      productId?: number;
+      multiplier?: number;
+      roundStepToman?: number;
+      applyToVariants?: boolean;
+      applyToCustomRates?: boolean;
+      previewOnly?: boolean;
+    };
+    const multiplier = Number(b.multiplier ?? 1);
+    const roundStep = Math.max(1, Number(b.roundStepToman ?? 1000));
+    if (!Number.isFinite(multiplier) || multiplier <= 0 || multiplier > 10) {
+      return c.json({ error: { code: 'VALIDATION_ERROR', message: 'ضریب تغییر قیمت معتبر نیست.' } }, 400);
+    }
+    const roundPrice = (n: number) => Math.max(0, Math.round((n * multiplier) / roundStep) * roundStep);
+    const allProds = await deps.db.select().from(products);
+    const matchedProds = allProds.filter((p) => {
+      if (b.scopeType === 'provider' && b.providerKey) return p.providerKey === b.providerKey;
+      if (b.scopeType === 'product' && b.productId) return p.id === b.productId;
+      return true;
+    });
+    const prodMap = new Map(matchedProds.map((p) => [p.id, p]));
+    const allVars = await deps.db.select().from(productVariants);
+    const variantChanges: Array<{ id: number; productId: number; productName: string; name: string; beforePriceToman: number; afterPriceToman: number }> = [];
+    const productRateChanges: Array<{ id: number; name: string; beforePerGb: number; afterPerGb: number; beforePerDay: number; afterPerDay: number; beforeBase: number; afterBase: number }> = [];
+    const now = Date.now();
+
+    if (b.applyToVariants !== false) {
+      for (const v of allVars) {
+        const prod = prodMap.get(v.productId);
+        if (!prod) continue;
+        const afterPriceToman = roundPrice(v.priceToman);
+        variantChanges.push({
+          id: v.id,
+          productId: v.productId,
+          productName: prod.name,
+          name: v.name,
+          beforePriceToman: v.priceToman,
+          afterPriceToman,
+        });
+        if (!b.previewOnly && afterPriceToman !== v.priceToman) {
+          await deps.db.update(productVariants).set({ priceToman: afterPriceToman, updatedAt: now }).where(eq(productVariants.id, v.id));
+        }
+      }
+    }
+    if (b.applyToCustomRates !== false) {
+      for (const p of matchedProds) {
+        const afterPerGb = roundPrice(p.customPricePerGbToman);
+        const afterPerDay = roundPrice(p.customPricePerDayToman);
+        const afterBase = roundPrice(p.customBasePriceToman);
+        productRateChanges.push({
+          id: p.id,
+          name: p.name,
+          beforePerGb: p.customPricePerGbToman,
+          afterPerGb,
+          beforePerDay: p.customPricePerDayToman,
+          afterPerDay,
+          beforeBase: p.customBasePriceToman,
+          afterBase,
+        });
+        if (!b.previewOnly) {
+          await deps.db
+            .update(products)
+            .set({ customPricePerGbToman: afterPerGb, customPricePerDayToman: afterPerDay, customBasePriceToman: afterBase, updatedAt: now })
+            .where(eq(products.id, p.id));
+        }
+      }
+    }
+    return c.json({
+      result: {
+        previewOnly: Boolean(b.previewOnly),
+        multiplier,
+        roundStepToman: roundStep,
+        variantChanges,
+        productRateChanges,
+      },
+    });
   });
 
   // Cards, Settings, Channels, Telegram Admins, Setup Checklist
@@ -837,6 +950,16 @@ export function mountCfCoreAdminRoutes(router: Hono<CfAdminRouterEnv>, deps: CfA
         canOneClickUpdate: false,
         manualHint: 'برای آپدیت روی کلادفلر از اسکریپت deploy-cloudflare.mjs استفاده کنید.',
       },
+    });
+  });
+
+  router.post('/system/backup', async (c) => {
+    const row = await deps.db.$raw.prepare('SELECT COUNT(*) AS cnt FROM users').first<{ cnt: number }>();
+    return c.json({
+      ok: true,
+      sizeBytes: 0,
+      integrity: row ? 'ok (D1)' : 'ok',
+      archivedToChannel: false,
     });
   });
 

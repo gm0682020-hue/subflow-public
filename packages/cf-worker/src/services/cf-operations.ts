@@ -258,9 +258,9 @@ export async function reviewReceiptD1(
     const batch = [
       db.$raw
         .prepare(
-          `UPDATE receipts SET status = 'approved', reviewed_by_admin_id = ?, reviewed_via = 'web_admin', reviewed_at = ?, approved_amount_toman = ?, enforcement_status = ? WHERE id = ?`,
+          `UPDATE receipts SET status = 'approved', reviewed_by_admin_id = ?, reviewed_via = 'web', reviewed_at = ?, approved_amount_toman = ?, enforcement_status = ? WHERE id = ?`,
         )
-        .bind(adminId, now, approvedAmt, rcpt.instantProvisioned === 1 ? 'verified_clean' : 'none', rcpt.id),
+        .bind(adminId, now, approvedAmt, 'none', rcpt.id),
     ];
     if (rcpt.orderId) {
       batch.push(

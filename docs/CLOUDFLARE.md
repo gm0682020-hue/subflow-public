@@ -4,6 +4,35 @@ Practical step-by-step runbook for:
 1. Translating a VPS SQLite database (`app.db`) into Cloudflare D1 (`subflow-db`)
 2. Deploying the exact `@subflow/web-admin` & `@subflow/web-miniapp` UI + `@subflow/cf-worker` backend onto Cloudflare Workers
 3. Exporting Cloudflare D1 back into a VPS-compatible SQLite WAL `app.db` (reverse migration)
+4. Switching effortlessly via 1-command CLI (`cf:install` / `cf:switch`) or inside the Web Admin **Migration Bridge**
+
+> **Edge Telegram Bot vs Panel Mode:** `@subflow/cf-worker` inside this repo runs the full Web Admin panel, Mini App preview shell, and D1 database (with `/wh/*` returning a decoupled preview payload when your Telegram bot stays on a VPS). If you want the **Telegram Bot itself + Durable Object SQLite** running natively on Cloudflare Edge as well, use [**`gm0682020-hue/subflow-cf`**](https://github.com/gm0682020-hue/subflow-cf).
+
+## Fast Track: One-Command Cloudflare Installer & Switcher
+
+Use the integrated installer wrapper from any host with Node.js `>= 22`:
+```bash
+# Linux / macOS:
+./infra/cloudflare/install.sh
+
+# Windows PowerShell:
+.\infra\cloudflare\install.ps1
+
+# Or inside an already cloned repo:
+npm run cf:install
+```
+Non-interactive flags supported by `infra/cloudflare/scripts/install-cloudflare.mjs`: `--token`, `--account-id`, `--script-name`, `--db-name`, `--db-id`, `--location`, `--import-db`, `--receipts-dir`, `--app-url`, `--panel-domain`, `--admin-user`, `--admin-pass`, `--skip-build`, and `--yes`. Non-secret deployment coordinates are saved to `.cloudflare-target.json` (gitignored).
+
+Once configured, switch data cleanly in either direction:
+```bash
+# Push VPS SQLite + receipts -> Cloudflare D1 (append --redeploy to rebuild & upload Worker)
+npm run cf:switch -- --to cloudflare --redeploy
+
+# Pull live Cloudflare D1 -> local VPS SQLite + restored receipts (creates a pre-switch backup first)
+npm run cf:switch -- --to vps
+```
+
+You can also export/import D1 SQL snapshots or run **direct Push/Pull sync** from **Web Admin -> Audit & Logs -> Database & Backups -> Cloudflare ↔ VPS Migration Bridge** (`/api/admin/system/migration/*`).
 
 ## Prerequisites
 

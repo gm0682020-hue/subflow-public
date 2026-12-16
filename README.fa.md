@@ -3,6 +3,8 @@
 > **زبان / Language:** **🇮🇷 فارسی** | [**🇬🇧 English Documentation (README.md)**](./README.md)
 
 [![مستندات انگلیسی](https://img.shields.io/badge/Docs-English%20(README.md)-0f766e)](./README.md)
+[![نسخه v1.2.1](https://img.shields.io/badge/Release-v1.2.1-111827)](./docs/fa/CHANGELOG.fa.md)
+[![کلادفلر Workers و D1](https://img.shields.io/badge/Cloudflare-Workers%20%2B%20D1%20%7C%20subflow--cf-F38020?logo=cloudflare&logoColor=white)](./docs/fa/CLOUDFLARE.fa.md)
 [![Tracked Installs](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fgm0682020-hue%2Fsubflow-public%2Fmain%2Fdocs%2Fstats%2Finstalls.json&label=Installs)](#آمار-نصب-و-انتشار)
 [![GitHub Downloads](https://img.shields.io/github/downloads/gm0682020-hue/subflow-public/total?color=0f766e&label=Release%20Downloads)](#آمار-نصب-و-انتشار)
 [![اوبونتو ۲۲، ۲۴ و ۲۶](https://img.shields.io/badge/Ubuntu-22.04%20%7C%2024.04%20%7C%2026.04-E95420?logo=ubuntu&logoColor=white)](#نصب-فوری-تک‌دستوری)
@@ -11,7 +13,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Security Policy](https://img.shields.io/badge/Security-Policy-0f766e)](./SECURITY.md)
 
-سامانه یکپارچه و امن‌سازی‌شده **ربات تلگرام**، **مینی‌اپ بدون نشت اطلاعات (Zero-Leak Mini App)** و **پنل مدیریت وب راست‌به‌چپ** برای راه‌اندازی گام‌به‌گام از صفر (`ستاپ اولیه` در تنظیمات)، مدیریت چند سرویس/API هم‌زمان (`MH-Sanaei 3x-ui`، `SolidLayer`، `PasarGuard` و **موتور API دلخواه REST HTTP**) با فرم‌های هوشمند مختص قابلیت‌های هر پنل، حسابداری اتمیک کیف‌پول، تایید کانال‌محور رسید، تله‌متری زنده سرورها و مصرف حافظه بهینه برای سرورهای سبک (`1 GB RAM`).
+سامانه یکپارچه و امن‌سازی‌شده **ربات تلگرام**، **مینی‌اپ بدون نشت اطلاعات (Zero-Leak Mini App)** و **پنل مدیریت وب دوزبانه (فارسی/انگلیسی)** برای تحویل‌آنی هوشمند، راه‌اندازی گام‌به‌گام از صفر (`ستاپ اولیه` در تنظیمات)، مدیریت چند سرویس/API هم‌زمان (`MH-Sanaei 3x-ui`، `SolidLayer`، `PasarGuard` و **موتور API دلخواه REST HTTP**) با فرم‌های هوشمند مختص قابلیت‌های هر پنل، پرونده جامع ۳۶۰ درجه کاربر، حسابداری اتمیک کیف‌پول، تایید کانال‌محور رسید، جابجایی دوطرفه با **Cloudflare Workers + D1 (`@subflow/cf-worker`)**، تله‌متری زنده سرورها و مصرف حافظه بهینه برای سرورهای سبک (`1 GB RAM`).
 
 ---
 
@@ -106,6 +108,10 @@ npm start
 
 ## قابلیت‌های کلیدی
 
+- **تحویل‌آنی پیش‌فرض و جبران بدون منفی‌شدن کیف‌پول (مایگریشن `0014`)**: فعال‌سازی فوری خرید و تمدید بلافاصله پس از ارسال رسید (همراه با ذخیره اسنپ‌شات پیش از تمدید `renewalCheckpointJson`)، امکان **رد و ابطال خودکار** (قطع سرویس/بازگردانی تمدید و کسر غیرمنفی `fraud_clawback`) یا **رد ساده (مدیریت دستی)**، تعلیق پورسانت رفرال تا تایید نهایی و مسدودسازی رسیدهای تکراری با SHA-256.
+- **پرونده جامع ۳۶۰ درجه کاربر (`Ctrl+K`)**: کلیک روی نام کاربری در هر بخش (رسیدها، سفارش‌ها، اشتراک‌ها، تراکنش‌ها، کاربران و گزارش‌های مالی) برای بررسی و تایید/رد رسید، فعال‌سازی یا بازگردانی تمدید، ویرایش موجودی، اعطای اشتراک هدیه، ارتقا/عزل ادمین تلگرام و ارسال پیام مستقیم از یک کشو.
+- **بازطراحی ۶ گروهی اینترپرایز، گزارش‌های مالی و متون کامل ربات**: فونت بومی آفلاین **Vazirmatn (`400–700`, `tabular-nums`)**، تصاویر اختصاصی پنل و چارت‌های LTR بدون تداخل عددی، ویرایشگر بیش از ۲۸ پیام ربات تلگرام (`bot_texts`) با جستجو و بازگشت به پیش‌فرض، اعمال واقعی عضویت اجباری (`forced_join_enabled`) و تاگل‌های روش پرداخت، و ثبت خودکار وب‌هوک از ویزارد `/setup`.
+- **اجرای هم‌زمان روی Cloudflare Workers + D1 و پل دوطرفه VPS ⇄ Cloudflare**: شامل ورکر داخلی `@subflow/cf-worker`، نصب تک‌دستوری `npm run cf:install` (`infra/cloudflare/install.sh` / `install.ps1`)، جابجایی سریع بین محیط‌ها با `npm run cf:switch -- --to cloudflare|vps` و پل زنده داخل پنل وب در **گزارش و لاگ‌ها ← دیتابیس و بکاپ** ([راهنمای کامل](./docs/fa/CLOUDFLARE.fa.md)). برای اجرای کامل ربات تلگرام و Durable Objects به صورت نیتیو روی کلادفلر نیز مخزن [`gm0682020-hue/subflow-cf`](https://github.com/gm0682020-hue/subflow-cf) در دسترس است.
 - **ستاپ اولیه گام‌به‌گام مستقیم از داخل تنظیمات**: چک‌لیست زنده ۶ مرحله‌ای آماده‌سازی فروشگاه (هویت برند، پیشوند کاربری، اتصال پنل‌ها/APIها، کاتالوگ، کارت بانکی، کانال‌ها و تست رایگان) و امکان تغییر زنده نام برند و پیشوند اشتراک بدون نیاز به ویرایش دستی `.env`.
 - **موتور انعطاف‌پذیر چند‌پنله و چند-API (`3x-ui`، `SolidLayer`، `PasarGuard` و `Custom REST HTTP`)**:
   - فرم هوشمند اختصاصی برای هر نوع پنل: تنها فیلدها و قابلیت‌های واقعی همان هسته نمایش داده می‌شوند (برای SolidLayer/PasarGuard صرفاً کلید API؛ برای `3x-ui` انتخاب بین Token یا Username/Password + اینباند و Flow اختیاری؛ برای `Custom HTTP` احراز هویت پویا، تعریف اندپوینت‌های عملیاتی، بدنه JSON و Dot-Path Extractor).
@@ -187,15 +193,16 @@ sequenceDiagram
 
 | مسیر | مسئولیت |
 | :--- | :--- |
-| [`packages/server/`](./packages/server/) | هسته Hono، ربات grammY، اسکیمای SQLite WAL، آداپتورهای پنل (`solidlayer`، `pasargad`، `sanaei`)، `AssuranceService` و روتر `/setup` |
-| [`packages/web-miniapp/`](./packages/web-miniapp/) | مینی‌اپ بدون نشت تلگرام با Preact و فونت WOFF2 بومی |
-| [`packages/web-admin/`](./packages/web-admin/) | پنل مدیریت وب راست‌به‌چپ با چارت‌های SVG، آنالیتیکس P&L، پایش پنل‌ها و مدیریت دیتابیس/بکاپ |
+| [`packages/server/`](./packages/server/) | هسته Hono، ربات grammY، اسکیمای SQLite WAL و مایگریشن‌های `0000`–`0014`، آداپتورهای پنل (`solidlayer`، `pasargad`، `sanaei`، `custom_http`)، `AssuranceService`، روتر `/setup` و پل مهاجرت کلادفلر |
+| [`packages/cf-worker/`](./packages/cf-worker/) | ورکر لبه Cloudflare Workers + D1 (`@subflow/cf-worker`) با همخوانی کامل API پنل مدیریت و مینی‌اپ |
+| [`packages/web-miniapp/`](./packages/web-miniapp/) | مینی‌اپ بدون نشت تلگرام با Preact و فونت WOFF2 بومی `Vazirmatn` |
+| [`packages/web-admin/`](./packages/web-admin/) | پنل مدیریت وب دوزبانه با چارت‌های SVG، گزارش‌های مالی، پرونده ۳۶۰ درجه، پایش پنل‌ها و پل انتقال VPS ⇄ Cloudflare |
 | [`tools/configure/`](./tools/configure/) | ویزارد پیکربندی ترمینال با تست زنده ربات تلگرام و پنل‌ها (از جمله ۳x-ui) |
 | [`tools/provision/`](./tools/provision/) | ویزارد تنظیم DNS، SSL، Cache Rules و Cloudflare Tunnel (`cloudflared`) |
 | [`tools/doctor/`](./tools/doctor/) | ابزار عیب‌یابی غیرتهاجمی محیط، مجوزها، دیتابیس و اتصال پنل‌ها |
 | [`scripts/`](./scripts/) | اسکریپت نصب جامع (`install.sh` / `install.ps1`) و اسکریپت‌های کمکی راه‌اندازی و عیب‌یابی |
-| [`infra/`](./infra/) | قالب‌های Nginx با CSP سخت‌گیرانه، سرویس‌ها و تایمرهای systemd، بکاپ آنلاین SQLite و اسکنر نشت باندل |
-| [`docs/`](./docs/) | مستندات دوزبانه: نصب ([FA](./docs/fa/INSTALL.fa.md) / [EN](./docs/INSTALL.md))، شبکه ([FA](./docs/fa/NETWORKING.fa.md) / [EN](./docs/NETWORKING.md))، پنل ([FA](./docs/fa/ADMIN_GUIDE.fa.md) / [EN](./docs/ADMIN_GUIDE.md)) و امنیت ([FA](./docs/fa/SECURITY.fa.md)) |
+| [`infra/`](./infra/) | قالب‌های Nginx با CSP سخت‌گیرانه، سرویس‌ها و تایمرهای systemd، بکاپ آنلاین SQLite، اسکنر نشت باندل و ابزارهای استقرار و سوییچ کلادفلر ([`infra/cloudflare/`](./infra/cloudflare/)) |
+| [`docs/`](./docs/) | مستندات دوزبانه: نصب ([FA](./docs/fa/INSTALL.fa.md) / [EN](./docs/INSTALL.md))، کلادفلر ([FA](./docs/fa/CLOUDFLARE.fa.md) / [EN](./docs/CLOUDFLARE.md))، شبکه ([FA](./docs/fa/NETWORKING.fa.md) / [EN](./docs/NETWORKING.md))، پنل ([FA](./docs/fa/ADMIN_GUIDE.fa.md) / [EN](./docs/ADMIN_GUIDE.md)) و امنیت ([FA](./docs/fa/SECURITY.fa.md)) |
 
 ---
 
@@ -204,7 +211,7 @@ sequenceDiagram
 - **تراکنش‌های `BEGIN IMMEDIATE` روی SQLite WAL**: حذف کامل خطاهای Race Condition در کسر کیف‌پول، ثبت سفارش، استفاده از کد تخفیف و تایید رسید. جدول `audit_logs` دارای Triggerهای SQL تغییرناپذیر است.
 - **مقابله با SSRF و جعل IP**: تابع `isSafeProviderHttpUrl` آدرس‌های شبکه داخلی (RFC 1918)، `127.0.0.0/8`، متادیتای ابری (`169.254.0.0/16`)، IPv6 ULA و دامنه‌های `.local` / `.internal` را مسدود می‌کند.
 - **سخت‌سازی وب‌هوک و پنل مدیریت**: مسیر مخفی وب‌هوک + هدر `X-Telegram-Bot-Api-Secret-Token` در زمان ثابت؛ رمزنگاری `scrypt` + احراز هویت دو مرحله‌ای TOTP (RFC 6238)، کوکی `HttpOnly; SameSite=Strict`، اعتبارسنجی `Origin` و `X-CSRF-Token`.
-- **اجرای هم‌زمان روی یک سرور با `3x-ui` و `PasarGuard` + آپدیت از داخل پنل**: انتخاب خودکار پورت آزاد (`3000..3099`)، جلوگیری از تداخل `default_server` و `real_ip_header` در Nginx، حفظ سایت‌های از پیش موجود دامنه اصلی و پورت‌های `2053`/`2096`/`8000`/`8443`، پشتیبانی اختیاری از `ALLOW_LOCAL_PANEL_LOOPBACK=true` و نمایش نسخه (`v1.0.0`) و دکمه ارتقای امن `systemd` در تب «۱. ستاپ اولیه».
+- **اجرای هم‌زمان روی یک سرور با `3x-ui` و `PasarGuard` + آپدیت از داخل پنل**: انتخاب خودکار پورت آزاد (`3000..3099`)، جلوگیری از تداخل `default_server` و `real_ip_header` در Nginx، حفظ سایت‌های از پیش موجود دامنه اصلی و پورت‌های `2053`/`2096`/`8000`/`8443`، پشتیبانی اختیاری از `ALLOW_LOCAL_PANEL_LOOPBACK=true` و نمایش نسخه (`v1.2.1`) و دکمه ارتقای امن `systemd` در تب «ستاپ اولیه».
 
 ---
 
@@ -215,7 +222,7 @@ sequenceDiagram
 | **هسته سرور** | Node.js `>= 22.0.0` (تک‌پردازش) | مصرف رم زیر `200 MB` (`MemoryMax=450M`) |
 | **وب و ربات** | Hono `4.7+` + `grammy` `1.48+` + `undici` `8.14+` | بوت ۱-RTT در مینی‌اپ |
 | **دیتابیس** | SQLite WAL (`better-sqlite3` `11.8+` + `drizzle-orm` `0.40+`) | قفل نوشتن اتمیک `BEGIN IMMEDIATE` |
-| **فرانت‌اند** | Preact `10.26+` + Vite `6.2+` + فشرده‌سازی `.br` / `.gz` | فونت بومی WOFF2 زیر `40 KB` |
+| **فرانت‌اند** | Preact `10.26+` + Vite `6.2+` + فشرده‌سازی `.br` / `.gz` | فونت بومی `Vazirmatn` (`400–700`, WOFF2 آفلاین) |
 | **امنیت و اعتبارسنجی** | Zod `3.24+` + `scrypt` + AES-256-GCM + TOTP | صفر نشت کلید در باندل و لاگ |
 
 ---
@@ -223,11 +230,13 @@ sequenceDiagram
 ## عیب‌یابی، بیلد و رفع مشکلات رایج
 
 ```bash
-# اجرای بررسی تایپ TypeScript در تمام ورک‌اسپیس‌ها
+# اجرای بررسی تایپ TypeScript در تمام ورک‌اسپیس‌ها (سرور و ورکر کلادفلر)
 npm run typecheck
+npm run typecheck --workspace=@subflow/cf-worker
 
-# بیلد کامل، بررسی هش‌های CSP و اسکن نشت باندل و سکرت‌ها
+# بیلد کامل، بیلد باندل کلادفلر، بررسی هش‌های CSP و اسکن نشت باندل و سکرت‌ها
 npm run build
+npm run cf:build
 node infra/scripts/emit-csp-hashes.mjs --check
 bash infra/scripts/scan-secrets-and-bundles.sh
 

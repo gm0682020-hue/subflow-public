@@ -10,8 +10,8 @@ This guide covers every section of the SubFlow Web Admin Panel (`panel.example.c
 
 - **6-Step Launch Readiness Checklist:** Tracks brand identity, panel/API connectivity, active catalog products, bank cards, Telegram channels, and free trial readiness.
 - **Live Brand & Identity Settings:** Configure short brand name (`SubFlow` by default), panel title, subscription username prefix (`USERNAME_PREFIX`), and Telegram support/cooperation handles without restarting the server.
-- **Bilingual Web Admin (`Persian RTL` / `English LTR`):** Switch instantly via the topbar **`EN / فارسی`** button or from Settings; `dir`, menus, tables, charts, and notifications update immediately.
-- **System Version & Safe Updater (`v1.0.0`):** Displays the installed version, checks official GitHub releases, triggers privilege-separated 1-click updates via `systemd.path` (`subflow-update.service`) with automatic SQLite backup, or provides the canonical CLI command:
+- **Bilingual Web Admin (`Persian RTL` / `English LTR`):** Switch instantly via the topbar **`EN / فارسی`** button or from Settings; `dir`, 6-group menus, tables, SVG charts, and notifications update immediately with offline `Vazirmatn` (`400–700`, `tabular-nums`) and custom brand artwork.
+- **System Version & Safe Updater (`v1.2.1`):** Displays the installed version, checks official GitHub releases and upstream commits, triggers privilege-separated 1-click updates via `systemd.path` (`subflow-update.service`) with automatic SQLite backup, or provides the canonical CLI command:
   `sudo bash /opt/subflow/scripts/install.sh --upgrade --env-file /etc/subflow/.env`
 
 ---
@@ -29,17 +29,17 @@ This guide covers every section of the SubFlow Web Admin Panel (`panel.example.c
 ## 3. Overview, P&L Analytics & Financial Controls
 
 - **Comprehensive Revenue & P&L:** Tracks gross revenue, estimated upstream cost (`costPriceToman`), promo discounts, referral commissions, and net profit margin, with an option to exclude internal Telegram-admin test purchases.
-- **Receipts Review (`Receipts`):** Inspect bank receipt images with zoom/rotation/lightbox, approve full amounts, adjust underpayments, or reject with canned/custom reasons.
-- **Transactions (`Transactions`) & Catalog (`Catalog`):** Immutable `wallet_transactions` ledger with `CSV` export, plus a bulk tariff multiplier with before/after preview.
-- **Database & Backup Inspector:** Live SQLite table/index sizes, WAL metrics, online `.backup` + `PRAGMA integrity_check`, direct download, and Telegram archive delivery.
+- **Receipts Review & Instant Delivery (`Receipts`):** Inspect bank receipt images with zoom/rotation/lightbox, instant-delivery enforcement (`Auto-Revoke` with non-negative `fraud_clawback` or `Soft Reject`), duplicate SHA-256 badges, full-amount approvals, or partial adjustments.
+- **Transactions, Financial Reports & Catalog:** Immutable `wallet_transactions` ledger with `CSV` export, dedicated Financial Reports breakdown, plus a Catalog profit-margin calculator, 1-click 30d preset plans, and bulk tariff multiplier with before/after preview.
+- **Database, Backups & Cloudflare Migration Bridge:** Live SQLite table/index sizes, WAL metrics, online `.backup` + `PRAGMA integrity_check`, manual `.db`/`.gz` upload restore, Telegram archive delivery, and interactive **Cloudflare ↔ VPS Migration Bridge** (D1 SQL export/import and direct push/pull sync).
 
 ---
 
 ## 4. Customers, Subscriptions, Referrals & Bot Customization
 
-- **Users & Configs:** Advanced filtering, bulk wallet/renewal/sync actions, link revocation, and traffic resets.
-- **Referrals (`Referrals`):** Toggle referral program, set global commission rate (`0–100%`), assign per-user overrides, and choose first-receipt or all-receipts commission mode.
-- **Customizable Bot & Mini App Texts & Buttons (`Bot Texts`):** Customize welcome, card payment, support, cooperation, replacement-renewal warning, Mini App launch button label, and all 10 main menu button labels — every field ships with clean SubFlow defaults and inline default examples.
+- **360° User Command Drawer (`Users & Configs`, `Ctrl+K`):** Click any user across tables to review/enforce receipts, toggle/reset/resend configs, roll back renewals, adjust wallets, gift subscriptions, promote/demote Telegram admins, or message them directly.
+- **Referrals (`Referrals`):** Toggle referral program, set global commission rate (`0–100%`), assign per-user overrides, and choose first-receipt or all-receipts commission mode (deferred until final receipt approval).
+- **Full Editable Bot & Mini App Texts (`Bot Texts`) & Enforced Toggles:** Search, filter by category, and customize 28+ customer-facing bot messages (welcome, card payment, forced-join prompts, trials, receipts, reminders, disabled payment notices, menu buttons, currency label) with 1-click Reset-to-Default (`↺`), plus enforced `forced_join_enabled`, `payment_card_to_card_enabled`, and `payment_wallet_enabled` toggles.
 - **Marketing & Promos:** Scoped promo codes (user, referrer, first order, product) and Telegram HTML campaign broadcaster with safe AST preview.
 
 ---

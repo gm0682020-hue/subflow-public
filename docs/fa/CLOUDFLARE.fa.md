@@ -2,8 +2,42 @@
 
 این راهنما مسیر عملی و تست‌شده برای:
 1. ترجمه دیتابیس SQLite نسخه VPS (`app.db`) به دیتابیس Cloudflare D1 (`subflow-db`)
-2. استقرار کامل پنل مدیریت و مینی‌اپ روی Cloudflare Workers + Workers Static Assets
+2. استقرار کامل پنل مدیریت و مینی‌اپ روی Cloudflare Workers + Workers Static Assets (`@subflow/cf-worker`)
 3. مسیر معکوس (تبدیل دیتابیس Cloudflare D1 به فایل استاندارد `app.db` برای بازگشت کامل به VPS)
+4. استفاده از نصب‌کننده یکپارچه (`npm run cf:install`)، سوییچر دوطرفه (`npm run cf:switch`) و **پل مهاجرت داخل پنل وب**
+
+> **نکته تفاوت معماری:** ورکر داخلی `@subflow/cf-worker` در همین مخزن، پنل مدیریت، مینی‌اپ و دیتابیس D1 را روی کلادفلر اجرا می‌کند (و `/wh/*` در حالت پیش‌نمایش بدون تداخل با ربات VPS پاسخ می‌دهد). اگر قصد دارید **خودِ ربات تلگرام نیز به صورت کامل روی کلادفلر** (با Durable Objects SQLite و Webhook کامل) اجرا شود، از مخزن اختصاصی [**`gm0682020-hue/subflow-cf`**](https://github.com/gm0682020-hue/subflow-cf) استفاده کنید.
+
+---
+
+## مسیر سریع: نصب تک‌دستوری، سوییچر CLI و پل داخل پنل وب
+
+### ۱. نصب و استقرار خودکار (`cf:install`)
+```bash
+# لینوکس / مک:
+./infra/cloudflare/install.sh
+
+# ویندوز (PowerShell):
+.\infra\cloudflare\install.ps1
+
+# یا داخل پوشه کلون‌شده پروژه:
+npm run cf:install
+```
+اسکریپت `install-cloudflare.mjs` (با فلگ‌های اختیاری `--token`، `--account-id`، `--script-name`، `--db-name`، `--import-db`، `--receipts-dir`، `--panel-domain`، `--app-url`، `--skip-build` و `--yes`) ورک‌اسپیس‌ها را بیلد کرده، دیتابیس D1 را ساخته یا متصل می‌کند، دیتابیس محلی را در صورت وجود به D1 منتقل کرده، ورکر را دیپلوی و سکرت‌ها را تنظیم می‌نماید و مشخصات غیرمحرمانه را در `.cloudflare-target.json` ذخیره می‌کند.
+
+### ۲. جابجایی دوطرفه محیط (`cf:switch`)
+```bash
+# ارسال دیتابیس و رسیدهای VPS -> کلادفلر D1 (با --redeploy همزمان بیلد و دیپلوی مجدد انجام می‌شود)
+npm run cf:switch -- --to cloudflare --redeploy
+
+# دریافت زنده دیتابیس از کلادفلر D1 -> VPS SQLite + استخراج رسیدها (با بکاپ ایمن قبل از جایگزینی)
+npm run cf:switch -- --to vps
+```
+
+### ۳. پل زنده در رابط کاربری پنل مدیریت
+در تب **گزارش و لاگ‌ها ← دیتابیس و بکاپ ← پل مهاجرت Cloudflare ↔ VPS** می‌توانید مستقیم از مرورگر:
+- فایل D1 SQL اسنپ‌شات (همراه با تصاویر رسید تا ۹۰۰ کیلوبایت) خروجی بگیرید یا ایمپورت کنید.
+- با وارد کردن `Account ID`، `Database ID` و `API Token` کلادفلر، عملیات **Push VPS → Cloudflare D1** یا **Pull Cloudflare D1 → VPS** را با یک کلیک انجام دهید.
 
 ---
 
@@ -72,10 +106,10 @@ node infra/cloudflare/scripts/deploy-cloudflare.mjs \
 3. فایل‌های استاتیک (`/assets/*`، پوسته پنل و مینی‌اپ) را در **Workers Static Assets** آپلود می‌کند.
 4. ورکر را با بایندینگ `DB` و `observability` کامل (Logs + Traces) مستقر می‌کند، سکرت‌ها را ست کرده و آدرس `https://<worker>.<subdomain>.workers.dev/panel` را برمی‌گرداند.
 
-### مرحله ۴ (در زمان تصمیم به مهاجرت دائمی): اتصال دامنه و تلگرام
+### مرحله ۴ (در زمان تصمیم به مهاجرت دائمی): اتصال دامنه و ربات
 هنگامی که تست‌ها روی `workers.dev` تایید شد و خواستید همه‌چیز را به کلادفلر منتقل کنید:
-- در Cloudflare Dashboard -> Worker -> **Settings -> Domains & Routes** دامنه `panel.domain.com` و `app.domain.com` را متصل کنید و `--panel-domain` / `--miniapp-domain` را ست کنید.
-- اگر ربات تلگرام را نیز روی کلادفلر می‌برید، سکرت `TELEGRAM_BOT_TOKEN` را روی Worker ست کرده و وب‌هوک را به آدرس Worker منتقل کنید (تا پیش از آن، ربات می‌تواند روی VPS باقی بماند و تداخلی ایجاد نخواهد شد).
+- در Cloudflare Dashboard -> Worker -> **Settings -> Domains & Routes** دامنه `panel.domain.com` و `app.domain.com` را متصل کنید و `--panel-domain` / `--app-url` را ست کنید.
+- توجه داشته باشید `@subflow/cf-worker` در این مخزن برای مدیریت و پیش‌نمایش پنل وب/مینی‌اپ روی D1 طراحی شده است؛ برای اجرای تمام‌وقت Webhook ربات تلگرام روی لبه کلادفلر بدون VPS، مخزن تکمیلی [`subflow-cf`](https://github.com/gm0682020-hue/subflow-cf) را دیپلوی کنید.
 
 ---
 

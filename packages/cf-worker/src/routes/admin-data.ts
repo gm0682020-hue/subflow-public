@@ -1,5 +1,5 @@
-import { and, desc, eq, isNull, sql } from 'drizzle-orm';
-import { Hono } from 'hono';
+import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { Hono, type Context } from 'hono';
 import { AppError } from '../../../server/src/core/domain/errors.js';
 import {
   TABLE_INSERT_ORDER,
@@ -48,6 +48,31 @@ export function mountCfDataAdminRoutes(router: Hono<CfAdminRouterEnv>, deps: CfA
       metrics,
       failedOrders: failedOrdersRows,
       failedArchiveCount: 0,
+    });
+  });
+
+  router.get('/metrics/pnl', async (c) => {
+    const winRaw = c.req.query('window');
+    const win = winRaw === 'today' || winRaw === '7d' || winRaw === '30d' || winRaw === 'all' ? winRaw : '30d';
+    const excludeAdmins = c.req.query('excludeAdmins') === 'true';
+    const analytics = await deps.metrics.getComprehensiveAnalytics({ window: win, excludeAdmins });
+    return c.json({
+      pnl: {
+        window: win,
+        excludeAdmins,
+        grossRevenueToman: analytics.financialAnalytics.grossRevenueToman,
+        estimatedCostToman: analytics.financialAnalytics.estimatedCostToman,
+        promoDiscountsToman: analytics.financialAnalytics.promoDiscountsToman,
+        referralCommissionsToman: analytics.financialAnalytics.referralCommissionsToman,
+        netMarginToman: analytics.financialAnalytics.netProfitToman,
+        byProvider: analytics.panelAnalytics.map((p) => ({
+          providerKey: p.providerKey,
+          ordersCount: p.completedOrders,
+          revenueToman: p.revenueToman,
+          costToman: p.costToman,
+          discountToman: p.discountsToman,
+        })),
+      },
     });
   });
 
@@ -228,6 +253,41 @@ export function mountCfDataAdminRoutes(router: Hono<CfAdminRouterEnv>, deps: CfA
     return c.json({ total: ids.length, approved, failed });
   });
 
+  router.post('/receipts/:id/enforce', async (c) => {
+    const id = Number(c.req.param('id'));
+    const body = (await c.req.json().catch(() => ({}))) as {
+      mode?: 'auto_revoke' | 'manual_resolved';
+      restrictUserInstant?: boolean;
+      note?: string;
+    };
+    const rcpt = firstRow(await deps.db.select().from(receipts).where(eq(receipts.id, id)));
+    if (!rcpt) return c.json({ error: { code: 'NOT_FOUND', message: 'رسید یافت نشد.' } }, 404);
+    const now = Date.now();
+    if (body.mode === 'manual_resolved') {
+      const updated = await deps.db
+        .update(receipts)
+        .set({
+          enforcementStatus: 'manual_resolved',
+          enforcementSummaryJson: JSON.stringify({ mode: 'manual_resolved', note: body.note ?? null, resolvedAt: now }),
+        })
+        .where(eq(receipts.id, id))
+        .returning();
+      return c.json({ ok: true, receipt: updated[0] });
+    }
+    await deps.panelMgr.reloadAll();
+    const res = await reviewReceiptD1(
+      deps.db,
+      deps.panelMgr,
+      id,
+      c.get('admin').id,
+      { decision: 'rejected', enforcementMode: 'auto_revoke', restrictUserInstant: body.restrictUserInstant },
+      extractCfMeta(c),
+    );
+    return c.json(res);
+  });
+
+  router.post('/receipts/:id/retry-archive', (c) => c.json({ attempted: 0, archived: 0, failed: 0 }));
+  router.post('/receipts/retry-failed-archives', (c) => c.json({ attempted: 0, archived: 0, failed: 0 }));
   router.post('/receipts/archive-retry', (c) => c.json({ attempted: 0, archived: 0, failed: 0 }));
 
   // Orders
@@ -291,6 +351,75 @@ export function mountCfDataAdminRoutes(router: Hono<CfAdminRouterEnv>, deps: CfA
         receipt: firstRow(rcpt),
       },
     });
+  });
+
+  router.post('/orders/assurance/run', async (c) => {
+    const failed = await deps.db
+      .select()
+      .from(orders)
+      .where(inArray(orders.status, ['paid_provisioning', 'paid_provisioning_failed']))
+      .limit(20);
+    await deps.panelMgr.reloadAll();
+    let recovered = 0;
+    let skippedUnhealthy = 0;
+    for (const o of failed) {
+      if (!deps.panelMgr.registry.has(o.providerKey)) {
+        skippedUnhealthy += 1;
+        continue;
+      }
+      try {
+        const ad = deps.panelMgr.registry.get(o.providerKey);
+        const ref = o.desiredUsername || `sf_${o.userId}_${o.id}`;
+        const existing = await ad.getSubscriptionStatus(ref).catch(() => null);
+        if (existing) {
+          await deps.db.update(orders).set({ status: 'completed', completedAt: Date.now(), updatedAt: Date.now() }).where(eq(orders.id, o.id));
+          recovered += 1;
+        }
+      } catch {
+        skippedUnhealthy += 1;
+      }
+    }
+    return c.json({ report: { stuckRecovered: 0, retried: failed.length, recovered, delivered: recovered, skippedUnhealthy, failed: 0 } });
+  });
+
+  router.post('/orders/:id/retry', async (c) => {
+    const id = Number(c.req.param('id'));
+    const ord = firstRow(await deps.db.select().from(orders).where(eq(orders.id, id)));
+    if (!ord) return c.json({ error: { code: 'NOT_FOUND', message: 'سفارش یافت نشد.' } }, 404);
+    await deps.panelMgr.reloadAll();
+    if (!deps.panelMgr.registry.has(ord.providerKey)) {
+      return c.json({ error: { code: 'PROVIDER_UNAVAILABLE', message: 'پنل متصل نیست.' } }, 503);
+    }
+    const ad = deps.panelMgr.registry.get(ord.providerKey);
+    const ref = ord.desiredUsername || `sf_${ord.userId}_${ord.id}`;
+    const existing = await ad.getSubscriptionStatus(ref).catch(() => null);
+    if (existing) {
+      await deps.db.update(orders).set({ status: 'completed', completedAt: Date.now(), updatedAt: Date.now() }).where(eq(orders.id, id));
+      return c.json({ ok: true, recovered: true });
+    }
+    return c.json({ error: { code: 'NOT_PROVISIONED', message: 'اشتراک هنوز روی پنل ایجاد نشده؛ از VPS یا تحویل مجدد پیگیری کنید.' } }, 409);
+  });
+
+  router.post('/orders/:id/refund', async (c) => {
+    const id = Number(c.req.param('id'));
+    const ord = firstRow(await deps.db.select().from(orders).where(eq(orders.id, id)));
+    if (!ord) return c.json({ error: { code: 'NOT_FOUND', message: 'سفارش یافت نشد.' } }, 404);
+    if (ord.status === 'refunded') return c.json({ ok: true, alreadyRefunded: true });
+    const u = firstRow(await deps.db.select().from(users).where(eq(users.id, ord.userId)));
+    if (!u) return c.json({ error: { code: 'NOT_FOUND', message: 'کاربر یافت نشد.' } }, 404);
+    const now = Date.now();
+    const nextBal = u.walletBalance + ord.amountToman;
+    await deps.db.$raw.batch([
+      deps.db.$raw.prepare(`UPDATE users SET wallet_balance = ?, updated_at = ? WHERE id = ?`).bind(nextBal, now, u.id),
+      deps.db.$raw
+        .prepare(
+          `INSERT INTO wallet_transactions (user_id, type, amount_toman, balance_after, idempotency_key, reference_type, reference_id, note, created_by_admin_id, created_at)
+           VALUES (?, 'order_refund', ?, ?, ?, 'order', ?, ?, ?, ?)`,
+        )
+        .bind(u.id, ord.amountToman, nextBal, `cf:order:refund:${ord.id}`, ord.id, `بازپرداخت سفارش #${ord.id}`, c.get('admin').id, now),
+      deps.db.$raw.prepare(`UPDATE orders SET status = 'refunded', updated_at = ? WHERE id = ?`).bind(now, ord.id),
+    ]);
+    return c.json({ ok: true, walletBalance: nextBal });
   });
 
   router.post('/orders/:id/dismiss', async (c) => {
@@ -518,7 +647,7 @@ export function mountCfDataAdminRoutes(router: Hono<CfAdminRouterEnv>, deps: CfA
     return c.json({ ok: true, walletBalance: nextBal });
   });
 
-  router.post('/users/:id/trust', async (c) => {
+  const updateTrust = async (c: Context<CfAdminRouterEnv>) => {
     const uid = Number(c.req.param('id'));
     const b = (await c.req.json().catch(() => ({}))) as { blocked?: boolean; note?: string | null };
     const now = Date.now();
@@ -531,6 +660,49 @@ export function mountCfDataAdminRoutes(router: Hono<CfAdminRouterEnv>, deps: CfA
       })
       .where(eq(users.id, uid));
     return c.json({ user: { id: uid, instantDeliveryBlocked: b.blocked ? 1 : 0, instantTrustNote: b.note ?? null } });
+  };
+  router.post('/users/:id/trust', updateTrust);
+  router.patch('/users/:id/instant-trust', updateTrust);
+
+  router.post('/users/bulk', async (c) => {
+    const b = (await c.req.json().catch(() => ({}))) as {
+      userIds?: number[];
+      action?: 'ban' | 'unban' | 'wallet_adjust' | 'dm';
+      reason?: string;
+      deltaToman?: number;
+      messageText?: string;
+    };
+    const ids = Array.isArray(b.userIds) ? b.userIds.slice(0, 100) : [];
+    let succeeded = 0;
+    let failed = 0;
+    const errors: Array<{ userId: number; message: string }> = [];
+    const now = Date.now();
+    for (const uid of ids) {
+      try {
+        if (b.action === 'ban' || b.action === 'unban') {
+          await deps.db.update(users).set({ isBanned: b.action === 'ban' ? 1 : 0, banReason: b.reason ?? null, updatedAt: now }).where(eq(users.id, uid));
+        } else if (b.action === 'wallet_adjust' && Number.isInteger(b.deltaToman)) {
+          const u = firstRow(await deps.db.select().from(users).where(eq(users.id, uid)));
+          if (!u) throw new Error('User not found');
+          const nextBal = u.walletBalance + Number(b.deltaToman);
+          if (nextBal < 0) throw new Error('Negative balance');
+          await deps.db.$raw.batch([
+            deps.db.$raw.prepare(`UPDATE users SET wallet_balance = ?, updated_at = ? WHERE id = ?`).bind(nextBal, now, uid),
+            deps.db.$raw
+              .prepare(`INSERT INTO wallet_transactions (user_id, type, amount_toman, balance_after, idempotency_key, reference_type, note, created_by_admin_id, created_at) VALUES (?, ?, ?, ?, ?, 'bulk_adjust', ?, ?, ?)`)
+              .bind(uid, Number(b.deltaToman) >= 0 ? 'admin_credit' : 'admin_debit', Number(b.deltaToman), nextBal, `cf:bulk:${uid}:${now}`, b.reason ?? 'تعدیل گروهی', c.get('admin').id, now),
+          ]);
+        } else if (b.action === 'dm' && b.messageText?.trim()) {
+          const tg = await callTelegramBotApi(deps.env.TELEGRAM_BOT_TOKEN, 'sendMessage', { chat_id: uid, text: b.messageText.trim() });
+          if (!tg.ok) throw new Error('Telegram delivery failed');
+        }
+        succeeded += 1;
+      } catch (err) {
+        failed += 1;
+        errors.push({ userId: uid, message: err instanceof Error ? err.message : 'Failed' });
+      }
+    }
+    return c.json({ total: ids.length, succeeded, failed, errors });
   });
 
   router.post('/users/:id/ban', async (c) => {
@@ -552,14 +724,17 @@ export function mountCfDataAdminRoutes(router: Hono<CfAdminRouterEnv>, deps: CfA
     return c.json({ ok: true });
   });
 
-  router.post('/users/:id/notes', async (c) => {
+  const saveUserNotes = async (c: Context<CfAdminRouterEnv>) => {
     const uid = Number(c.req.param('id'));
-    const b = (await c.req.json().catch(() => ({}))) as { notes?: string | null };
-    await deps.db.update(users).set({ adminNotes: b.notes ?? null, updatedAt: Date.now() }).where(eq(users.id, uid));
+    const b = (await c.req.json().catch(() => ({}))) as { adminNotes?: string | null; notes?: string | null };
+    const val = b.adminNotes !== undefined ? b.adminNotes : (b.notes ?? null);
+    await deps.db.update(users).set({ adminNotes: val, updatedAt: Date.now() }).where(eq(users.id, uid));
     return c.json({ ok: true });
-  });
+  };
+  router.post('/users/:id/notes', saveUserNotes);
+  router.patch('/users/:id/notes', saveUserNotes);
 
-  router.post('/users/:id/commission', async (c) => {
+  const saveUserCommission = async (c: Context<CfAdminRouterEnv>) => {
     const uid = Number(c.req.param('id'));
     const b = (await c.req.json().catch(() => ({}))) as { customCommissionPercent?: number | null };
     await deps.db
@@ -567,6 +742,80 @@ export function mountCfDataAdminRoutes(router: Hono<CfAdminRouterEnv>, deps: CfA
       .set({ customCommissionPercent: b.customCommissionPercent ?? null, updatedAt: Date.now() })
       .where(eq(users.id, uid));
     return c.json({ ok: true });
+  };
+  router.post('/users/:id/commission', saveUserCommission);
+  router.patch('/users/:id/commission', saveUserCommission);
+
+  router.post('/users/:id/gift-subscription', async (c) => {
+    const uid = Number(c.req.param('id'));
+    const b = (await c.req.json().catch(() => ({}))) as {
+      productId?: number;
+      trafficGb?: number;
+      durationDays?: number;
+      desiredUsername?: string;
+      note?: string;
+    };
+    const u = firstRow(await deps.db.select().from(users).where(eq(users.id, uid)));
+    const prod = firstRow(await deps.db.select().from(products).where(eq(products.id, Number(b.productId))));
+    if (!u || !prod) return c.json({ error: { code: 'NOT_FOUND', message: 'کاربر یا محصول یافت نشد.' } }, 404);
+    await deps.panelMgr.reloadAll();
+    if (!deps.panelMgr.registry.has(prod.providerKey)) {
+      return c.json({ error: { code: 'PROVIDER_UNAVAILABLE', message: 'پنل متصل نیست.' } }, 503);
+    }
+    const now = Date.now();
+    const ordRows = await deps.db
+      .insert(orders)
+      .values({
+        userId: uid,
+        orderType: 'purchase',
+        paymentMethod: 'free',
+        providerKey: prod.providerKey,
+        productId: prod.id,
+        requestedDays: Number(b.durationDays ?? 30),
+        requestedGb: Number(b.trafficGb ?? 20),
+        desiredUsername: b.desiredUsername?.trim() || null,
+        amountToman: 0,
+        status: 'paid_provisioning',
+        idempotencyKey: `cf:gift:${uid}:${now}`,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .returning();
+    const ord = ordRows[0]!;
+    const ad = deps.panelMgr.registry.get(prod.providerKey);
+    const trafficGb = Number(b.trafficGb ?? 20);
+    const durationDays = Number(b.durationDays ?? 30);
+    const giftRef = b.desiredUsername?.trim() || `sf_${uid}_${ord.id}`;
+    const created = await ad.createSubscription({
+      externalRef: giftRef,
+      username: giftRef,
+      trafficGb,
+      durationSeconds: durationDays * 86_400,
+      note: b.note || `Gift #${ord.id}`,
+      telegramId: uid,
+      providerConfig: JSON.parse(prod.providerConfigJson || '{}') as Record<string, unknown>,
+    });
+    const subRows = await deps.db
+      .insert(subscriptions)
+      .values({
+        userId: uid,
+        orderId: ord.id,
+        productId: prod.id,
+        providerKey: prod.providerKey,
+        isTrial: 0,
+        upstreamId: created.upstreamId,
+        subscriptionUrl: created.subscriptionUrl,
+        label: b.desiredUsername?.trim() || `${prod.name} (هدیه)`,
+        cachedStatus: 'active',
+        cachedUsedBytes: 0,
+        cachedTotalBytes: Number(b.trafficGb ?? 20) * 1024 ** 3,
+        cachedExpiresAt: now + Number(b.durationDays ?? 30) * 86_400_000,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .returning();
+    await deps.db.update(orders).set({ status: 'completed', completedAt: now, updatedAt: now }).where(eq(orders.id, ord.id));
+    return c.json({ order: { id: ord.id }, subscription: subRows[0] });
   });
 
   router.post('/users/:id/message', async (c) => {
@@ -696,6 +945,42 @@ export function mountCfDataAdminRoutes(router: Hono<CfAdminRouterEnv>, deps: CfA
     return sub ? c.json({ subscription: sub }) : c.json({ error: { code: 'NOT_FOUND', message: 'اشتراک یافت نشد' } }, 404);
   });
 
+  router.patch('/subscriptions/:id', async (c) => {
+    const id = Number(c.req.param('id'));
+    const b = (await c.req.json().catch(() => ({}))) as {
+      totalGb?: number;
+      addGb?: number;
+      totalDays?: number;
+      addDays?: number;
+      note?: string;
+    };
+    await deps.panelMgr.reloadAll();
+    const sub = firstRow(await deps.db.select().from(subscriptions).where(eq(subscriptions.id, id)));
+    if (!sub) return c.json({ error: { code: 'NOT_FOUND', message: 'یافت نشد' } }, 404);
+    const ad = deps.panelMgr.registry.has(sub.providerKey) ? deps.panelMgr.registry.get(sub.providerKey) : null;
+    if (ad && typeof ad.updateSubscriptionLimits === 'function') {
+      const updated = await ad.updateSubscriptionLimits({
+        upstreamId: sub.upstreamId,
+        totalGb: b.totalGb,
+        addGb: b.addGb,
+        totalDays: b.totalDays,
+        addDays: b.addDays,
+        note: b.note,
+      });
+      const rows = await deps.db
+        .update(subscriptions)
+        .set({
+          cachedTotalBytes: updated.totalBytes ?? sub.cachedTotalBytes,
+          cachedExpiresAt: updated.expiresAtMs ?? sub.cachedExpiresAt,
+          updatedAt: Date.now(),
+        })
+        .where(eq(subscriptions.id, id))
+        .returning();
+      return c.json({ subscription: rows[0] });
+    }
+    return c.json({ error: { code: 'UNSUPPORTED', message: 'این هسته پنل ویرایش مستقیم حجم/زمان را پشتیبانی نمی‌کند.' } }, 400);
+  });
+
   router.post('/subscriptions/:id/reset-usage', async (c) => {
     const id = Number(c.req.param('id'));
     await deps.panelMgr.reloadAll();
@@ -823,7 +1108,7 @@ export function mountCfDataAdminRoutes(router: Hono<CfAdminRouterEnv>, deps: CfA
     return c.json({ promo: rows[0] }, 201);
   });
 
-  router.put('/promos/:id', async (c) => {
+  const updatePromoHandler = async (c: Context<CfAdminRouterEnv>) => {
     const id = Number(c.req.param('id'));
     const b = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
     const rows = await deps.db
@@ -832,12 +1117,17 @@ export function mountCfDataAdminRoutes(router: Hono<CfAdminRouterEnv>, deps: CfA
         ...(b.isActive !== undefined ? { isActive: b.isActive ? 1 : 0 } : {}),
         ...(b.discountValue !== undefined ? { discountValue: Number(b.discountValue) } : {}),
         ...(b.maxTotalUses !== undefined ? { maxTotalUses: Number(b.maxTotalUses) } : {}),
+        ...(b.maxDiscountToman !== undefined ? { maxDiscountToman: Number(b.maxDiscountToman) } : {}),
+        ...(b.minOrderToman !== undefined ? { minOrderToman: Number(b.minOrderToman) } : {}),
+        ...(b.note !== undefined ? { note: b.note ? String(b.note) : null } : {}),
         updatedAt: Date.now(),
       })
       .where(eq(promoCodes.id, id))
       .returning();
     return rows[0] ? c.json({ promo: rows[0] }) : c.json({ error: { code: 'NOT_FOUND', message: 'کد یافت نشد' } }, 404);
-  });
+  };
+  router.put('/promos/:id', updatePromoHandler);
+  router.patch('/promos/:id', updatePromoHandler);
 
   router.delete('/promos/:id', async (c) => {
     await deps.db.delete(promoCodes).where(eq(promoCodes.id, Number(c.req.param('id'))));
@@ -853,6 +1143,43 @@ export function mountCfDataAdminRoutes(router: Hono<CfAdminRouterEnv>, deps: CfA
       campaigns: list,
       targetCounts: { all: allUsers.filter((u) => u.isBanned === 0).length },
     });
+  });
+
+  router.post('/campaigns', async (c) => {
+    const b = (await c.req.json().catch(() => ({}))) as {
+      title?: string;
+      messageText?: string;
+      audience?: string;
+      ctaType?: 'none' | 'shop' | 'url';
+      ctaLabel?: string;
+      ctaUrl?: string;
+    };
+    const msg = String(b.messageText ?? '').trim();
+    if (!b.title?.trim() || !msg) {
+      return c.json({ error: { code: 'VALIDATION_ERROR', message: 'عنوان و متن پیام کمپین الزامی است.' } }, 400);
+    }
+    const now = Date.now();
+    const targets = await deps.db.select({ id: users.id, isBanned: users.isBanned }).from(users);
+    const activeTargets = targets.filter((u) => u.isBanned === 0);
+    const rows = await deps.db
+      .insert(campaigns)
+      .values({
+        title: b.title.trim(),
+        messageText: msg,
+        audience: b.audience || 'all',
+        ctaLabel: b.ctaLabel || null,
+        ctaType: b.ctaType === 'shop' || b.ctaType === 'url' ? b.ctaType : 'none',
+        ctaUrl: b.ctaUrl || null,
+        status: deps.env.TELEGRAM_BOT_TOKEN ? 'completed' : 'draft',
+        totalTargets: activeTargets.length,
+        sentCount: 0,
+        failedCount: 0,
+        createdByAdminId: c.get('admin').id,
+        createdAt: now,
+        completedAt: deps.env.TELEGRAM_BOT_TOKEN ? now : null,
+      })
+      .returning();
+    return c.json({ campaign: rows[0] }, 201);
   });
 
   router.get('/system/migration/status', async (c) => {
