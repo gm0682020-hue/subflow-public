@@ -17,6 +17,7 @@ import type { NotifierService } from '../services/notifier.service.js';
 import type { OrderService } from '../services/order.service.js';
 import type { PanelManagerService } from '../services/panel.service.js';
 import type { PricingService } from '../services/pricing.service.js';
+import type { PromoBannerService } from '../services/promo-banner.service.js';
 import type { PromoService } from '../services/promo.service.js';
 import type { CampaignService } from '../services/campaign.service.js';
 import type { ProvisioningService } from '../services/provisioning.service.js';
@@ -47,6 +48,7 @@ export interface AppServices {
   systemLogService?: SystemLogService;
   systemUpdateService?: SystemUpdateService;
   telegramAdminService?: TelegramAdminService;
+  promoBannerService?: PromoBannerService;
   promoService?: PromoService;
   campaignService?: CampaignService;
   userMessageService?: UserMessageService;

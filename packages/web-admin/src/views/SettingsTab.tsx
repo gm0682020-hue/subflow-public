@@ -12,6 +12,7 @@ import {
   type TelegramAdminEntry,
 } from '../api/client.js';
 import brandEmblemImg from '../assets/brand-emblem.png';
+import { BannerStudioCard } from '../components/BannerStudioCard.js';
 import { SvgProgressBar } from '../components/Charts.js';
 import { Field, fmtNum } from '../components/Field.js';
 import { HelpTip } from '../components/HelpTip.js';
@@ -2085,6 +2086,20 @@ export function SettingsTab(props: {
                 <div class="html-preview-bubble">{previewMsg || '—'}</div>
               </div>
             </div>
+
+            <BannerStudioCard
+              uiCopy={uiCopy}
+              settingsObj={settingsObj}
+              referralPercent={refPct}
+              busyKey={props.busyKey}
+              onChangeConfig={(next) =>
+                props.onChangeSettings({
+                  ...settingsObj,
+                  promo_banners_config: next,
+                })
+              }
+              onRunAction={props.onRunAction}
+            />
           </div>
         );
       })()}

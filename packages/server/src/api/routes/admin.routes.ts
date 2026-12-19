@@ -31,7 +31,12 @@ import {
 import { VpsMigrationService } from '../../services/vps-migration.service.js';
 import { updatePromoSchema } from '../../services/promo.service.js';
 import {
+  isValidBannerId,
+  type BannerId,
+} from '../../services/promo-banner.service.js';
+import {
   channelConfigSchema,
+  promoBannersConfigSchema,
   resolveTelegramMenuButtonLabel,
   runtimeSettingsSchema,
   type RuntimeSettings,
@@ -151,6 +156,7 @@ export function serializeAdminSettings(s: RuntimeSettings) {
     instant_delivery_auto_restrict_on_reject: s.instant_delivery_auto_restrict_on_reject,
     reminders_low_hours: s.reminders_low_hours,
     referral_show_pending_notice: s.referral_show_pending_notice,
+    promo_banners_config: s.promo_banners_config,
   };
 }
 
@@ -1129,6 +1135,143 @@ export function createAdminRoutes(
     const result = await deps.notifierService.sendSystemAlert(
       `🔔 <b>اعلان آزمایشی مدیریت</b>\nارسال‌شده توسط ادمین: <code>${escapeTelegramHtml(admin.username)}</code>`,
     );
+    return c.json(result);
+  });
+
+  // ── Promotional & Referral Banners Studio ──────────────────────────────────
+  const sendBannerSchema = z.object({
+    bannerId: z.string().trim().optional(),
+    sendAll: z.boolean().optional(),
+    caption: z.string().trim().max(900).optional(),
+    buttonLabel: z.string().trim().max(64).optional(),
+    chatId: z.number().int().positive().optional(),
+  });
+
+  router.get('/banners', (c) => {
+    if (!deps.promoBannerService) {
+      return c.json({ error: { code: 'UNAVAILABLE', message: 'سرویس بنرها در دسترس نیست.' } }, 503);
+    }
+    return c.json(deps.promoBannerService.getCatalog());
+  });
+
+  router.get('/banners/:id/image', (c) => {
+    if (!deps.promoBannerService) {
+      return c.body(null, 503);
+    }
+    const id = c.req.param('id').trim();
+    if (!isValidBannerId(id)) {
+      return c.json({ error: { code: 'INVALID_ID', message: 'شناسه بنر نامعتبر است.' } }, 400);
+    }
+    const asset = deps.promoBannerService.resolveAsset(id);
+    if (!asset) {
+      return c.json({ error: { code: 'NOT_FOUND', message: 'تصویر بنر یافت نشد.' } }, 404);
+    }
+    const buf = fs.readFileSync(asset.filePath);
+    return new Response(buf, {
+      status: 200,
+      headers: {
+        'Content-Type': asset.contentType,
+        'Content-Length': String(buf.byteLength),
+        'Cache-Control': 'private, max-age=120',
+        'X-Content-Type-Options': 'nosniff',
+      },
+    });
+  });
+
+  router.post('/banners/custom', async (c) => {
+    if (!deps.promoBannerService) {
+      return c.json({ error: { code: 'UNAVAILABLE', message: 'سرویس بنرها در دسترس نیست.' } }, 503);
+    }
+    const form = await c.req.parseBody().catch(() => null);
+    const file = form?.file;
+    if (!(file instanceof File)) {
+      return c.json({ error: { code: 'MISSING_FILE', message: 'فایل تصویر بنر انتخاب نشده است.' } }, 400);
+    }
+    try {
+      const buf = Buffer.from(await file.arrayBuffer());
+      const saved = deps.promoBannerService.saveCustomBannerBuffer(buf);
+      deps.auditService.record({
+        adminUserId: c.get('admin').id,
+        action: 'banner.custom.upload',
+        targetType: 'settings',
+        targetId: 'custom',
+        ...extractReqMeta(c, trustProxy),
+        payload: { sizeBytes: saved.sizeBytes, contentType: saved.contentType },
+      });
+      return c.json({ ok: true, sizeBytes: saved.sizeBytes, contentType: saved.contentType }, 201);
+    } catch (err) {
+      return c.json(
+        { error: { code: 'UPLOAD_ERROR', message: err instanceof Error ? err.message : 'آپلود بنر ناموفق بود.' } },
+        400,
+      );
+    }
+  });
+
+  router.delete('/banners/custom', (c) => {
+    if (!deps.promoBannerService) {
+      return c.json({ error: { code: 'UNAVAILABLE', message: 'سرویس بنرها در دسترس نیست.' } }, 503);
+    }
+    const removed = deps.promoBannerService.deleteCustomBanner();
+    const cur = deps.settingsService.getAll().promo_banners_config;
+    if (cur.activeBannerId === 'custom' || cur.referralBannerId === 'custom') {
+      deps.settingsService.updateMany(
+        {
+          promo_banners_config: {
+            ...cur,
+            activeBannerId: cur.activeBannerId === 'custom' ? 'neon' : cur.activeBannerId,
+            referralBannerId: cur.referralBannerId === 'custom' ? 'same' : cur.referralBannerId,
+          },
+        },
+        c.get('admin').id,
+        extractReqMeta(c, trustProxy),
+      );
+    }
+    deps.auditService.record({
+      adminUserId: c.get('admin').id,
+      action: 'banner.custom.delete',
+      targetType: 'settings',
+      targetId: 'custom',
+      ...extractReqMeta(c, trustProxy),
+      payload: { removed },
+    });
+    return c.json({ ok: true, removed });
+  });
+
+  router.post('/banners/send', async (c) => {
+    if (!deps.promoBannerService) {
+      return c.json({ error: { code: 'UNAVAILABLE', message: 'سرویس بنرها در دسترس نیست.' } }, 503);
+    }
+    const body = await c.req.json().catch(() => null);
+    const parsed = sendBannerSchema.safeParse(body ?? {});
+    if (!parsed.success) {
+      return c.json({ error: { code: 'INVALID_PAYLOAD', message: 'اطلاعات ارسال بنر نامعتبر است.' } }, 400);
+    }
+    const bannerId: BannerId | undefined =
+      parsed.data.bannerId && isValidBannerId(parsed.data.bannerId)
+        ? parsed.data.bannerId
+        : undefined;
+    if (!parsed.data.sendAll && parsed.data.bannerId && !bannerId) {
+      return c.json({ error: { code: 'INVALID_ID', message: 'شناسه بنر نامعتبر است.' } }, 400);
+    }
+    const result = await deps.promoBannerService.sendBannersToAdmins({
+      bannerId,
+      sendAll: parsed.data.sendAll === true,
+      caption: parsed.data.caption,
+      buttonLabel: parsed.data.buttonLabel,
+      chatId: parsed.data.chatId,
+    });
+    deps.auditService.record({
+      adminUserId: c.get('admin').id,
+      action: parsed.data.sendAll ? 'banner.send_all' : 'banner.send',
+      targetType: 'telegram',
+      targetId: parsed.data.sendAll ? 'all' : (bannerId ?? 'active'),
+      ...extractReqMeta(c, trustProxy),
+      payload: {
+        recipients: result.recipients.length,
+        sentCount: result.sentCount,
+        failedCount: result.failedCount,
+      },
+    });
     return c.json(result);
   });
 
@@ -2894,6 +3037,24 @@ export function createAdminRoutes(
           ...incoming,
           lastError: sameChat && incoming.lastError === undefined ? curAlerts.lastError : incoming.lastError ?? null,
         });
+      }
+      if (body.promo_banners_config && typeof body.promo_banners_config === 'object') {
+        const curBanners = deps.settingsService.getAll().promo_banners_config;
+        const incoming = body.promo_banners_config as Record<string, unknown>;
+        const parsedBanners = promoBannersConfigSchema.safeParse({
+          ...curBanners,
+          ...incoming,
+          bannerOverrides: {
+            ...(curBanners.bannerOverrides ?? {}),
+            ...((incoming.bannerOverrides && typeof incoming.bannerOverrides === 'object')
+              ? (incoming.bannerOverrides as Record<string, unknown>)
+              : {}),
+          },
+        });
+        if (!parsedBanners.success) {
+          return c.json({ error: { code: 'VALIDATION_ERROR', message: 'تنظیمات بنرها نامعتبر است.' } }, 400);
+        }
+        body.promo_banners_config = parsedBanners.data;
       }
       if (body.forced_join_channel) {
         const curForced = deps.settingsService.getAll().forced_join_channel;

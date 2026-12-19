@@ -816,6 +816,47 @@ export interface AdminUiCopy {
     referralSubtabDesc: string;
     referralTextPlaceholderHint: string;
     referralPreviewLabel: string;
+    bannerStudio: {
+      galleryTitle: string;
+      galleryDesc: string;
+      uploadCustomBtn: string;
+      deleteCustomBtn: string;
+      sendAllBtnPrefix: string;
+      sendingLabel: string;
+      loadErrorFallback: string;
+      uploadSuccess: string;
+      deleteSuccess: string;
+      sendOneSuccess: string;
+      sendAllSuccessPrefix: string;
+      noAdminError: string;
+      sendErrorFallback: string;
+      activeBadge: string;
+      selectBtn: string;
+      sendOneBtn: string;
+      editOverrideBtn: string;
+      closeOverrideBtn: string;
+      overrideCaptionLabel: string;
+      overrideButtonLabel: string;
+      adminSectionTitle: string;
+      adminSectionDesc: string;
+      adminButtonLabel: string;
+      activeBannerLabel: string;
+      adminCaptionLabel: string;
+      referralSectionTitle: string;
+      referralSectionDesc: string;
+      twoMsgToggleLabel: string;
+      referralBannerLabel: string;
+      sameAsActiveOption: string;
+      forwardBtnLabel: string;
+      statsTemplateLabel: string;
+      statsVarsHint: string;
+      forwardCaptionLabel: string;
+      forwardVarsHint: string;
+      previewTopLabel: string;
+      previewBottomLabel: string;
+      currencyFallback: string;
+      sampleButtonFallback: string;
+    };
     tgWebhookTitle: string;
     tgBotUsernameLabel: string;
     tgWebhookUrlLabel: string;
@@ -2106,6 +2147,18 @@ export type LoginResponse =
       appVersion?: string;
     };
 
+export interface PromoBannersConfig {
+  activeBannerId: 'neon' | 'luxury' | 'light' | 'minimal' | 'promo' | 'clean' | 'custom';
+  adminPromoCaption: string;
+  adminPromoButtonLabel: string;
+  referralTwoMessageMode: boolean;
+  referralBannerId: 'same' | 'neon' | 'luxury' | 'light' | 'minimal' | 'promo' | 'clean' | 'custom';
+  referralStatsTemplate: string;
+  referralForwardCaption: string;
+  referralForwardButtonLabel: string;
+  bannerOverrides: Record<string, { caption?: string; buttonLabel?: string }>;
+}
+
 export const adminApi = {
   sessionStatus() {
     return adminFetch<
@@ -3253,6 +3306,58 @@ export const adminApi = {
   sendTestTelegramAlert() {
     return adminFetch<{ deliveredChats: number; alertsChannelDelivered: boolean }>('/telegram/test-alert', {
       method: 'POST',
+    });
+  },
+  getBanners() {
+    return adminFetch<{
+      banners: Array<{
+        id: string;
+        label: string;
+        description: string;
+        available: boolean;
+        sizeBytes: number;
+        updatedAt: number;
+        defaultCaption: string;
+        defaultButtonLabel: string;
+        effectiveCaption: string;
+        effectiveButtonLabel: string;
+      }>;
+      hasCustom: boolean;
+      customMeta: { exists: boolean; sizeBytes: number; updatedAt: number; contentType: string } | null;
+      config: PromoBannersConfig;
+      recipientIds: number[];
+      recipientCount: number;
+      botUsername: string | null;
+    }>('/banners');
+  },
+  uploadCustomBanner(file: File) {
+    const fd = new FormData();
+    fd.append('file', file);
+    return adminFetch<{ ok: boolean; sizeBytes: number; contentType: string }>('/banners/custom', {
+      method: 'POST',
+      body: fd,
+    });
+  },
+  deleteCustomBanner() {
+    return adminFetch<{ ok: boolean; removed: boolean }>('/banners/custom', {
+      method: 'DELETE',
+    });
+  },
+  sendBanners(body: {
+    bannerId?: string;
+    sendAll?: boolean;
+    caption?: string;
+    buttonLabel?: string;
+    chatId?: number;
+  }) {
+    return adminFetch<{
+      recipients: number[];
+      sentCount: number;
+      failedCount: number;
+      results: Array<{ bannerId: string; chatId: number; ok: boolean; messageId?: number; error?: string }>;
+    }>('/banners/send', {
+      method: 'POST',
+      body: JSON.stringify(body),
     });
   },
   registerTelegramWebhook() {

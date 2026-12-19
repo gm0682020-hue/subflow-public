@@ -41,6 +41,7 @@ import { NotifierService } from './services/notifier.service.js';
 import { OrderService } from './services/order.service.js';
 import { PanelManagerService } from './services/panel.service.js';
 import { PricingService } from './services/pricing.service.js';
+import { PromoBannerService } from './services/promo-banner.service.js';
 import { PromoService } from './services/promo.service.js';
 import { ProvisioningService } from './services/provisioning.service.js';
 import { ReceiptArchiveService } from './services/receipt-archive.service.js';
@@ -227,6 +228,12 @@ function buildRuntimeApp(
   );
   notifierService.attachChannelService(channelService);
   notifierService.attachTelegramAdminService(telegramAdminService);
+  const promoBannerService = new PromoBannerService(
+    dataDir,
+    settingsService,
+    bot,
+    telegramAdminService,
+  );
   notifierService.attachDb(conn.db);
   notifierService.setUrlPolicy({
     allowLoopback: env.ALLOW_LOCAL_PANEL_LOOPBACK,
@@ -312,6 +319,7 @@ function buildRuntimeApp(
     systemLogService,
     systemUpdateService,
     telegramAdminService,
+    promoBannerService,
     promoService,
     campaignService,
     userMessageService,
