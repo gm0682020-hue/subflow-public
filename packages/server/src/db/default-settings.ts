@@ -9,15 +9,15 @@ export const DEFAULT_SETTINGS: Record<string, unknown> = {
   promo_banners_config: {
     activeBannerId: 'neon',
     adminPromoCaption:
-      '<b>فروش VPN پرسرعت و بدون قطعی</b>\n\nتحویل خودکار بلافاصله پس از خرید • مناسب اندروید، آیفون، ویندوز و مک\nبرای خرید از ربات وارد شوید 👇',
-    adminPromoButtonLabel: 'خرید و تست VPN',
+      '<b>فروش VPN پرسرعت و بدون قطعی</b>\nتحویل آنی • اندروید، آیفون، ویندوز و مک\n\n{link}',
+    adminPromoButtonLabel: '',
     referralTwoMessageMode: true,
     referralBannerId: 'same',
     referralStatsTemplate:
-      '🎁 <b>دعوت دوستان و کسب پاداش</b>\n\nپورسانت شما: <b>{percent}٪</b> از هر پرداخت دوستتان\nتعداد دعوت‌های موفق: <b>{invitedCount} نفر</b>\nمجموع پاداش دریافتی: <b>{totalCommission} {currency}</b>\n\nلینک اختصاصی شما:\n{link}\n\n👇 <b>پیام پایینی</b> را مستقیم برای دوستان یا گروه‌ها فوروارد کنید؛ بنر فروش VPN همراه با لینک شما ارسال می‌شود.',
+      '<b>دعوت دوستان و کسب پاداش</b>\n\nپورسانت شما: <b>{percent}٪</b> از هر پرداخت دوستتان\nتعداد دعوت‌های موفق: <b>{invitedCount} نفر</b>\nمجموع پاداش دریافتی: <b>{totalCommission} {currency}</b>\n\nپیام پایینی آماده فوروارد مستقیم در گروه‌ها و چت‌هاست.',
     referralForwardCaption:
-      '<b>فروش VPN پرسرعت و بدون قطعی</b>\n\nتحویل آنی و خودکار در تلگرام • مناسب موبایل و کامپیوتر • امکان تست رایگان\n\nورود به ربات و خرید:\n{link}',
-    referralForwardButtonLabel: 'ورود به ربات فروش VPN',
+      '<b>فروش VPN پرسرعت و بدون قطعی</b>\nتحویل آنی • امکان تست رایگان • همه دستگاه‌ها\n\n{link}',
+    referralForwardButtonLabel: '',
     bannerOverrides: {},
   },
   payment_card_to_card_enabled: true,

@@ -470,30 +470,25 @@ export const referralBannerIdSchema = z.enum(['same', 'neon', 'luxury', 'light',
 
 export const DEFAULT_ADMIN_PROMO_CAPTION = [
   '<b>فروش VPN پرسرعت و بدون قطعی</b>',
+  'تحویل آنی • اندروید، آیفون، ویندوز و مک',
   '',
-  'تحویل خودکار بلافاصله پس از خرید • مناسب اندروید، آیفون، ویندوز و مک',
-  'برای خرید از ربات وارد شوید 👇',
+  '{link}',
 ].join('\n');
 
 export const DEFAULT_REFERRAL_STATS_TEMPLATE = [
-  '🎁 <b>دعوت دوستان و کسب پاداش</b>',
+  '<b>دعوت دوستان و کسب پاداش</b>',
   '',
   'پورسانت شما: <b>{percent}٪</b> از هر پرداخت دوستتان',
   'تعداد دعوت‌های موفق: <b>{invitedCount} نفر</b>',
   'مجموع پاداش دریافتی: <b>{totalCommission} {currency}</b>',
   '',
-  'لینک اختصاصی شما:',
-  '{link}',
-  '',
-  '👇 <b>پیام پایینی</b> را مستقیم برای دوستان یا گروه‌ها فوروارد کنید؛ بنر فروش VPN همراه با لینک شما ارسال می‌شود.',
+  'پیام پایینی آماده فوروارد مستقیم در گروه‌ها و چت‌هاست.',
 ].join('\n');
 
 export const DEFAULT_REFERRAL_FORWARD_CAPTION = [
   '<b>فروش VPN پرسرعت و بدون قطعی</b>',
+  'تحویل آنی • امکان تست رایگان • همه دستگاه‌ها',
   '',
-  'تحویل آنی و خودکار در تلگرام • مناسب موبایل و کامپیوتر • امکان تست رایگان',
-  '',
-  'ورود به ربات و خرید:',
   '{link}',
 ].join('\n');
 
@@ -505,12 +500,12 @@ export const promoBannerOverrideSchema = z.object({
 export const promoBannersConfigSchema = z.object({
   activeBannerId: bannerIdSchema.default('neon'),
   adminPromoCaption: z.string().trim().max(900).default(DEFAULT_ADMIN_PROMO_CAPTION),
-  adminPromoButtonLabel: z.string().trim().max(64).default('خرید و تست VPN'),
+  adminPromoButtonLabel: z.string().trim().max(64).default(''),
   referralTwoMessageMode: z.boolean().default(true),
   referralBannerId: referralBannerIdSchema.default('same'),
   referralStatsTemplate: z.string().trim().max(1200).default(DEFAULT_REFERRAL_STATS_TEMPLATE),
   referralForwardCaption: z.string().trim().max(900).default(DEFAULT_REFERRAL_FORWARD_CAPTION),
-  referralForwardButtonLabel: z.string().trim().max(64).default('ورود به ربات فروش VPN'),
+  referralForwardButtonLabel: z.string().trim().max(64).default(''),
   bannerOverrides: z.record(z.string(), promoBannerOverrideSchema).default({}),
 });
 
@@ -519,12 +514,12 @@ export type PromoBannersConfig = z.infer<typeof promoBannersConfigSchema>;
 export const DEFAULT_PROMO_BANNERS_CONFIG: PromoBannersConfig = {
   activeBannerId: 'neon',
   adminPromoCaption: DEFAULT_ADMIN_PROMO_CAPTION,
-  adminPromoButtonLabel: 'خرید و تست VPN',
+  adminPromoButtonLabel: '',
   referralTwoMessageMode: true,
   referralBannerId: 'same',
   referralStatsTemplate: DEFAULT_REFERRAL_STATS_TEMPLATE,
   referralForwardCaption: DEFAULT_REFERRAL_FORWARD_CAPTION,
-  referralForwardButtonLabel: 'ورود به ربات فروش VPN',
+  referralForwardButtonLabel: '',
   bannerOverrides: {},
 };
 

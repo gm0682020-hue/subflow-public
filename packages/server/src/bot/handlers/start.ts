@@ -144,7 +144,7 @@ export function registerStartHandler(bot: Bot, deps: AppServices): void {
       deps,
       ctx.me?.username,
       (photo, caption, kb) =>
-        ctx.replyWithPhoto(photo, { caption, parse_mode: 'HTML', reply_markup: kb }),
+        ctx.replyWithPhoto(photo, { caption, parse_mode: 'HTML', ...(kb ? { reply_markup: kb } : {}) }),
     );
   });
 

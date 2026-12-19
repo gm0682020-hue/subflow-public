@@ -23,79 +23,79 @@ export const BUILT_IN_PROMO_BANNERS: readonly BuiltInBannerDefinition[] = [
     id: 'neon',
     fileName: 'neon.jpg',
     label: 'ذغالی مینیمال (تیره)',
-    description: 'پس‌زمینه تیره مات با تایپوگرافی درشت و آیکون ساده — شیک، خوانا و حرفه‌ای',
+    description: 'قالب ۴:۳ تیره مات با تایپوگرافی درشت — مناسب فوروارد مستقیم در گروه‌ها',
     defaultCaption: [
       '<b>فروش VPN پرسرعت و بدون قطعی</b>',
+      'تحویل آنی • اندروید، آیفون، ویندوز و مک',
       '',
-      'تحویل خودکار بلافاصله پس از خرید • مناسب اندروید، آیفون، ویندوز و مک',
-      'برای خرید از ربات وارد شوید 👇',
+      '{link}',
     ].join('\n'),
-    defaultButtonLabel: 'خرید و تست VPN',
+    defaultButtonLabel: '',
   },
   {
     id: 'light',
     fileName: 'light.jpg',
-    label: 'کاغذی روشن (مینیمال)',
-    description: 'پس‌زمینه کرم-روشن شبیه پوسترهای مدرن — وضوح بسیار بالا در همه تم‌های تلگرام',
+    label: 'کرم روشن (مینیمال)',
+    description: 'قالب ۴:۳ روشن و خوانا در همه تم‌های تلگرام',
     defaultCaption: [
-      '<b>فروش VPN — ساده، سریع و بی‌دردسر</b>',
+      '<b>فروش VPN — ساده و بدون قطعی</b>',
+      'تحویل فوری • تمدید آسان • همه دستگاه‌ها',
       '',
-      'بدون تنظیمات اضافه • تحویل فوری • تمدید سریع روی تمام دستگاه‌ها',
-      'ورود به ربات 👇',
+      '{link}',
     ].join('\n'),
-    defaultButtonLabel: 'ورود به ربات فروش VPN',
+    defaultButtonLabel: '',
   },
   {
     id: 'luxury',
     fileName: 'luxury.jpg',
     label: 'سبز تیره و لیمویی',
-    description: 'استایل فینتک تمیز و متمایز با خوانایی عالی و تاکید روی امنیت و پایداری',
+    description: 'قالب ۴:۳ سبز جنگلی با تاکید روی امنیت و قیمت منصفانه',
     defaultCaption: [
-      '<b>فروش VPN امن، پایدار و مطمئن</b>',
+      '<b>فروش VPN امن و پایدار</b>',
+      'موبایل و کامپیوتر • پشتیبانی مستقیم',
       '',
-      'اتصال پرسرعت با تحویل آنی، قیمت منصفانه و پشتیبانی واقعی',
-      'مشاهده پلن‌ها و خرید 👇',
+      '{link}',
     ].join('\n'),
-    defaultButtonLabel: 'مشاهده پلن‌های VPN',
+    defaultButtonLabel: '',
   },
   {
     id: 'minimal',
     fileName: 'minimal.jpg',
-    label: 'آبی پوستری ساده',
-    description: 'طراحی تخت و کاملاً واضح به رنگ آبی رویال — مناسب فوروارد در گروه‌ها',
+    label: 'آبی ساده (پوستری)',
+    description: 'قالب ۴:۳ آبی تخت با بیشترین وضوح در چت‌ها و گروه‌ها',
     defaultCaption: [
       '<b>فروش VPN پرسرعت و ارزان</b>',
+      'تحویل خودکار • همراه با آموزش اتصال',
       '',
-      'تحویل خودکار • پینگ پایین • همراه با آموزش اتصال قدم‌به‌قدم',
-      'سفارش آنلاین از ربات 👇',
+      '{link}',
     ].join('\n'),
-    defaultButtonLabel: 'سفارش آنلاین VPN',
+    defaultButtonLabel: '',
   },
   {
     id: 'promo',
     fileName: 'promo.jpg',
-    label: 'دوتکه تیره و نارنجی (تست و دعوت)',
-    description: 'تاکید واضح روی تست رایگان و پاداش دعوت دوستان — مناسب جذب کاربر جدید',
+    label: 'تیره و نارنجی (تست رایگان)',
+    description: 'قالب ۴:۳ با تاکید روی تست رایگان قبل از خرید',
     defaultCaption: [
-      '<b>فروش VPN با تحویل آنی + تست رایگان</b>',
+      '<b>فروش VPN با امکان تست رایگان</b>',
+      'اول کیفیت را امتحان کن، بعد خرید کن.',
       '',
-      'اول کیفیت را تست کن، بعد با خیال راحت بخر • دوستانت را دعوت کن و پاداش بگیر',
-      'ورود به ربات 👇',
+      '{link}',
     ].join('\n'),
-    defaultButtonLabel: 'دریافت تست و خرید VPN',
+    defaultButtonLabel: '',
   },
   {
     id: 'clean',
     fileName: 'clean.jpg',
     label: 'ساده بدون متن روی تصویر',
-    description: 'طرح خطی مینیمال بدون نوشته روی عکس (مناسب کپشن کاملاً دلخواه)',
+    description: 'قالب ۴:۳ مینیمال بدون نوشته روی عکس برای کپشن دلخواه',
     defaultCaption: [
-      '<b>فروش VPN سریع، ساده و همیشه در دسترس</b>',
+      '<b>فروش VPN پرسرعت و مطمئن</b>',
+      'تحویل فوری در تلگرام',
       '',
-      'تحویل فوری در تلگرام • مناسب موبایل و کامپیوتر',
-      'همین حالا وارد ربات شوید 👇',
+      '{link}',
     ].join('\n'),
-    defaultButtonLabel: 'شروع سریع (VPN)',
+    defaultButtonLabel: '',
   },
 ];
 
@@ -311,13 +311,17 @@ export class PromoBannerService {
     const def = BUILT_IN_PROMO_BANNERS.find((b) => b.id === bannerId) ?? BUILT_IN_PROMO_BANNERS[0]!;
     const isActive = cfg.activeBannerId === bannerId;
     const caption =
-      override?.caption?.trim() ||
-      (isActive ? cfg.adminPromoCaption?.trim() : '') ||
-      def.defaultCaption;
+      override?.caption !== undefined && override.caption.trim() !== ''
+        ? override.caption.trim()
+        : isActive && cfg.adminPromoCaption.trim() !== ''
+          ? cfg.adminPromoCaption.trim()
+          : def.defaultCaption;
     const buttonLabel =
-      override?.buttonLabel?.trim() ||
-      (isActive ? cfg.adminPromoButtonLabel?.trim() : '') ||
-      def.defaultButtonLabel;
+      override?.buttonLabel !== undefined
+        ? override.buttonLabel.trim()
+        : isActive
+          ? cfg.adminPromoButtonLabel.trim()
+          : def.defaultButtonLabel;
     return {
       label: def.label,
       caption,
@@ -422,12 +426,6 @@ export class PromoBannerService {
 
     const cfg = this.settingsService.getAll().promo_banners_config;
     const eff = this.resolveEffectiveCopy(bannerId, cfg);
-    const rawBody = (opts.caption ?? eff.caption).trim();
-    const caption = (opts.prefixBadge ? `${opts.prefixBadge}\n\n${rawBody}` : rawBody).slice(
-      0,
-      TELEGRAM_CAPTION_LIMIT,
-    );
-    const buttonLabel = (opts.buttonLabel ?? eff.buttonLabel).trim();
 
     let botUsername = this.bot.botInfo?.username;
     if (!botUsername && !opts.buttonUrl) {
@@ -439,6 +437,20 @@ export class PromoBannerService {
       }
     }
     const buttonUrl = opts.buttonUrl ?? (botUsername ? `https://t.me/${botUsername}` : undefined);
+    const rawBody = (opts.caption ?? eff.caption).trim();
+    const withLink = buttonUrl
+      ? /\{link\}/i.test(rawBody)
+        ? rawBody.replace(/\{link\}/gi, escapeBannerHtml(buttonUrl))
+        : rawBody.includes(buttonUrl)
+          ? rawBody
+          : `${rawBody}\n\n${escapeBannerHtml(buttonUrl)}`
+      : rawBody.replace(/\{link\}/gi, '').trim();
+    const caption = (opts.prefixBadge ? `${opts.prefixBadge}\n\n${withLink}` : withLink).slice(
+      0,
+      TELEGRAM_CAPTION_LIMIT,
+    );
+    const buttonLabel = (opts.buttonLabel ?? eff.buttonLabel).trim();
+    // Only attach an inline URL button if explicitly configured (empty = clean forwardable photo + clickable link).
     const kb = buttonUrl && buttonLabel ? new InlineKeyboard().url(buttonLabel, buttonUrl) : undefined;
 
     try {
@@ -516,18 +528,22 @@ export class PromoBannerService {
     }
 
     const results: BannerSendResult[] = [];
-    const cfg = this.settingsService.getAll().promo_banners_config;
     for (const chatId of recipients) {
+      if (opts.sendAll && this.bot) {
+        try {
+          await this.bot.api.sendMessage(
+            chatId,
+            `${targets.length} بنر آماده فوروارد — هر پیام را مستقیم برای دوستان یا گروه‌ها فوروارد کنید.`,
+          );
+        } catch {
+          // continue sending photos even if intro hint fails
+        }
+      }
       for (let i = 0; i < targets.length; i += 1) {
         const id = targets[i]!;
-        const eff = this.resolveEffectiveCopy(id, cfg);
-        const prefixBadge = opts.sendAll
-          ? `🎨 <b>بنر ${i + 1} از ${targets.length} — ${escapeBannerHtml(eff.label)}</b>`
-          : undefined;
         const res = await this.sendBannerToChat(chatId, id, {
           caption: opts.sendAll ? undefined : opts.caption,
           buttonLabel: opts.sendAll ? undefined : opts.buttonLabel,
-          prefixBadge,
         });
         results.push(res);
         if (i < targets.length - 1 || chatId !== recipients[recipients.length - 1]) {

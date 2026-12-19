@@ -270,7 +270,7 @@ export function BannerStudioCard(props: {
                   loading="lazy"
                   style={{
                     width: '100%',
-                    aspectRatio: '16 / 9',
+                    aspectRatio: '4 / 3',
                     objectFit: 'cover',
                     borderRadius: '8px',
                     display: 'block',
@@ -453,24 +453,26 @@ export function BannerStudioCard(props: {
               <img
                 src={`/api/admin/banners/${encodeURIComponent(activeReferralImgId)}/image?t=${cacheBust}`}
                 alt={t.previewBottomLabel}
-                style={{ width: '100%', aspectRatio: '16 / 9', objectFit: 'cover', borderRadius: '8px' }}
+                style={{ width: '100%', aspectRatio: '4 / 3', objectFit: 'cover', borderRadius: '8px' }}
               />
               <div style={{ whiteSpace: 'pre-wrap', fontSize: '13px', lineHeight: '1.6' }}>
                 {previewForward}
               </div>
-              <div
-                style={{
-                  textAlign: 'center',
-                  padding: '8px 12px',
-                  borderRadius: '8px',
-                  background: 'rgba(37,99,235,0.12)',
-                  color: 'var(--accent, #2563eb)',
-                  fontWeight: 600,
-                  fontSize: '13px',
-                }}
-              >
-                {cfg.referralForwardButtonLabel || t.sampleButtonFallback}
-              </div>
+              {cfg.referralForwardButtonLabel.trim() && (
+                <div
+                  style={{
+                    textAlign: 'center',
+                    padding: '8px 12px',
+                    borderRadius: '8px',
+                    background: 'rgba(37,99,235,0.12)',
+                    color: 'var(--accent, #2563eb)',
+                    fontWeight: 600,
+                    fontSize: '13px',
+                  }}
+                >
+                  {cfg.referralForwardButtonLabel.trim()}
+                </div>
+              )}
             </div>
           </div>
         </div>

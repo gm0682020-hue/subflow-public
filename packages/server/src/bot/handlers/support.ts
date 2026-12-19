@@ -21,7 +21,8 @@ function escapeHtml(raw: string): string {
 }
 
 function formatLinkHtml(link: string): string {
-  return `\u2066<code>${escapeHtml(link)}</code>\u2069`;
+  // Plain URL (not <code>) so Telegram renders it as a direct one-tap clickable link even after forwarding.
+  return escapeHtml(link);
 }
 
 export function resolvePromoBannerPath(): string | null {
@@ -93,7 +94,7 @@ export interface ReferralPhotoReplyFn {
   (
     photo: string | InputFile,
     caption: string,
-    kb: InlineKeyboard,
+    kb?: InlineKeyboard,
   ): Promise<{ photo?: Array<{ file_id?: string }> } | unknown>;
 }
 
@@ -101,20 +102,21 @@ function renderTemplateWithLink(
   template: string,
   vars: Record<string, string | number>,
   link: string,
+  appendIfMissing = true,
 ): string {
   const hasLinkToken = /\{link\}/i.test(template);
   const rendered = renderCheckoutTemplate(template, {
     ...vars,
     link: formatLinkHtml(link),
   });
-  return hasLinkToken ? rendered : `${rendered}\n\n${formatLinkHtml(link)}`;
+  return hasLinkToken || !appendIfMissing ? rendered : `${rendered}\n\n${formatLinkHtml(link)}`;
 }
 
 async function sendReferralBannerPhoto(
   deps: AppServices,
   bannerId: string,
   caption: string,
-  kb: InlineKeyboard,
+  kb: InlineKeyboard | undefined,
   replyPhotoFn: ReferralPhotoReplyFn,
 ): Promise<boolean> {
   if (caption.length > TELEGRAM_CAPTION_LIMIT) return false;
@@ -218,25 +220,20 @@ export async function showReferralView(
   const isShareableLink = /^https?:\/\//i.test(link);
 
   // Two-message forwardable mode:
-  //   Message 1 (Top): user stats, reward %, instructions + Back / Share button
-  //   Message 2 (Bottom): standalone forwardable VPN banner photo + short copy + URL button ONLY
+  //   Message 1 (Top): user stats, reward %, short hint + Back button
+  //   Message 2 (Bottom): clean forwardable VPN banner photo + short copy + direct clickable link (no button by default)
   if (bannerCfg.referralTwoMessageMode && replyPhotoFn) {
-    const statsText = renderTemplateWithLink(bannerCfg.referralStatsTemplate, templateVars, link);
+    const statsText = renderTemplateWithLink(bannerCfg.referralStatsTemplate, templateVars, link, false);
     const statsKb = new InlineKeyboard();
-    if (isShareableLink) {
-      const shareUrl = `https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent(DEFAULT_SHORT_SHARE_TEXT)}`;
-      statsKb.url('اشتراک‌گذاری سریع لینک', shareUrl).row();
-    }
     addStyledInlineButton(statsKb, '⬅️ بازگشت', 'nav:home');
     await replyFn(statsText, statsKb);
 
-    const forwardCaption = renderTemplateWithLink(bannerCfg.referralForwardCaption, templateVars, link);
-    const forwardBtnLabel = bannerCfg.referralForwardButtonLabel.trim() || 'ورود به ربات فروش VPN';
-    const forwardKb = new InlineKeyboard();
-    if (isShareableLink) {
-      // Only URL button — Telegram preserves URL buttons when forwarded to friends/groups
-      forwardKb.url(forwardBtnLabel, link);
-    }
+    const forwardCaption = renderTemplateWithLink(bannerCfg.referralForwardCaption, templateVars, link, true);
+    const forwardBtnLabel = bannerCfg.referralForwardButtonLabel.trim();
+    const forwardKb =
+      isShareableLink && forwardBtnLabel
+        ? new InlineKeyboard().url(forwardBtnLabel, link)
+        : undefined;
 
     const sentPhoto = await sendReferralBannerPhoto(
       deps,
@@ -246,7 +243,7 @@ export async function showReferralView(
       replyPhotoFn,
     );
     if (!sentPhoto) {
-      await replyFn(forwardCaption, isShareableLink ? forwardKb : undefined);
+      await replyFn(forwardCaption, forwardKb);
     }
     return;
   }
