@@ -27,9 +27,9 @@ interface PolyfillAbortSignal {
 
 export function createTelegramDispatcher(): Agent {
   return new Agent({
-    keepAliveTimeout: 30_000,
-    keepAliveMaxTimeout: 120_000,
-    connections: 12,
+    keepAliveTimeout: 45_000,
+    keepAliveMaxTimeout: 180_000,
+    connections: 32,
     pipelining: 1,
     connect: { family: 4, timeout: 10_000 },
   });
