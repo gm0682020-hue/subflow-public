@@ -1,8 +1,59 @@
-import { InlineKeyboard } from 'grammy';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { InlineKeyboard, InputFile } from 'grammy';
 import { formatToman } from '../../services/notifier.service.js';
 import { getCurrencyLabel, renderReferralInviteMessage } from '../../services/settings.service.js';
 import { addStyledInlineButton } from '../keyboards/styled.js';
 import type { AppServices } from '../types.js';
+
+const DEFAULT_SHORT_SHARE_TEXT = '✨ یک سرویس سریع، ساده و مطمئن — از طریق لینک زیر شروع کنید:';
+const TELEGRAM_CAPTION_LIMIT = 1024;
+
+let cachedBannerFileId: { key: string; fileId: string } | null = null;
+
+function escapeHtml(raw: string): string {
+  return raw.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+export function resolvePromoBannerPath(): string | null {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    path.resolve(here, '../../../assets/promo-banner.jpg'),
+    path.resolve(here, '../../../../assets/promo-banner.jpg'),
+    path.resolve(process.cwd(), 'packages/server/assets/promo-banner.jpg'),
+    path.resolve(process.cwd(), 'assets/promo-banner.jpg'),
+  ];
+  for (const cand of candidates) {
+    try {
+      if (fs.existsSync(cand)) return cand;
+    } catch {
+      // Try next candidate
+    }
+  }
+  return null;
+}
+
+export function getCachedPromoBannerSource(): { source: string | InputFile; cacheKey: string } | null {
+  const bannerPath = resolvePromoBannerPath();
+  if (!bannerPath) return null;
+  try {
+    const stat = fs.statSync(bannerPath);
+    const cacheKey = `${bannerPath}:${stat.size}:${Math.trunc(stat.mtimeMs)}`;
+    if (cachedBannerFileId && cachedBannerFileId.key === cacheKey) {
+      return { source: cachedBannerFileId.fileId, cacheKey };
+    }
+    return { source: new InputFile(bannerPath), cacheKey };
+  } catch {
+    return null;
+  }
+}
+
+export function rememberPromoBannerFileId(cacheKey: string, fileId?: string | null): void {
+  if (fileId && fileId.trim()) {
+    cachedBannerFileId = { key: cacheKey, fileId: fileId.trim() };
+  }
+}
 
 export function buildTelegramContactUrl(handleOrId: string): string | null {
   const clean = handleOrId.trim().replace(/^@/, '');
@@ -28,11 +79,20 @@ export async function showSupportView(
   await replyFn(cfg.bot_texts.support_message, kb);
 }
 
+export interface ReferralPhotoReplyFn {
+  (
+    photo: string | InputFile,
+    caption: string,
+    kb: InlineKeyboard,
+  ): Promise<{ photo?: Array<{ file_id?: string }> } | unknown>;
+}
+
 export async function showReferralView(
   userId: number,
   replyFn: (text: string, kb?: InlineKeyboard) => Promise<unknown>,
   deps: AppServices,
   botUsername?: string,
+  replyPhotoFn?: ReferralPhotoReplyFn,
 ): Promise<void> {
   const cfg = deps.settingsService.getAll();
   if (!cfg.referral_enabled) {
@@ -53,24 +113,43 @@ export async function showReferralView(
       : cfg.referral_commission_percent;
 
   const inviteMessage = renderReferralInviteMessage(cfg.bot_texts.referral_message, effectivePercent);
+  const currency = escapeHtml(getCurrencyLabel(cfg));
   const lines = [
-    `🎁 <b>دعوت دوستان و کسب درآمد</b>`,
+    `🎁 <b>دعوت دوستان • ${effectivePercent}٪ پاداش</b>`,
     '',
-    inviteMessage,
+    escapeHtml(inviteMessage),
     '',
-    `📊 <b>پورسانت فعلی:</b> ${effectivePercent}٪ از هر پرداخت دوست شما`,
-    `👥 <b>تعداد دعوت‌های موفق:</b> ${stats.invitedCount} نفر`,
-    `💰 <b>مجموع پاداش دریافتی:</b> ${formatToman(stats.totalCommissionToman)} ${getCurrencyLabel(cfg).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}`,
+    `👥 دعوت موفق: <b>${stats.invitedCount}</b>  |  💰 پاداش: <b>${formatToman(stats.totalCommissionToman)} ${currency}</b>`,
     '',
-    `🔗 <b>لینک اختصاصی دعوت شما:</b>`,
-    `\u2066<code>${link}</code>\u2069`,
+    `🔗 \u2066<code>${escapeHtml(link)}</code>\u2069`,
   ];
+  const caption = lines.join('\n');
 
   const kb = new InlineKeyboard();
   if (resolvedUsername) {
-    const shareUrl = `https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent(inviteMessage)}`;
-    kb.url('📤 اشتراک‌گذاری لینک دعوت', shareUrl).row();
+    const shareUrl = `https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent(DEFAULT_SHORT_SHARE_TEXT)}`;
+    kb.url('📤 ارسال بنر دعوت به دوستان', shareUrl).row();
   }
   addStyledInlineButton(kb, '⬅️ بازگشت', 'nav:home');
-  await replyFn(lines.join('\n'), kb);
+
+  if (replyPhotoFn && caption.length <= TELEGRAM_CAPTION_LIMIT) {
+    const banner = getCachedPromoBannerSource();
+    if (banner) {
+      try {
+        const sent = (await replyPhotoFn(banner.source, caption, kb)) as
+          | { photo?: Array<{ file_id?: string }> }
+          | undefined;
+        const largest = sent?.photo && sent.photo.length > 0 ? sent.photo[sent.photo.length - 1] : undefined;
+        if (largest?.file_id) {
+          rememberPromoBannerFileId(banner.cacheKey, largest.file_id);
+        }
+        return;
+      } catch {
+        // Clear cached file_id if Telegram rejected it, then fall back to text message
+        cachedBannerFileId = null;
+      }
+    }
+  }
+
+  await replyFn(caption, kb);
 }

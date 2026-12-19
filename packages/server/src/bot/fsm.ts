@@ -990,6 +990,8 @@ export function registerConversationAndMenuRouter(bot: Bot, deps: AppServices): 
         (text, kb) => ctx.reply(text, { parse_mode: 'HTML', ...(kb ? { reply_markup: kb } : {}) }),
         deps,
         ctx.me?.username,
+        (photo, caption, kb) =>
+          ctx.replyWithPhoto(photo, { caption, parse_mode: 'HTML', reply_markup: kb }),
       );
       return;
     }
