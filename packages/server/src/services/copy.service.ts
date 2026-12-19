@@ -1220,6 +1220,8 @@ export class CopyService {
           app_file: 'فایل اپلیکیشن',
           system_notice: 'اعلان سیستمی',
           bot_reply: 'پاسخ ربات',
+          user_inbound: 'پیام دریافتی کاربر',
+          user_callback: 'کلیک دکمه کاربر',
         },
       },
       settings: {

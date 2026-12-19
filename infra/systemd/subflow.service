@@ -11,14 +11,16 @@ WorkingDirectory=/opt/subflow
 EnvironmentFile=/etc/subflow/.env
 Environment=ENV_FILE=/etc/subflow/.env
 Environment=NODE_ENV=production
-Environment=NODE_OPTIONS=--max-old-space-size=320
+Environment="NODE_OPTIONS=--max-old-space-size=192 --optimize-for-size"
+Environment=UV_THREADPOOL_SIZE=2
+Environment=MALLOC_ARENA_MAX=2
 ExecStart=/usr/bin/node /opt/subflow/packages/server/dist/index.js
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=15
 KillSignal=SIGTERM
-MemoryHigh=350M
-MemoryMax=450M
+MemoryHigh=220M
+MemoryMax=300M
 
 NoNewPrivileges=true
 PrivateTmp=true

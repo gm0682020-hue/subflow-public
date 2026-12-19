@@ -847,6 +847,8 @@ export function buildEnglishAdminCopy(params: {
         app_file: 'App File',
         system_notice: 'System Notice',
         bot_reply: 'Bot Reply',
+        user_inbound: 'User Message (In)',
+        user_callback: 'User Button Click',
       },
     },
     settings: {

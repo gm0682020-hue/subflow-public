@@ -35,6 +35,7 @@ import {
 import { SubscriptionService } from '../src/services/subscription.service.js';
 import { TrialService } from '../src/services/trial.service.js';
 import {
+  describeIncomingUpdate,
   installTelegramOutgoingLogger,
   runWithMessageKind,
   UserMessageService,
@@ -314,6 +315,46 @@ test('UserMessageService + NotifierService capture outgoing individual messages 
     assert.equal(blockedHistory.total, 1);
     assert.equal(blockedHistory.messages[0]!.deliveryStatus, 'failed');
     assert.match(blockedHistory.messages[0]!.errorMessage ?? '', /403|blocked/i);
+
+    // Inbound logging: /start, receipt photo, callback click, and group-chat ignore
+    const startIn = describeIncomingUpdate({
+      from: { id: 7001 },
+      chat: { type: 'private' },
+      message: { message_id: 101, text: '/start ref_42' },
+    });
+    assert.ok(startIn);
+    msgService.recordIncoming(startIn);
+
+    const photoIn = describeIncomingUpdate({
+      from: { id: 7001 },
+      chat: { type: 'private' },
+      message: { message_id: 102, photo: [{}], caption: 'رسید پرداخت' },
+    });
+    assert.ok(photoIn);
+    msgService.recordIncoming(photoIn);
+
+    const cbIn = describeIncomingUpdate({
+      from: { id: 7001 },
+      callbackQuery: {
+        data: 'nav:referral',
+        message: { message_id: 103, chat: { type: 'private' } },
+      },
+    });
+    assert.ok(cbIn);
+    msgService.recordIncoming(cbIn);
+
+    const groupIgnored = describeIncomingUpdate({
+      from: { id: 7001 },
+      chat: { type: 'supergroup' },
+      message: { message_id: 104, text: 'hello group' },
+    });
+    assert.equal(groupIgnored, null);
+
+    const aliceAfterInbound = msgService.listByUser(7001, 20, 0);
+    assert.equal(aliceAfterInbound.total, 7); // 4 outgoing + 3 incoming
+    assert.ok(aliceAfterInbound.messages.some((m) => m.kind === 'user_inbound' && m.text === '/start ref_42'));
+    assert.ok(aliceAfterInbound.messages.some((m) => m.kind === 'user_inbound' && m.method === 'photo' && m.text.includes('رسید پرداخت')));
+    assert.ok(aliceAfterInbound.messages.some((m) => m.kind === 'user_callback' && m.text.includes('nav:referral')));
   } finally {
     tmp.cleanup();
     conn.close();

@@ -2,6 +2,7 @@ import { Bot, InlineKeyboard } from 'grammy';
 import { Agent, fetch as undiciFetch, type Dispatcher } from 'undici';
 import { SlidingWindowCounter } from '../api/middleware/rate-limit.js';
 import { logger } from '../core/logging/logger.js';
+import { describeIncomingUpdate } from '../services/user-message.service.js';
 import { registerConversationAndMenuRouter } from './fsm.js';
 import { registerAdminPanelHandlers, resolveTelegramAdminActor } from './handlers/admin-panel.js';
 import { registerAdminReceiptHandlers } from './handlers/admin-receipts.js';
@@ -26,9 +27,9 @@ interface PolyfillAbortSignal {
 
 export function createTelegramDispatcher(): Agent {
   return new Agent({
-    keepAliveTimeout: 60_000,
-    keepAliveMaxTimeout: 300_000,
-    connections: 32,
+    keepAliveTimeout: 30_000,
+    keepAliveMaxTimeout: 120_000,
+    connections: 12,
     pipelining: 1,
     connect: { family: 4, timeout: 10_000 },
   });
@@ -122,6 +123,13 @@ export function bindBotHandlers(bot: Bot, deps: AppServices): void {
       updatesHandled += 1;
       if (updatesHandled % 200 === 0) {
         pruneUpdatesStmt.run(now - SEVEN_DAYS_MS);
+      }
+    }
+
+    if (deps.userMessageService) {
+      const inbound = describeIncomingUpdate(ctx);
+      if (inbound) {
+        deps.userMessageService.recordIncoming(inbound);
       }
     }
 

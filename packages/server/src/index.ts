@@ -283,6 +283,7 @@ function buildRuntimeApp(
       authService.purgeExpiredSessions();
       systemLogService.prune();
       conn.sqlite.pragma('wal_checkpoint(PASSIVE)');
+      conn.sqlite.pragma('optimize');
     } catch (err) {
       logger.warn('maintenance', 'Periodic maintenance sweep error', { err });
     }
@@ -301,7 +302,7 @@ function buildRuntimeApp(
     void assuranceService.runCycle().catch((err) => {
       logger.error('assurance', 'Periodic provisioning assurance cycle error', { err });
     });
-  }, 20_000);
+  }, 60_000);
   assuranceTimer.unref();
 
   const services: AppServices = {

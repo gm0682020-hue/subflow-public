@@ -25,8 +25,10 @@ export function openDatabase(dbPath: string): DbConnection {
   sqlite.pragma('synchronous = NORMAL');
   sqlite.pragma('busy_timeout = 5000');
   sqlite.pragma('foreign_keys = ON');
-  sqlite.pragma('temp_store = MEMORY');
-  sqlite.pragma('cache_size = -16000');
+  sqlite.pragma('temp_store = DEFAULT');
+  sqlite.pragma('cache_size = -4000');
+  sqlite.pragma('journal_size_limit = 8388608');
+  sqlite.pragma('wal_autocheckpoint = 1000');
 
   const db = drizzle(sqlite, { schema }) as AppDatabase;
 

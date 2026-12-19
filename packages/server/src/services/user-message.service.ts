@@ -18,13 +18,17 @@ export type OutgoingMessageKind =
   | 'campaign'
   | 'app_file'
   | 'system_notice'
-  | 'bot_reply';
+  | 'bot_reply'
+  | 'user_inbound'
+  | 'user_callback';
 
 const messageKindStorage = new AsyncLocalStorage<OutgoingMessageKind>();
 
 export function runWithMessageKind<T>(kind: OutgoingMessageKind, fn: () => T): T {
   return messageKindStorage.run(kind, fn);
 }
+
+const MAX_STORED_MESSAGE_CHARS = 2000;
 
 const LOGGED_OUTGOING_METHODS = new Set([
   'sendMessage',
@@ -35,6 +39,10 @@ const LOGGED_OUTGOING_METHODS = new Set([
   'sendVoice',
   'sendAudio',
   'sendSticker',
+  'copyMessage',
+  'forwardMessage',
+  'editMessageText',
+  'editMessageCaption',
 ]);
 
 function normalizePositiveUserId(chatId: unknown): number | null {
@@ -68,13 +76,212 @@ function toReadableMessageText(method: string, payload: Record<string, unknown>)
     .trim();
 
   if (cleaned) {
-    return scrubSecretString(cleaned).slice(0, 4000);
+    return scrubSecretString(cleaned).slice(0, MAX_STORED_MESSAGE_CHARS);
   }
   return `[${method}]`;
 }
 
+export interface IncomingUpdateLike {
+  from?: { id?: number } | null;
+  chat?: { type?: string } | null;
+  message?: {
+    message_id?: number;
+    text?: string;
+    caption?: string;
+    photo?: unknown[];
+    document?: { file_name?: string; mime_type?: string };
+    voice?: { duration?: number };
+    audio?: { title?: string; file_name?: string };
+    video?: { duration?: number };
+    video_note?: { duration?: number };
+    animation?: { file_name?: string };
+    sticker?: { emoji?: string };
+    contact?: { phone_number?: string; first_name?: string };
+    location?: { latitude?: number; longitude?: number };
+  } | null;
+  callbackQuery?: {
+    data?: string;
+    message?: { message_id?: number; chat?: { type?: string } };
+  } | null;
+  myChatMember?: {
+    chat?: { type?: string };
+    new_chat_member?: { status?: string };
+  } | null;
+}
+
+export function describeIncomingUpdate(ctx: IncomingUpdateLike): {
+  userId: number;
+  kind: 'user_inbound' | 'user_callback';
+  method: string;
+  text: string;
+  telegramMessageId: number | null;
+} | null {
+  const fromId = ctx.from?.id;
+  if (typeof fromId !== 'number' || !Number.isSafeInteger(fromId) || fromId <= 0) {
+    return null;
+  }
+
+  const chatType =
+    ctx.chat?.type ??
+    ctx.callbackQuery?.message?.chat?.type ??
+    ctx.myChatMember?.chat?.type ??
+    null;
+  if (chatType !== 'private') {
+    return null;
+  }
+
+  if (ctx.callbackQuery) {
+    const data = (ctx.callbackQuery.data ?? '').trim() || '(empty)';
+    return {
+      userId: fromId,
+      kind: 'user_callback',
+      method: 'callback_query',
+      text: scrubSecretString(`[دکمه] ${data}`).slice(0, MAX_STORED_MESSAGE_CHARS),
+      telegramMessageId:
+        typeof ctx.callbackQuery.message?.message_id === 'number'
+          ? ctx.callbackQuery.message.message_id
+          : null,
+    };
+  }
+
+  if (ctx.myChatMember?.new_chat_member?.status) {
+    return {
+      userId: fromId,
+      kind: 'user_inbound',
+      method: 'my_chat_member',
+      text: `[وضعیت ربات] ${ctx.myChatMember.new_chat_member.status}`,
+      telegramMessageId: null,
+    };
+  }
+
+  const msg = ctx.message;
+  if (!msg) return null;
+  const msgId = typeof msg.message_id === 'number' ? msg.message_id : null;
+  const cap = msg.caption?.trim() ? ` ${msg.caption.trim()}` : '';
+
+  if (typeof msg.text === 'string' && msg.text.trim()) {
+    return {
+      userId: fromId,
+      kind: 'user_inbound',
+      method: 'message',
+      text: scrubSecretString(msg.text.trim()).slice(0, MAX_STORED_MESSAGE_CHARS),
+      telegramMessageId: msgId,
+    };
+  }
+  if (Array.isArray(msg.photo) && msg.photo.length > 0) {
+    return {
+      userId: fromId,
+      kind: 'user_inbound',
+      method: 'photo',
+      text: scrubSecretString(`[عکس]${cap}`).slice(0, MAX_STORED_MESSAGE_CHARS),
+      telegramMessageId: msgId,
+    };
+  }
+  if (msg.document) {
+    const name = msg.document.file_name || msg.document.mime_type || 'file';
+    return {
+      userId: fromId,
+      kind: 'user_inbound',
+      method: 'document',
+      text: scrubSecretString(`[فایل: ${name}]${cap}`).slice(0, MAX_STORED_MESSAGE_CHARS),
+      telegramMessageId: msgId,
+    };
+  }
+  if (msg.voice) {
+    return {
+      userId: fromId,
+      kind: 'user_inbound',
+      method: 'voice',
+      text: `[ویس]${cap}`,
+      telegramMessageId: msgId,
+    };
+  }
+  if (msg.video || msg.video_note) {
+    return {
+      userId: fromId,
+      kind: 'user_inbound',
+      method: msg.video ? 'video' : 'video_note',
+      text: scrubSecretString(`[ویدیو]${cap}`).slice(0, MAX_STORED_MESSAGE_CHARS),
+      telegramMessageId: msgId,
+    };
+  }
+  if (msg.audio) {
+    return {
+      userId: fromId,
+      kind: 'user_inbound',
+      method: 'audio',
+      text: scrubSecretString(`[صدا: ${msg.audio.title || msg.audio.file_name || 'audio'}]${cap}`).slice(
+        0,
+        MAX_STORED_MESSAGE_CHARS,
+      ),
+      telegramMessageId: msgId,
+    };
+  }
+  if (msg.animation) {
+    return {
+      userId: fromId,
+      kind: 'user_inbound',
+      method: 'animation',
+      text: scrubSecretString(`[گیف]${cap}`).slice(0, MAX_STORED_MESSAGE_CHARS),
+      telegramMessageId: msgId,
+    };
+  }
+  if (msg.sticker) {
+    return {
+      userId: fromId,
+      kind: 'user_inbound',
+      method: 'sticker',
+      text: `[استیکر${msg.sticker.emoji ? ` ${msg.sticker.emoji}` : ''}]`,
+      telegramMessageId: msgId,
+    };
+  }
+  if (msg.contact) {
+    return {
+      userId: fromId,
+      kind: 'user_inbound',
+      method: 'contact',
+      text: `[مخاطب: ${msg.contact.first_name ?? ''}]`.trim(),
+      telegramMessageId: msgId,
+    };
+  }
+  if (msg.location) {
+    return {
+      userId: fromId,
+      kind: 'user_inbound',
+      method: 'location',
+      text: '[موقعیت مکانی]',
+      telegramMessageId: msgId,
+    };
+  }
+
+  return {
+    userId: fromId,
+    kind: 'user_inbound',
+    method: 'message',
+    text: '[پیام دریافتی]',
+    telegramMessageId: msgId,
+  };
+}
+
 export class UserMessageService {
   constructor(private readonly db: AppDatabase) {}
+
+  recordIncoming(input: {
+    userId: number;
+    kind: 'user_inbound' | 'user_callback';
+    method: string;
+    text: string;
+    telegramMessageId?: number | null;
+  }): void {
+    this.recordOutgoing({
+      userId: input.userId,
+      kind: input.kind,
+      method: input.method,
+      text: input.text,
+      deliveryStatus: 'sent',
+      telegramMessageId: input.telegramMessageId ?? null,
+    });
+  }
 
   recordOutgoing(input: {
     userId: number;
@@ -87,7 +294,7 @@ export class UserMessageService {
   }): void {
     if (!Number.isSafeInteger(input.userId) || input.userId <= 0) return;
     try {
-      const safeText = scrubSecretString(input.text).slice(0, 4000) || '[empty]';
+      const safeText = scrubSecretString(input.text).slice(0, MAX_STORED_MESSAGE_CHARS) || '[empty]';
       const safeErr = input.errorMessage
         ? scrubSecretString(input.errorMessage).slice(0, 400)
         : null;
