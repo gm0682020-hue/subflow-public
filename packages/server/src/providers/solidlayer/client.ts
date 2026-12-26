@@ -38,7 +38,13 @@ export class SolidLayerApiError extends Error {
 }
 
 export interface ISolidLayerClient {
-  healthCheck(): Promise<{ ok: boolean; admin?: SolidLayerAdminResponse; error?: string }>;
+  healthCheck(): Promise<{
+    ok: boolean;
+    admin?: SolidLayerAdminResponse;
+    error?: string;
+    status?: number;
+    errorCode?: 'timeout' | 'auth' | 'http' | 'network';
+  }>;
   listServices(): Promise<SolidLayerServiceResponse[]>;
   listSubscriptions(params?: {
     page?: number;
@@ -226,12 +232,33 @@ export class SolidLayerClient implements ISolidLayerClient {
     };
   }
 
-  async healthCheck(): Promise<{ ok: boolean; admin?: SolidLayerAdminResponse; error?: string }> {
+  async healthCheck(): Promise<{
+    ok: boolean;
+    admin?: SolidLayerAdminResponse;
+    error?: string;
+    status?: number;
+    errorCode?: 'timeout' | 'auth' | 'http' | 'network';
+  }> {
     try {
       const admin = await this.request('GET', this.ep('health', '/api/admins/current'), adminResponseSchema);
       return { ok: true, admin };
     } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : 'Unknown error' };
+      if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
+        return { ok: false, error: err.message, errorCode: 'timeout' };
+      }
+      if (err instanceof SolidLayerApiError) {
+        return {
+          ok: false,
+          error: err.message,
+          status: err.status,
+          errorCode: err.status === 401 || err.status === 403 ? 'auth' : 'http',
+        };
+      }
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unknown error',
+        errorCode: 'network',
+      };
     }
   }
 

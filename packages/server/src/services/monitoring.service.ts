@@ -301,6 +301,17 @@ export class MonitoringService {
     return { overallOk, checkedAt, dayKey, subsystems };
   }
 
+  hasSnapshotForToday(nowMs = Date.now()): boolean {
+    const dayKey = tehranDayKey(nowMs);
+    const row = this.db
+      .select({ id: healthSnapshots.id })
+      .from(healthSnapshots)
+      .where(eq(healthSnapshots.dayKey, dayKey))
+      .limit(1)
+      .get();
+    return Boolean(row);
+  }
+
   getDashboard() {
     const latest = this.db
       .select()

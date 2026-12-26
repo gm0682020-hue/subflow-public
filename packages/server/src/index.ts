@@ -54,6 +54,7 @@ import { TelegramAdminService } from './services/telegram-admin.service.js';
 import { TrialService } from './services/trial.service.js';
 import {
   installTelegramOutgoingLogger,
+  runWithMessageKind,
   UserMessageService,
 } from './services/user-message.service.js';
 import { UserService } from './services/user.service.js';
@@ -104,19 +105,47 @@ function buildRuntimeApp(
   });
 
   let notifierRef: NotifierService | null = null;
+  const CIRCUIT_ALERT_COOLDOWN_MS = 30 * 60_000;
+  const circuitAlertState = new Map<string, { lastOpenAlertAt: number; openAlertSent: boolean }>();
+  const sendCircuitAlert = (msg: string) => {
+    if (notifierRef) {
+      void notifierRef.sendSystemAlert(msg);
+    } else {
+      const chatIds = settingsService.getAll().admin_notify_chat_ids;
+      for (const chatId of chatIds) {
+        void runWithMessageKind('system_notice', () =>
+          bot.api.sendMessage(chatId, msg, { parse_mode: 'HTML' }),
+        ).catch(() => {});
+      }
+    }
+  };
   const registry = new ProviderRegistry({
     onCircuitStateChange: (snapshot) => {
+      const safeKey = snapshot.providerKey.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      const now = Date.now();
+      const prev = circuitAlertState.get(snapshot.providerKey) ?? {
+        lastOpenAlertAt: 0,
+        openAlertSent: false,
+      };
       if (snapshot.state === 'open') {
-        const safeKey = snapshot.providerKey.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-        const msg = `⚠️ مدار حفاظتی ارائه‌دهنده <b>${safeKey}</b> به دلیل خطاهای متوالی موقتاً باز شد.`;
-        if (notifierRef) {
-          void notifierRef.sendSystemAlert(msg);
-        } else {
-          const chatIds = settingsService.getAll().admin_notify_chat_ids;
-          for (const chatId of chatIds) {
-            void bot.api.sendMessage(chatId, msg, { parse_mode: 'HTML' }).catch(() => {});
-          }
+        if (now - prev.lastOpenAlertAt < CIRCUIT_ALERT_COOLDOWN_MS) {
+          return;
         }
+        circuitAlertState.set(snapshot.providerKey, {
+          lastOpenAlertAt: now,
+          openAlertSent: true,
+        });
+        sendCircuitAlert(
+          `⚠️ مدار حفاظتی ارائه‌دهنده <b>${safeKey}</b> به دلیل خطاهای متوالی موقتاً باز شد.`,
+        );
+      } else if (snapshot.state === 'closed' && prev.openAlertSent) {
+        circuitAlertState.set(snapshot.providerKey, {
+          lastOpenAlertAt: prev.lastOpenAlertAt,
+          openAlertSent: false,
+        });
+        sendCircuitAlert(
+          `✅ اتصال ارائه‌دهنده <b>${safeKey}</b> مجدداً پایدار شد و مدار حفاظتی بسته شد.`,
+        );
       }
     },
   });
@@ -284,6 +313,11 @@ function buildRuntimeApp(
       systemLogService.prune();
       conn.sqlite.pragma('wal_checkpoint(PASSIVE)');
       conn.sqlite.pragma('optimize');
+      if (!monitoringService.hasSnapshotForToday()) {
+        void monitoringService.runAllChecks().catch((err) => {
+          logger.warn('monitoring', 'Daily health snapshot failed', { err });
+        });
+      }
     } catch (err) {
       logger.warn('maintenance', 'Periodic maintenance sweep error', { err });
     }

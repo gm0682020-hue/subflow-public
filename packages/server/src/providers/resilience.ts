@@ -265,19 +265,28 @@ export class ResilientProviderProxy implements VpnProviderAdapter {
       }
     }
     const rawMsg = lastErr instanceof Error ? lastErr.message : classified.userSafeMessage;
-    this.pushError(classified.code, rawMsg);
-    logger.error('provider.call', 'Upstream provider error', {
-      providerKey: this.capabilities.providerKey,
-      upstreamCode: classified.code,
-      err: lastErr,
-    });
+    if (classified.code === 'upstream_not_found') {
+      logger.warn('provider.call', 'Upstream resource not found', {
+        providerKey: this.capabilities.providerKey,
+        upstreamCode: classified.code,
+        detail: rawMsg,
+      });
+    } else {
+      this.pushError(classified.code, rawMsg);
+      logger.error('provider.call', 'Upstream provider error', {
+        providerKey: this.capabilities.providerKey,
+        upstreamCode: classified.code,
+        err: lastErr,
+      });
+    }
     throw new ProviderUnavailableError(classified.code, classified.userSafeMessage);
   }
 
   async healthCheck(): Promise<ProviderHealthResult> {
     const start = this.now();
     try {
-      const res = await this.runWithBreaker(() => this.inner.healthCheck(), true);
+      // Never triple-retry background health probes: a slow upstream would stall 3x timeoutMs.
+      const res = await this.runWithBreaker(() => this.inner.healthCheck(), false);
       return res;
     } catch (err) {
       return {

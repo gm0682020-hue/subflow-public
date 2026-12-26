@@ -73,7 +73,12 @@ export class SolidLayerAdapter implements VpnProviderAdapter {
     const res = await this.client.healthCheck();
     const latencyMs = Math.max(0, Date.now() - start);
     if (!res.ok) {
-      throw new UpstreamHttpError(503, res.error ?? 'SolidLayer health failed');
+      if (res.errorCode === 'timeout') {
+        const timeoutErr = new Error(res.error ?? 'SolidLayer health check timed out');
+        timeoutErr.name = 'TimeoutError';
+        throw timeoutErr;
+      }
+      throw new UpstreamHttpError(res.status ?? 503, res.error ?? 'SolidLayer health failed');
     }
     return {
       ok: true,

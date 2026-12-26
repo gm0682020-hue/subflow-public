@@ -2,6 +2,7 @@ import { and, asc, count, desc, eq, gte, inArray, isNotNull, isNull, like, lte, 
 import { InlineKeyboard, type Bot } from 'grammy';
 import QRCode from 'qrcode';
 import type { SubscriptionStatus } from '../core/domain/types.js';
+import { ProviderUnavailableError } from '../core/domain/errors.js';
 import type { AppDatabase } from '../db/index.js';
 import { auditLogs, orders, products, subscriptions, users } from '../db/schema.js';
 import type { ProviderRegistry } from '../providers/registry.js';
@@ -33,6 +34,8 @@ interface CacheEntry {
 }
 
 const LIVE_CACHE_TTL_MS = 20_000;
+const NOT_FOUND_CACHE_TTL_MS = 10 * 60_000;
+const NOT_FOUND_INACTIVE_TTL_MS = 6 * 60 * 60_000;
 
 function escapeHtmlBasic(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -40,6 +43,7 @@ function escapeHtmlBasic(text: string): string {
 
 export class SubscriptionService {
   private readonly liveCache = new Map<string, CacheEntry>();
+  private readonly notFoundUntil = new Map<string, number>();
 
   constructor(
     private readonly db: AppDatabase,
@@ -49,15 +53,19 @@ export class SubscriptionService {
 
   invalidateCache(providerKey?: string, upstreamId?: string): void {
     if (providerKey && upstreamId) {
-      this.liveCache.delete(`${providerKey}:${upstreamId}`);
+      const key = `${providerKey}:${upstreamId}`;
+      this.liveCache.delete(key);
+      this.notFoundUntil.delete(key);
     } else {
       this.liveCache.clear();
+      this.notFoundUntil.clear();
     }
   }
 
   private async fetchLiveCached(
     providerKey: string,
     upstreamId: string,
+    isLikelyInactive = false,
   ): Promise<ProviderLiveStatus | null> {
     const cacheKey = `${providerKey}:${upstreamId}`;
     const now = Date.now();
@@ -66,19 +74,36 @@ export class SubscriptionService {
       return cached.data;
     }
 
+    const negExpiry = this.notFoundUntil.get(cacheKey);
+    if (negExpiry !== undefined) {
+      if (now < negExpiry) {
+        return cached?.data ?? null;
+      }
+      this.notFoundUntil.delete(cacheKey);
+    }
+
     if (!this.registry.has(providerKey)) {
       return cached?.data ?? null;
     }
 
     try {
       const live = await this.registry.get(providerKey).getSubscriptionStatus(upstreamId);
+      this.notFoundUntil.delete(cacheKey);
       this.liveCache.set(cacheKey, { fetchedAt: now, data: live });
       if (this.liveCache.size > 500) {
         const firstKey = this.liveCache.keys().next().value;
         if (firstKey) this.liveCache.delete(firstKey);
       }
       return live;
-    } catch {
+    } catch (err) {
+      if (err instanceof ProviderUnavailableError && err.upstreamCode === 'upstream_not_found') {
+        const ttl = isLikelyInactive ? NOT_FOUND_INACTIVE_TTL_MS : NOT_FOUND_CACHE_TTL_MS;
+        this.notFoundUntil.set(cacheKey, now + ttl);
+        if (this.notFoundUntil.size > 500) {
+          const firstKey = this.notFoundUntil.keys().next().value;
+          if (firstKey) this.notFoundUntil.delete(firstKey);
+        }
+      }
       return cached?.data ?? null;
     }
   }
@@ -109,8 +134,24 @@ export class SubscriptionService {
       .orderBy(desc(subscriptions.createdAt))
       .all();
 
+    const nowMs = Date.now();
     const liveResults = await Promise.all(
-      rows.map((row) => this.fetchLiveCached(row.providerKey, row.upstreamId)),
+      rows.map((row) => {
+        const isExpiredTrial =
+          row.isTrial === 1 &&
+          row.cachedStatus === 'expired' &&
+          row.cachedExpiresAt !== null &&
+          row.cachedExpiresAt <= nowMs;
+        if (isExpiredTrial) {
+          return Promise.resolve(null);
+        }
+        const isLikelyInactive =
+          row.cachedStatus === 'expired' ||
+          row.cachedStatus === 'disabled' ||
+          row.cachedStatus === 'limited' ||
+          (row.cachedExpiresAt !== null && row.cachedExpiresAt <= nowMs);
+        return this.fetchLiveCached(row.providerKey, row.upstreamId, isLikelyInactive);
+      }),
     );
 
     const productNames = new Map<number, string>();

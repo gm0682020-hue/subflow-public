@@ -182,10 +182,12 @@ export class NotifierService {
     const targets = this.getAlertChatTargets();
     for (const chatId of targets) {
       try {
-        await this.bot.api.sendMessage(chatId, safeHtml, {
-          parse_mode: 'HTML',
-          ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
-        });
+        await runWithMessageKind('system_notice', () =>
+          this.bot.api.sendMessage(chatId, safeHtml, {
+            parse_mode: 'HTML',
+            ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
+          }),
+        );
       } catch {
         // Ignore single destination failure
       }

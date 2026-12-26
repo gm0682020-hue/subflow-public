@@ -97,9 +97,11 @@ async function checkInternalHealth() {
       return { key: 'health_db', ok: false, detail: `db=${JSON.stringify(json.db)}` };
     }
     if (failingProviders.length > 0) {
+      const hasOpenCircuit = failingProviders.some((s) => s.endsWith(':open'));
       return {
         key: 'providers',
         ok: false,
+        hasOpenCircuit,
         detail: `unhealthy providers: ${failingProviders.join(', ')}`,
       };
     }
@@ -282,10 +284,18 @@ async function main() {
 
   const failures = checks.filter((c) => !c.ok);
   const state = readState();
+  const prevProviderStreak = Number(state.providerFailStreak ?? 0);
+  const providerFail = checks.find((c) => c.key === 'providers' && !c.ok);
+  const nextProviderStreak = providerFail ? prevProviderStreak + 1 : 0;
+  state.providerFailStreak = nextProviderStreak;
   const now = Date.now();
   const toAlert = [];
 
   for (const f of failures) {
+    // Avoid paging on a single transient closed-circuit probe blip; alert immediately if circuit is open or after 2 consecutive runs.
+    if (f.key === 'providers' && !f.hasOpenCircuit && nextProviderStreak < 2) {
+      continue;
+    }
     const last = Number(state.lastAlertAt?.[f.key] ?? 0);
     if (now - last >= COOLDOWN_MS) {
       toAlert.push(f);
@@ -297,6 +307,8 @@ async function main() {
     const alertId = crypto.randomBytes(4).toString('hex');
     const summary = toAlert.map((f) => `- [${f.key}] ${f.detail}`).join('\n');
     await sendTelegramAlert(`🚨 ${APP_NAME} Watchdog Alert (${alertId})\n${summary}`);
+  }
+  if (!DRY_RUN && (toAlert.length > 0 || prevProviderStreak !== nextProviderStreak)) {
     writeState(state);
   }
 
